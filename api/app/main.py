@@ -15,7 +15,7 @@ from typing import Annotated, Any, Dict, Optional, Set, TypeVar
 
 import numpy as np
 from aiortc import AudioStreamTrack, MediaStreamTrack, RTCDataChannel, RTCPeerConnection, RTCSessionDescription
-from aiortc.contrib.media import MediaRelay
+from aiortc.contrib.media import MediaBlackhole, MediaRelay
 from av import AudioFrame
 
 from app.billing import (
@@ -7852,7 +7852,7 @@ async def _handoff_virtual_players_to_server(lobby_id: int) -> None:
         if robot_browser_pcs.get(ns):
             logger.info("Live handoff: desktop host left lobby %s, failing %s over to API raycast", lobby_id, ns)
             _send_reconnect_to_browsers(ns, "desktop_host_disconnected")
-        old_pc = robot_forwarder_pcs.pop(ns, None)
+        old_pc = robot_forwarder_pcs.get(ns)
         if old_pc:
             robot_incoming_tracks.pop(ns, None)
             # Brief yield so SCTP flushes reconnect_needed before Hop 1 teardown closes Hop 2 PCs
@@ -8254,6 +8254,14 @@ async def websocket_proxy(websocket: WebSocket, robot_id: str) -> None:
                 telemetry_subscribers.pop(robot_id, None)
 
 
+def clear_forwarder_tracks(robot: str) -> None:
+    robot_incoming_tracks.pop(robot, None)
+    robot_incoming_audio_tracks.pop(robot, None)
+    for tracks in (robot_named_video_tracks, robot_named_audio_tracks):
+        for key in [key for key in tracks if key[0] == robot]:
+            del tracks[key]
+
+
 async def handle_forwarder_offer(ws: WebSocket, message: dict, lobby_id: int) -> None:
     """Hop 1: accept the forwarder's WebRTC offer, store the incoming track.
 
@@ -8279,11 +8287,10 @@ async def handle_forwarder_offer(ws: WebSocket, message: dict, lobby_id: int) ->
         await teardown_virtual_source(robot)
 
     # Tear down any existing Hop 1 PC for this robot (reconnect case)
-    old_pc = robot_forwarder_pcs.pop(robot, None)
+    old_pc = robot_forwarder_pcs.get(robot)
     if old_pc:
         await old_pc.close()
-    robot_incoming_tracks.pop(robot, None)
-    robot_incoming_audio_tracks.pop(robot, None)
+    clear_forwarder_tracks(robot)
 
     # Clean up old browser audio relay track
     old_relay = browser_audio_relay_tracks.pop(robot, None)
@@ -8329,10 +8336,15 @@ async def handle_forwarder_offer(ws: WebSocket, message: dict, lobby_id: int) ->
             owner_conn=bot_conn,
         )
 
+    # Keep decoding live inputs even before a viewer subscribes. Otherwise
+    # aiortc queues every decoded frame until the first consumer reads it.
+    idle_sink = MediaBlackhole()
+
     @pc.on("track")
     def on_track(track: MediaStreamTrack) -> None:
         logger.info("SFU: received %s track from forwarder for %s", track.kind, robot)
         if track.kind == "video":
+            idle_sink.addTrack(media_relay.subscribe(track, buffered=False))
             existing_v_ports = [p for (r, p) in robot_named_video_tracks.keys() if r == robot]
             if not existing_v_ports:
                 robot_incoming_tracks[robot] = track
@@ -8352,6 +8364,7 @@ async def handle_forwarder_offer(ws: WebSocket, message: dict, lobby_id: int) ->
         elif track.kind == "audio":
             # Wrap with Hop1AudioTrack to log RMS values & support multi-audio ports per bot
             wrapped_track = Hop1AudioTrack(track, robot)
+            idle_sink.addTrack(media_relay.subscribe(wrapped_track, buffered=False))
             existing_a_ports = [p for (r, p) in robot_named_audio_tracks.keys() if r == robot and p != "audio/main"]
             if not existing_a_ports:
                 robot_incoming_audio_tracks[robot] = wrapped_track
@@ -8465,8 +8478,10 @@ async def handle_forwarder_offer(ws: WebSocket, message: dict, lobby_id: int) ->
         state = pc.connectionState
         logger.info("SFU Hop1 state for %s: %s", robot, state)
         if state in ("failed", "closed", "disconnected"):
-            robot_incoming_tracks.pop(robot, None)
-            robot_incoming_audio_tracks.pop(robot, None)
+            await idle_sink.stop()
+            if robot_forwarder_pcs.get(robot) is not pc:
+                return
+            clear_forwarder_tracks(robot)
             robot_forwarder_pcs.pop(robot, None)
             asyncio.create_task(broadcast_lobby_status(robot, False))
             asyncio.create_task(notify_robot_disconnected(robot))
@@ -8498,6 +8513,7 @@ async def handle_forwarder_offer(ws: WebSocket, message: dict, lobby_id: int) ->
     offer = RTCSessionDescription(sdp=sdp, type=offer_type)
 
     await pc.setRemoteDescription(offer)
+    await idle_sink.start()
 
     # Create browser audio relay track to send browser mic audio to ros-bridge
     # only if the incoming offer includes an audio transceiver (video-only hosts
@@ -8804,7 +8820,7 @@ async def _handle_browser_offer_inner(
                 raise HTTPException(status_code=503, detail="Video stream not available")
 
     # Create a relayed copy of the video track for this browser (no re-encoding)
-    relayed_video_track = media_relay.subscribe(incoming_track)
+    relayed_video_track = media_relay.subscribe(incoming_track, buffered=False)
 
     # Use MediaRelay for audio — honoring lobby-private audio mixer & multi-audio port routing!
     incoming_audio_track = None
@@ -8822,7 +8838,7 @@ async def _handle_browser_offer_inner(
         incoming_audio_track = robot_incoming_audio_tracks.get(robot_id)
     relayed_audio_track = None
     if incoming_audio_track:
-        relayed_audio_track = media_relay.subscribe(incoming_audio_track)
+        relayed_audio_track = media_relay.subscribe(incoming_audio_track, buffered=False)
         logger.info("SFU Hop2: subscribed audio via MediaRelay for %s", robot_id)
     else:
         logger.warning("SFU Hop2: no audio track for %s", robot_id)

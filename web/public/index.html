@@ -2183,7 +2183,7 @@
               if (reserveCard) reserveCard.hidden = true;
               accountCard.hidden = true;
               dashboardCard.hidden = false;
-              openLobby(lid).then(() => {
+              openLobbyDetail(lid).then(() => {
                 const lob = state.currentLobby;
                 if (!lob) return;
                 const bot = (lob.bots || []).find((b) => !b.is_deleted && b.ros_namespace === botNs)
@@ -3868,7 +3868,7 @@
               openBtn.textContent = 'Open Lobby & Stream';
               openBtn.addEventListener('click', async () => {
                 window.location.hash = '#home';
-                await openLobby(lobbyId);
+                await openLobbyDetail(lobbyId);
               });
               actEl.appendChild(openBtn);
             } else {
@@ -3905,7 +3905,7 @@
                   if (msgEl) msgEl.textContent = 'Reservation confirmed! Redirecting to lobby...';
                   setTimeout(async () => {
                     window.location.hash = '#home';
-                    await openLobby(lobbyId);
+                    await openLobbyDetail(lobbyId);
                   }, 1000);
                 } catch (err) {
                   if (msgEl) msgEl.textContent = `Reservation failed: ${err.message}`;
@@ -4363,7 +4363,9 @@
             if (resp.status === 401 || !resp.ok) return;
             const data = await resp.json();
             const messages = data.items || [];
-            state.chatMessages = messages;
+            if (state.chatSubscribedLobbyId !== lobbyId) return;
+            const seen = new Set(messages.map(msg => msg.id));
+            state.chatMessages = messages.concat(state.chatMessages.filter(msg => !seen.has(msg.id)));
             renderChatMessages();
           } catch (err) {
             console.error('[chat] Failed to load history:', err);
@@ -4455,7 +4457,9 @@
               body: JSON.stringify({ content: content.trim() }),
             });
             if (!resp.ok) throw new Error('Failed to send message');
-            // Message will arrive via WebSocket
+            const message = await resp.json();
+            if (state.chatSubscribedLobbyId !== lobbyId) return;
+            appendChatMessage(message);
             chatInput.value = '';
           } catch (err) {
             console.error('[chat] Failed to send:', err);
@@ -7287,7 +7291,7 @@
         });
         manageBackBtn.addEventListener('click', () => {
           if (state.currentLobby) {
-            showView('detail');
+            openLobbyDetail(state.currentLobby.id);
           } else {
             showView(lastBrowseView || 'home');
           }
