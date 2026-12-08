@@ -40,6 +40,7 @@ jobs:
         if: github.event_name != 'workflow_dispatch'
         uses: dorny/paths-filter@v3
         with:
+          base: ${{ github.ref }}
           list-files: none
           filters: |
             api_or_tf:
@@ -93,6 +94,12 @@ jobs:
         uses: google-github-actions/setup-gcloud@v2
         with:
           project_id: ${{ env.PROJECT_ID }}
+
+      - name: Retire completed runner keys
+        if: vars.RETIRED_DEPLOY_SSH_KEYS != ''
+        env:
+          RETIRED_DEPLOY_SSH_KEYS: ${{ vars.RETIRED_DEPLOY_SSH_KEYS }}
+        run: python3 .github/scripts/prepare-deploy-ssh.py
 
       - name: Ensure terraform state bucket exists
         run: |
@@ -228,7 +235,7 @@ jobs:
             if gcloud compute ssh "${API_VM_NAME}" \
                 --project="${PROJECT_ID}" \
                 --zone="${API_VM_ZONE}" \
-                --tunnel-through-iap \
+                --tunnel-through-iap --ssh-key-expire-after=20m \
                 --ssh-flag="-T" \
                 --command="sudo install -m 600 /dev/stdin /etc/robot-gateway/secrets.env && sudo docker pull ${IMAGE} && (sudo docker rm -f robot-gateway 2>/dev/null || true) && sudo docker run -d --name robot-gateway --network host --restart=always --memory=2560m --memory-swap=2560m --env-file /etc/robot-gateway/env --env-file /etc/robot-gateway/secrets.env ${IMAGE}" < "${SECRETS_FILE}"; then
               echo "Deploy succeeded on attempt ${i}"
