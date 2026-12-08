@@ -8,7 +8,7 @@ on:
       - 'terraform/**'
       - '.github/workflows/terraform-dev.yml'
       - 'api/**'
-      - 'ros/**'
+      - 'ros-bridge/**'
       - 'web/**'
   workflow_dispatch:
 
@@ -44,7 +44,7 @@ jobs:
           filters: |
             api_or_tf:
               - 'api/**'
-              - 'ros/**'
+              - 'ros-bridge/**'
               - 'terraform/**'
               - '.github/workflows/terraform-dev.yml'
             web:
@@ -189,19 +189,48 @@ jobs:
 
       - name: Deploy API container via SSH
         env:
+          API_URL: ${{ steps.tf_outputs.outputs.api_url }}
+          FRONTEND_URL: ${{ steps.tf_outputs.outputs.frontend_url }}
           API_VM_NAME: ${{ steps.tf_outputs.outputs.api_vm_name }}
           API_VM_ZONE: ${{ steps.tf_outputs.outputs.api_vm_zone }}
           IMAGE: ${{ steps.ensure_image.outputs.api_image }}
+          BILLING_MODE: ${{ secrets.DEV_BILLING_MODE || 'test' }}
+          STRIPE_TEST_SECRET_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
+          STRIPE_TEST_PUBLISHABLE_KEY: ${{ secrets.STRIPE_TEST_PUBLISHABLE_KEY }}
+          STRIPE_TEST_WEBHOOK_SECRET: ${{ secrets.STRIPE_TEST_WEBHOOK_SECRET }}
+          STRIPE_PRICE_ID_ON_DEMAND: ${{ secrets.STRIPE_PRICE_ID_ON_DEMAND }}
+          STREAM_KEY_ENCRYPTION_KEY: ${{ secrets.STREAM_KEY_ENCRYPTION_KEY }}
+          TWITCH_CLIENT_ID: ${{ secrets.TWITCH_CLIENT_ID }}
+          TWITCH_CLIENT_SECRET: ${{ secrets.TWITCH_CLIENT_SECRET }}
+          TWITCH_REDIRECT_URI: ${{ secrets.DEV_TWITCH_REDIRECT_URI }}
         run: |
           set -euo pipefail
-          echo "Deploying ${IMAGE} to ${API_VM_NAME} in ${API_VM_ZONE}..."
+          echo "Syncing runtime secrets & deploying ${IMAGE} to ${API_VM_NAME} in ${API_VM_ZONE}..."
+          TWITCH_CB="${TWITCH_REDIRECT_URI:-${API_URL%/}/api/streaming/oauth/twitch/callback}"
+          PUB_BASE="${FRONTEND_URL:-https://storage.googleapis.com/${DEV_FRONTEND_BUCKET}}"
+          SECRETS_FILE=$(mktemp)
+          chmod 600 "${SECRETS_FILE}"
+          trap 'rm -f "${SECRETS_FILE}"' EXIT
+          {
+            printf 'BILLING_MODE=%s\n' "${BILLING_MODE}"
+            printf 'STRIPE_PUBLIC_BASE_URL=%s\n' "${PUB_BASE}"
+            [ -n "${STRIPE_TEST_SECRET_KEY:-}" ] && printf 'STRIPE_TEST_SECRET_KEY=%s\n' "${STRIPE_TEST_SECRET_KEY}"
+            [ -n "${STRIPE_TEST_PUBLISHABLE_KEY:-}" ] && printf 'STRIPE_TEST_PUBLISHABLE_KEY=%s\n' "${STRIPE_TEST_PUBLISHABLE_KEY}"
+            [ -n "${STRIPE_TEST_WEBHOOK_SECRET:-}" ] && printf 'STRIPE_TEST_WEBHOOK_SECRET=%s\n' "${STRIPE_TEST_WEBHOOK_SECRET}"
+            [ -n "${STRIPE_PRICE_ID_ON_DEMAND:-}" ] && printf 'STRIPE_PRICE_ID_ON_DEMAND=%s\n' "${STRIPE_PRICE_ID_ON_DEMAND}"
+            [ -n "${STREAM_KEY_ENCRYPTION_KEY:-}" ] && printf 'STREAM_KEY_ENCRYPTION_KEY=%s\n' "${STREAM_KEY_ENCRYPTION_KEY}"
+            [ -n "${TWITCH_CLIENT_ID:-}" ] && printf 'TWITCH_CLIENT_ID=%s\n' "${TWITCH_CLIENT_ID}"
+            [ -n "${TWITCH_CLIENT_SECRET:-}" ] && printf 'TWITCH_CLIENT_SECRET=%s\n' "${TWITCH_CLIENT_SECRET}"
+            [ -n "${TWITCH_CLIENT_ID:-}" ] && printf 'TWITCH_REDIRECT_URI=%s\n' "${TWITCH_CB}"
+          } > "${SECRETS_FILE}"
           # Retry loop to handle IAM propagation delays
           for i in $(seq 1 5); do
             if gcloud compute ssh "${API_VM_NAME}" \
                 --project="${PROJECT_ID}" \
                 --zone="${API_VM_ZONE}" \
                 --tunnel-through-iap \
-                --command="sudo docker pull ${IMAGE} && sudo docker rm -f robot-gateway 2>/dev/null || true && sudo docker run -d --name robot-gateway --network host --restart=always --memory=2560m --memory-swap=2560m --env-file /etc/robot-gateway/env ${IMAGE}"; then
+                --ssh-flag="-T" \
+                --command="sudo install -m 600 /dev/stdin /etc/robot-gateway/secrets.env && sudo docker pull ${IMAGE} && (sudo docker rm -f robot-gateway 2>/dev/null || true) && sudo docker run -d --name robot-gateway --network host --restart=always --memory=2560m --memory-swap=2560m --env-file /etc/robot-gateway/env --env-file /etc/robot-gateway/secrets.env ${IMAGE}" < "${SECRETS_FILE}"; then
               echo "Deploy succeeded on attempt ${i}"
               exit 0
             fi
@@ -216,7 +245,7 @@ jobs:
           API_URL: ${{ steps.tf_outputs.outputs.api_url }}
         run: |
           set -euo pipefail
-          HEALTH_URL="${API_URL%/}/api/health"
+          HEALTH_URL="${API_URL%/}/api/health/ready"
           echo "Waiting for API at ${HEALTH_URL}..."
           for i in $(seq 1 30); do
             STATUS=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 "${HEALTH_URL}" 2>/dev/null || true)

@@ -381,9 +381,27 @@ dev-cloud-ros:
 		ros-bridge-humble
 
 # =============================================================================
-# Virtual Lobby (Tauri App)
+# Virtual Lobby (Tauri App / Local Dev)
 # =============================================================================
-.PHONY: virtual-lobby virtual-lobby-local
+.PHONY: api-local api-local-stripe stripe-pull-keys stripe-listen virtual-lobby virtual-lobby-dev virtual-lobby-local virtual-lobby-web
+
+api-local:
+	@DATABASE_URL="sqlite+aiosqlite:///$(CURDIR)/api/local.db" \
+	SEED_USERS_JSON='[{"email":"dev@local","password":"devpassword123"}]' \
+	./api/run.sh
+
+stripe-pull-keys:
+	@python3 scripts/pull_stripe_test_keys.py
+
+stripe-listen:
+	stripe listen --forward-to localhost:8080/api/stripe/webhook
+
+api-local-stripe:
+	@if [ ! -f .env.stripe ]; then python3 scripts/pull_stripe_test_keys.py; fi
+	@set -a && source .env.stripe && set +a && \
+	DATABASE_URL="sqlite+aiosqlite:///$(CURDIR)/api/local.db" \
+	SEED_USERS_JSON='[{"email":"dev@local","password":"devpassword123"}]' \
+	./api/run.sh
 
 virtual-lobby:
 	@cd virtual-lobby && \
@@ -399,6 +417,11 @@ virtual-lobby-local:
 	@cd virtual-lobby && \
 	if [ ! -d node_modules ]; then npm install; fi && \
 	VITE_API_BASE_URL=http://localhost:8080 npm run tauri dev
+
+virtual-lobby-web:
+	@cd virtual-lobby && \
+	if [ ! -d node_modules ]; then npm install; fi && \
+	VITE_API_BASE_URL=http://localhost:8080 npm run dev
 
 # =============================================================================
 # Robot Commands (Rosmaster A1 Pi)

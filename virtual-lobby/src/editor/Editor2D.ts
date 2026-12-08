@@ -2,12 +2,15 @@
  * 2D Top-Down Editor
  *
  * Canvas-based editor for placing and manipulating world elements.
- * Supports pan, zoom, and various tools (select, wall, fruit, note).
+ * Supports pan, zoom, wall creation, selection, dragging, corner resizing,
+ * keyboard rotation (Q/E or [/]), Delete/Backspace removal, and note text editing.
  */
 
 import { WorldState, VirtualElement, VirtualPlayer } from '../WorldState';
 
 const GRID_SIZE = 1; // 1 meter grid
+const ROTATE_STEP = Math.PI / 12; // 15 degrees
+const HANDLE_HIT_PX = 10;
 const COLORS = {
   background: '#0f172a',
   grid: '#1e293b',
@@ -17,14 +20,27 @@ const COLORS = {
   note: '#3b82f6',
   player: '#22c55e',
   selection: '#60a5fa',
+  handle: '#f8fafc',
 };
 
-// Callback type for syncing element changes with API
 export type ElementChangeCallback = (
   action: 'add' | 'update' | 'remove',
   element: VirtualElement | Partial<VirtualElement>,
   id?: number
 ) => void;
+
+type ResizeCorner = 'nw' | 'ne' | 'sw' | 'se';
+
+export function parseNoteText(data?: string): string {
+  if (!data) return '';
+  try {
+    const parsed = JSON.parse(data);
+    if (typeof parsed?.text === 'string') return parsed.text;
+  } catch {
+    // Plain text fallback
+  }
+  return data;
+}
 
 export class Editor2D {
   private canvas: HTMLCanvasElement;
@@ -42,6 +58,7 @@ export class Editor2D {
   private isDragging = false;
   private dragStart = { x: 0, y: 0 };
   private selectedElement: VirtualElement | null = null;
+  private resizingCorner: ResizeCorner | null = null;
   private drawingElement: Partial<VirtualElement> | null = null;
 
   constructor(canvas: HTMLCanvasElement, worldState: WorldState) {
@@ -52,40 +69,73 @@ export class Editor2D {
     this.setupEventListeners();
   }
 
-  // Set callback for syncing changes with server (optional)
   setOnElementChange(callback: ElementChangeCallback | null) {
     this.onElementChange = callback;
   }
 
   private setupEventListeners() {
-    // Mouse events
     this.canvas.addEventListener('mousedown', this.onMouseDown.bind(this));
     this.canvas.addEventListener('mousemove', this.onMouseMove.bind(this));
     this.canvas.addEventListener('mouseup', this.onMouseUp.bind(this));
+    this.canvas.addEventListener('dblclick', this.onDoubleClick.bind(this));
     this.canvas.addEventListener('wheel', this.onWheel.bind(this));
-
-    // Context menu (prevent default for right-click pan)
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-
-    // Keyboard events for delete
     window.addEventListener('keydown', this.onKeyDown.bind(this));
   }
 
   private onKeyDown(e: KeyboardEvent) {
-    if ((e.key === 'Delete' || e.key === 'Backspace') && this.selectedElement) {
+    const tag = (document.activeElement?.tagName || '').toUpperCase();
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    if (!this.selectedElement) return;
+
+    if (e.key === 'Delete' || e.key === 'Backspace') {
       const id = this.selectedElement.id;
+      const el = this.selectedElement;
       this.worldState.removeElement(id);
       if (this.onElementChange) {
-        this.onElementChange('remove', this.selectedElement, id);
+        this.onElementChange('remove', el, id);
       }
       this.selectedElement = null;
       this.render();
+      return;
     }
+
+    // Rotate selected element with Q/E or [/]
+    const key = e.key.toLowerCase();
+    if (key === 'q' || key === '[' || key === 'e' || key === ']') {
+      e.preventDefault();
+      const delta = (key === 'q' || key === '[') ? ROTATE_STEP : -ROTATE_STEP;
+      const newRot = (this.selectedElement.rotation || 0) + delta;
+      this.selectedElement.rotation = newRot;
+      this.worldState.updateElement(this.selectedElement.id, { rotation: newRot });
+      if (this.onElementChange) {
+        this.onElementChange('update', { rotation: newRot }, this.selectedElement.id);
+      }
+      this.render();
+    }
+  }
+
+  private onDoubleClick(e: MouseEvent) {
+    const worldPos = this.screenToWorld(e.offsetX, e.offsetY);
+    const el = this.worldState.getElementAt(worldPos.x, worldPos.y);
+    if (!el || el.element_type !== 'note') return;
+
+    const currentText = parseNoteText(el.data);
+    const nextText = prompt('Edit note text:', currentText);
+    if (nextText === null) return;
+    const data = JSON.stringify({ text: nextText.trim() });
+    el.data = data;
+    this.worldState.updateElement(el.id, { data });
+    if (this.onElementChange) {
+      this.onElementChange('update', { data }, el.id);
+    }
+    this.render();
   }
 
   setTool(tool: string) {
     this.tool = tool;
     this.selectedElement = null;
+    this.resizingCorner = null;
     this.canvas.style.cursor = tool === 'select' ? 'default' : 'crosshair';
   }
 
@@ -110,19 +160,17 @@ export class Editor2D {
     }
   }
 
-  // Convert screen coordinates to world coordinates
   private screenToWorld(screenX: number, screenY: number): { x: number; y: number } {
     const centerX = this.canvas.width / 2;
     const centerY = this.canvas.height / 2;
-    const scale = 50 * this.zoom; // pixels per meter
+    const scale = 50 * this.zoom;
 
     return {
       x: (screenX - centerX - this.panX) / scale,
-      y: -(screenY - centerY - this.panY) / scale, // Y is inverted
+      y: -(screenY - centerY - this.panY) / scale,
     };
   }
 
-  // Convert world coordinates to screen coordinates
   private worldToScreen(worldX: number, worldY: number): { x: number; y: number } {
     const centerX = this.canvas.width / 2;
     const centerY = this.canvas.height / 2;
@@ -132,6 +180,39 @@ export class Editor2D {
       x: centerX + this.panX + worldX * scale,
       y: centerY + this.panY - worldY * scale,
     };
+  }
+
+  private getWallHandlesScreen(el: VirtualElement): Record<ResizeCorner, { x: number; y: number }> {
+    const hw = (el.width || 1) / 2;
+    const hh = (el.height || 1) / 2;
+    const cos = Math.cos(el.rotation || 0);
+    const sin = Math.sin(el.rotation || 0);
+    const toWorld = (lx: number, ly: number) => ({
+      x: el.x + lx * cos - ly * sin,
+      y: el.y + lx * sin + ly * cos,
+    });
+    const nw = toWorld(-hw, hh);
+    const ne = toWorld(hw, hh);
+    const sw = toWorld(-hw, -hh);
+    const se = toWorld(hw, -hh);
+    return {
+      nw: this.worldToScreen(nw.x, nw.y),
+      ne: this.worldToScreen(ne.x, ne.y),
+      sw: this.worldToScreen(sw.x, sw.y),
+      se: this.worldToScreen(se.x, se.y),
+    };
+  }
+
+  private hitTestResizeHandle(screenX: number, screenY: number): ResizeCorner | null {
+    if (!this.selectedElement || this.selectedElement.element_type !== 'wall') return null;
+    const handles = this.getWallHandlesScreen(this.selectedElement);
+    for (const corner of ['nw', 'ne', 'sw', 'se'] as ResizeCorner[]) {
+      const h = handles[corner];
+      if (Math.hypot(screenX - h.x, screenY - h.y) <= HANDLE_HIT_PX) {
+        return corner;
+      }
+    }
+    return null;
   }
 
   private onMouseDown(e: MouseEvent) {
@@ -144,8 +225,17 @@ export class Editor2D {
       return;
     }
 
-    // Left-click: tool action
     if (this.tool === 'select') {
+      // Check resize handle on currently selected wall first
+      const handle = this.hitTestResizeHandle(e.offsetX, e.offsetY);
+      if (handle && this.selectedElement) {
+        this.resizingCorner = handle;
+        this.isDragging = true;
+        this.dragStart = { x: worldPos.x, y: worldPos.y };
+        return;
+      }
+
+      this.resizingCorner = null;
       this.selectedElement = this.worldState.getElementAt(worldPos.x, worldPos.y) || null;
       if (this.selectedElement) {
         this.isDragging = true;
@@ -165,7 +255,12 @@ export class Editor2D {
       this.isDragging = true;
       this.dragStart = { x: worldPos.x, y: worldPos.y };
     } else if (this.tool === 'fruit' || this.tool === 'note') {
-      // Place immediately
+      let data: string | undefined;
+      if (this.tool === 'note') {
+        const noteText = prompt('Enter note text:', 'Hello from the virtual world!');
+        if (noteText === null) return;
+        data = JSON.stringify({ text: noteText.trim() || 'Note' });
+      }
       const element: VirtualElement = {
         id: this.worldState.generateLocalId(),
         element_type: this.tool,
@@ -175,10 +270,9 @@ export class Editor2D {
         width: 0.5,
         height: 0.5,
         rotation: 0,
+        data,
       };
-      // Add to local state
       this.worldState.addElement(element);
-      // Notify API if connected
       if (this.onElementChange) {
         this.onElementChange('add', element);
       }
@@ -188,7 +282,13 @@ export class Editor2D {
   }
 
   private onMouseMove(e: MouseEvent) {
-    if (!this.isDragging) return;
+    if (!this.isDragging) {
+      if (this.tool === 'select') {
+        const handle = this.hitTestResizeHandle(e.offsetX, e.offsetY);
+        this.canvas.style.cursor = handle ? 'nwse-resize' : 'default';
+      }
+      return;
+    }
 
     // Panning
     if (e.buttons === 2) {
@@ -200,6 +300,24 @@ export class Editor2D {
 
     const worldPos = this.screenToWorld(e.offsetX, e.offsetY);
 
+    // Resizing selected wall via corner handle
+    if (this.tool === 'select' && this.selectedElement && this.resizingCorner) {
+      const el = this.selectedElement;
+      const cos = Math.cos(el.rotation || 0);
+      const sin = Math.sin(el.rotation || 0);
+      const dx = worldPos.x - el.x;
+      const dy = worldPos.y - el.y;
+      // Local coordinates of cursor relative to wall center
+      const lx = dx * cos + dy * sin;
+      const ly = -dx * sin + dy * cos;
+      const newW = Math.max(0.25, Math.abs(lx) * 2);
+      const newH = Math.max(0.25, Math.abs(ly) * 2);
+      el.width = newW;
+      el.height = newH;
+      this.worldState.updateElement(el.id, { width: newW, height: newH });
+      return;
+    }
+
     // Dragging selected element
     if (this.tool === 'select' && this.selectedElement) {
       this.selectedElement.x = worldPos.x;
@@ -208,7 +326,6 @@ export class Editor2D {
         x: worldPos.x,
         y: worldPos.y,
       });
-      // Note: We'll notify API on mouse up to avoid spamming
       return;
     }
 
@@ -225,38 +342,42 @@ export class Editor2D {
   }
 
   private onMouseUp(_e: MouseEvent) {
-    // Notify API of element position update after drag
     if (this.tool === 'select' && this.selectedElement && this.isDragging) {
       if (this.onElementChange) {
-        this.onElementChange('update', {
-          x: this.selectedElement.x,
-          y: this.selectedElement.y,
-        }, this.selectedElement.id);
+        if (this.resizingCorner) {
+          this.onElementChange('update', {
+            width: this.selectedElement.width,
+            height: this.selectedElement.height,
+          }, this.selectedElement.id);
+        } else {
+          this.onElementChange('update', {
+            x: this.selectedElement.x,
+            y: this.selectedElement.y,
+          }, this.selectedElement.id);
+        }
       }
     }
 
-    if (this.tool === 'wall' && this.drawingElement && this.drawingElement.width! > 0.1) {
-      // Create the wall element with a local ID
+    if (this.tool === 'wall' && this.drawingElement && Math.max(this.drawingElement.width || 0, this.drawingElement.height || 0) > 0.1) {
       const element: VirtualElement = {
         id: this.worldState.generateLocalId(),
         element_type: 'wall',
         x: this.drawingElement.x!,
         y: this.drawingElement.y!,
         z: this.drawingElement.z || 0,
-        width: this.drawingElement.width,
-        height: this.drawingElement.height,
+        width: Math.max(this.drawingElement.width || 0.25, 0.2),
+        height: Math.max(this.drawingElement.height || 0.25, 0.2),
         depth: this.drawingElement.depth || 2,
         rotation: this.drawingElement.rotation || 0,
       };
-      // Add to local state
       this.worldState.addElement(element);
-      // Notify API if connected
       if (this.onElementChange) {
         this.onElementChange('add', element);
       }
     }
 
     this.isDragging = false;
+    this.resizingCorner = null;
     this.drawingElement = null;
     this.render();
   }
@@ -273,29 +394,24 @@ export class Editor2D {
     const width = canvas.width;
     const height = canvas.height;
 
-    // Clear
     ctx.fillStyle = COLORS.background;
     ctx.fillRect(0, 0, width, height);
 
-    // Draw grid
     this.drawGrid();
 
-    // Draw elements
     for (const element of this.worldState.elements) {
       this.drawElement(element, element === this.selectedElement);
     }
 
-    // Draw drawing preview
     if (this.drawingElement) {
       this.drawElement(this.drawingElement as VirtualElement, false, 0.5);
     }
 
-    // Draw players
     for (const player of this.worldState.players) {
       this.drawPlayer(player);
     }
 
-    // Draw origin marker
+    // Origin marker
     const origin = this.worldToScreen(0, 0);
     ctx.strokeStyle = '#ef4444';
     ctx.lineWidth = 2;
@@ -318,7 +434,6 @@ export class Editor2D {
     ctx.strokeStyle = COLORS.grid;
     ctx.lineWidth = 1;
 
-    // Vertical lines
     for (let x = offsetX; x < canvas.width; x += gridSpacing) {
       ctx.beginPath();
       ctx.moveTo(x, 0);
@@ -326,7 +441,6 @@ export class Editor2D {
       ctx.stroke();
     }
 
-    // Horizontal lines
     for (let y = offsetY; y < canvas.height; y += gridSpacing) {
       ctx.beginPath();
       ctx.moveTo(0, y);
@@ -346,9 +460,8 @@ export class Editor2D {
     ctx.save();
     ctx.globalAlpha = alpha;
     ctx.translate(pos.x, pos.y);
-    ctx.rotate(-element.rotation);
+    ctx.rotate(-(element.rotation || 0));
 
-    // Fill
     switch (element.element_type) {
       case 'wall':
         ctx.fillStyle = COLORS.wall;
@@ -366,18 +479,23 @@ export class Editor2D {
     if (element.element_type === 'wall') {
       ctx.fillRect(-w / 2, -h / 2, w, h);
     } else {
-      // Draw as circle for fruit/note
       ctx.beginPath();
       ctx.arc(0, 0, scale * 0.3, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    // Selection highlight
     if (selected) {
       ctx.strokeStyle = COLORS.selection;
       ctx.lineWidth = 3;
       if (element.element_type === 'wall') {
         ctx.strokeRect(-w / 2 - 2, -h / 2 - 2, w + 4, h + 4);
+        // Corner resize handles
+        ctx.fillStyle = COLORS.handle;
+        const hs = 6;
+        for (const [cx, cy] of [[-w / 2, -h / 2], [w / 2, -h / 2], [-w / 2, h / 2], [w / 2, h / 2]]) {
+          ctx.fillRect(cx - hs / 2, cy - hs / 2, hs, hs);
+          ctx.strokeRect(cx - hs / 2, cy - hs / 2, hs, hs);
+        }
       } else {
         ctx.beginPath();
         ctx.arc(0, 0, scale * 0.35, 0, Math.PI * 2);
@@ -386,6 +504,20 @@ export class Editor2D {
     }
 
     ctx.restore();
+
+    // Draw note label upright above note elements
+    if (element.element_type === 'note') {
+      const noteText = parseNoteText(element.data);
+      if (noteText) {
+        const preview = noteText.length > 22 ? `${noteText.slice(0, 20)}…` : noteText;
+        ctx.save();
+        ctx.fillStyle = '#bfdbfe';
+        ctx.font = '11px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(preview, pos.x, pos.y - scale * 0.38 - 4);
+        ctx.restore();
+      }
+    }
   }
 
   private drawPlayer(player: VirtualPlayer) {
@@ -398,11 +530,9 @@ export class Editor2D {
     ctx.translate(pos.x, pos.y);
     ctx.rotate(-player.yaw);
 
-    // Player body (square)
     ctx.fillStyle = player.color;
     ctx.fillRect(-size / 2, -size / 2, size, size);
 
-    // Direction indicator (triangle)
     ctx.fillStyle = '#ffffff';
     ctx.beginPath();
     ctx.moveTo(size / 2, 0);
@@ -411,7 +541,6 @@ export class Editor2D {
     ctx.closePath();
     ctx.fill();
 
-    // Name label
     ctx.fillStyle = '#ffffff';
     ctx.font = '12px sans-serif';
     ctx.textAlign = 'center';

@@ -7,8 +7,9 @@ import os
 import secrets
 import struct
 import time as _time
+import urllib.parse
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Annotated, Any, Dict, Optional, Set, TypeVar
 
@@ -17,7 +18,75 @@ from aiortc import AudioStreamTrack, MediaStreamTrack, RTCDataChannel, RTCPeerCo
 from aiortc.contrib.media import MediaRelay
 from av import AudioFrame
 
-from app.capabilities import Broker
+from app.billing import (
+    BILLING_DIMENSIONS,
+    DEFAULT_SUBSCRIPTION_PLAN_ID,
+    SUBSCRIPTION_PLANS,
+    TOPUP_PRESETS_CENTS,
+    StripeGateway,
+    VALID_BOOKING_MODES,
+    evaluate_rate_card,
+    normalize_rate_card,
+    summarize_rate_card,
+)
+from app.streaming import (
+    STREAMING_PLATFORMS,
+    SecretVault,
+    StreamRelayManager,
+    TwitchOAuthClient,
+    mask_secret,
+    post_discord_go_live,
+    validate_destination_input,
+)
+from app.media_graph import (
+    MediaGraphManager,
+    VALID_PIPE_LAYOUTS,
+    build_default_lobby_graph,
+    validate_and_resolve_lobby_graph,
+)
+from fastapi.responses import RedirectResponse
+from app.capabilities import (
+    AUDIO_ROUTE_CREATE,
+    AUDIO_ROUTE_MANIFEST,
+    BILLING_RATES,
+    BILLING_RATES_MANIFEST,
+    Broker,
+    CapabilityBundle,
+    GAME_COLLECT,
+    GAME_COLLECT_MANIFEST,
+    GAME_DROP_NOTE,
+    GAME_DROP_NOTE_MANIFEST,
+    GAME_NEARBY_NOTE,
+    GAME_NEARBY_NOTE_MANIFEST,
+    GAME_SCORE,
+    GAME_SCORE_MANIFEST,
+    PLAYER_ENTITY_MANIFEST,
+    PLAYERS_COLLECTION,
+    ROBOTS_BRIDGE,
+    ROBOTS_BRIDGE_MANIFEST,
+    RoleDef,
+    SERVICE_PUBLISH,
+    SERVICE_PUBLISH_MANIFEST,
+    SERVICE_TEMPLATES,
+    SERVICES_COLLECTION,
+    SIM_RENDERER,
+    SIM_RENDERER_MANIFEST,
+    SPAWN_MANIFEST,
+    SPAWN_PLAYER,
+    STREAM_NODE_MANIFESTS,
+    WORLD_ELEMENT_CREATE,
+    WORLD_ELEMENT_CREATE_MANIFEST,
+    WORLD_ELEMENT_MANIFEST,
+    WORLD_ELEMENTS_COLLECTION,
+    cap_path,
+    extract_bot_manifest_ports,
+    lobby_cap_path,
+    lobby_prefix,
+    lobby_root_path,
+    lobby_service_path,
+    make_lobby_manifest,
+    role_audio_path,
+)
 from app.virtual_world import RaycastCameraTrack, VirtualWorld
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -49,7 +118,7 @@ with contextlib.suppress(ImportError):
 from passlib.context import CryptContext
 from pydantic import BaseModel, Field, ValidationError, constr, field_validator
 from pydantic_settings import BaseSettings
-from sqlalchemy import JSON, Boolean, Column, DateTime, Float, ForeignKey, Integer, LargeBinary, String, Text, UniqueConstraint, delete, or_, select, text
+from sqlalchemy import JSON, Boolean, Column, DateTime, Float, ForeignKey, Integer, LargeBinary, String, Text, UniqueConstraint, delete, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, relationship, selectinload
 
@@ -94,15 +163,84 @@ class Settings(BaseSettings):
     # often (in scans, ~0.1s each at 10Hz) to broadcast a map update.
     slam_map_downsample: int = Field(4, alias="SLAM_MAP_DOWNSAMPLE")
     slam_map_update_interval: int = Field(3, alias="SLAM_MAP_UPDATE_INTERVAL")
+    # Stripe Connect Platform billing integration (test mode with $20 faucet vs production mode)
+    billing_mode: str = Field("test", alias="BILLING_MODE")
+    stripe_secret_key: str = Field("", alias="STRIPE_SECRET_KEY")
+    stripe_publishable_key: str = Field("", alias="STRIPE_PUBLISHABLE_KEY")
+    stripe_webhook_secret: str = Field("", alias="STRIPE_WEBHOOK_SECRET")
+    stripe_test_secret_key: str = Field("", alias="STRIPE_TEST_SECRET_KEY")
+    stripe_test_publishable_key: str = Field("", alias="STRIPE_TEST_PUBLISHABLE_KEY")
+    stripe_test_webhook_secret: str = Field("", alias="STRIPE_TEST_WEBHOOK_SECRET")
+    stripe_platform_fee_percent: float = Field(10.0, alias="STRIPE_PLATFORM_FEE_PERCENT")
+    stripe_public_base_url: str = Field("http://localhost:3000", alias="STRIPE_PUBLIC_BASE_URL")
+    billing_approval_unlock_threshold: int = Field(5, alias="BILLING_APPROVAL_UNLOCK_THRESHOLD")
+    billing_pending_approval_ttl_minutes: int = Field(30, alias="BILLING_PENDING_APPROVAL_TTL_MINUTES")
+    billing_reaper_interval_seconds: int = Field(10, alias="BILLING_REAPER_INTERVAL_SECONDS")
+    billing_auto_extend_minutes: float = Field(5.0, alias="BILLING_AUTO_EXTEND_MINUTES")
+    billing_warning_threshold_seconds: int = Field(120, alias="BILLING_WARNING_THRESHOLD_SECONDS")
+    test_faucet_amount_cents: int = Field(2000, alias="TEST_FAUCET_AMOUNT_CENTS")
+    test_faucet_auto_grant: bool = Field(True, alias="TEST_FAUCET_AUTO_GRANT")
+    stripe_price_id_on_demand: str = Field("", alias="STRIPE_PRICE_ID_ON_DEMAND")
+    stream_key_encryption_key: str = Field("", alias="STREAM_KEY_ENCRYPTION_KEY")
+    twitch_client_id: str = Field("", alias="TWITCH_CLIENT_ID")
+    twitch_client_secret: str = Field("", alias="TWITCH_CLIENT_SECRET")
+    twitch_redirect_uri: str = Field("", alias="TWITCH_REDIRECT_URI")
+    max_concurrent_relays_per_user: int = Field(1, alias="MAX_CONCURRENT_RELAYS_PER_USER")
+    stream_relay_dry_run: bool = Field(False, alias="STREAM_RELAY_DRY_RUN")
 
 
 settings = Settings()
+secret_vault = SecretVault(settings.stream_key_encryption_key or settings.secret_key)
+twitch_oauth = TwitchOAuthClient(
+    client_id=settings.twitch_client_id,
+    client_secret=settings.twitch_client_secret,
+    redirect_uri=settings.twitch_redirect_uri,
+    state_secret=settings.secret_key,
+)
+stream_relay_manager = StreamRelayManager(
+    max_per_user=settings.max_concurrent_relays_per_user,
+    dry_run=settings.stream_relay_dry_run,
+)
+media_graph = MediaGraphManager()
+stripe_gateway = StripeGateway(
+    billing_mode=settings.billing_mode,
+    secret_key=settings.stripe_secret_key,
+    publishable_key=settings.stripe_publishable_key,
+    webhook_secret=settings.stripe_webhook_secret,
+    test_secret_key=settings.stripe_test_secret_key,
+    test_publishable_key=settings.stripe_test_publishable_key,
+    test_webhook_secret=settings.stripe_test_webhook_secret,
+    platform_fee_percent=settings.stripe_platform_fee_percent,
+    public_base_url=settings.stripe_public_base_url,
+    price_ids={
+        DEFAULT_SUBSCRIPTION_PLAN_ID: settings.stripe_price_id_on_demand,
+    },
+)
 SeedModelT = TypeVar("SeedModelT", bound=BaseModel)
 
 
-class Base(DeclarativeBase):
-    pass
-
+from app.models import (
+    Base,
+    BillingSession,
+    Bot,
+    CapabilityFact,
+    ChatMessage,
+    Lobby,
+    LobbyBillingConfig,
+    LobbyMediaGraph,
+    MediaPipe,
+    PipeInputOffer,
+    RobotCommand,
+    SlamPoseGraph,
+    StreamDestination,
+    StreamRelaySession,
+    User,
+    UserSubscription,
+    UserWallet,
+    VirtualPlayer,
+    VirtualWorldElement,
+    WalletTransaction,
+)
 
 engine = create_async_engine(settings.database_url, echo=False, future=True)
 AsyncSessionLocal = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
@@ -110,156 +248,8 @@ pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 ALGORITHM = "HS256"
 
 
-class User(Base):
-    __tablename__ = "users"
-
-    id = Column(Integer, primary_key=True, index=True)
-    email = Column(String(255), unique=True, nullable=False, index=True)
-    password_hash = Column(String(255), nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
-    lobbies = relationship("Lobby", back_populates="owner", cascade="all, delete-orphan")
-
-
-class Lobby(Base):
-    __tablename__ = "lobbies"
-
-    id = Column(Integer, primary_key=True, index=True)
-    name = Column(String(255), nullable=False)
-    ros_host = Column(String(255), nullable=False)
-    ros_port = Column(Integer, nullable=False)
-    description = Column(Text, nullable=True)
-    access_key = Column(String(255), nullable=False, unique=True)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
-    owner_id = Column(Integer, ForeignKey("users.id"), nullable=False)
-    is_public = Column(Boolean, nullable=False, default=False, server_default=text("false"))
-    is_virtual = Column(Boolean, nullable=False, default=False, server_default=text("false"))
-    is_deleted = Column(Boolean, nullable=False, default=False, server_default=text("false"))
-    # Virtual-lobby game style ("remote" = external robots, "raycast", "dom"…)
-    game_style = Column(String(32), nullable=False, default="remote", server_default=text("'remote'"))
-    # Active event listeners registered with the game (e.g. ["spawn_player"]).
-    game_listeners = Column(JSON, nullable=False, default=list, server_default=text("'[]'"))
-
-    owner = relationship("User", back_populates="lobbies")
-    bots = relationship("Bot", back_populates="lobby", cascade="all, delete-orphan")
-    chat_messages = relationship("ChatMessage", back_populates="lobby", cascade="all, delete-orphan")
-    virtual_elements = relationship("VirtualWorldElement", back_populates="lobby", cascade="all, delete-orphan")
-    virtual_players = relationship("VirtualPlayer", back_populates="lobby", cascade="all, delete-orphan")
-
-
-class Bot(Base):
-    __tablename__ = "bots"
-
-    id = Column(Integer, primary_key=True, index=True)
-    name = Column(String(255), nullable=False)
-    ros_namespace = Column(String(255), nullable=False, index=True)
-    description = Column(Text, nullable=True)
-    volume = Column(Float, nullable=False, default=1.0, server_default=text("1.0"))
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
-    lobby_id = Column(Integer, ForeignKey("lobbies.id"), nullable=False)
-    is_deleted = Column(Boolean, nullable=False, default=False, server_default=text("false"))
-
-    lobby = relationship("Lobby", back_populates="bots")
-
-
-class SlamPoseGraph(Base):
-    """Persisted slam_toolbox pose graph for a lobby.
-
-    slam_toolbox serialization produces two artifacts, a `.posegraph` and a
-    `.data` file; we store both as blobs. One row per lobby: sessions continue
-    from (and re-serialize into) the same graph so the map accumulates and can
-    be stitched across sessions. The `x-api-key` (lobby access key) scopes which
-    lobby a bridge reads/writes, so persistence is naturally per-lobby.
-    """
-
-    __tablename__ = "slam_pose_graphs"
-
-    id = Column(Integer, primary_key=True, index=True)
-    lobby_id = Column(Integer, ForeignKey("lobbies.id"), nullable=False, index=True)
-    robot_namespace = Column(String(255), nullable=True, index=True)
-    posegraph = Column(LargeBinary, nullable=False)
-    data = Column(LargeBinary, nullable=False)
-    resolution = Column(Float, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
-    updated_at = Column(
-        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
-    )
-
-    lobby = relationship("Lobby")
-
-    __table_args__ = (UniqueConstraint("lobby_id", name="uq_slam_pose_graph_lobby"),)
-
-
-class RobotCommand(Base):
-    __tablename__ = "robot_commands"
-
-    id = Column(Integer, primary_key=True, index=True)
-    robot_namespace = Column(String(255), nullable=False, index=True)
-    linear_x = Column(Float, nullable=False, default=0.0)
-    linear_y = Column(Float, nullable=False, default=0.0)
-    linear_z = Column(Float, nullable=False, default=0.0)
-    angular_x = Column(Float, nullable=False, default=0.0)
-    angular_y = Column(Float, nullable=False, default=0.0)
-    angular_z = Column(Float, nullable=False, default=0.0)
-    status = Column(String(32), nullable=False, default="pending")
-    requested_by = Column(String(255), nullable=True)
-    message = Column(String(512), nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
-    claimed_at = Column(DateTime, nullable=True)
-    completed_at = Column(DateTime, nullable=True)
-
-
-class ChatMessage(Base):
-    __tablename__ = "chat_messages"
-
-    id = Column(Integer, primary_key=True, index=True)
-    lobby_id = Column(Integer, ForeignKey("lobbies.id"), nullable=False, index=True)
-    user_id = Column(String(255), nullable=True)  # null for system messages
-    user_name = Column(String(255), nullable=True)
-    message_type = Column(String(32), default="text")  # "text" or "system"
-    content = Column(Text, nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
-
-    lobby = relationship("Lobby", back_populates="chat_messages")
-
-
-class VirtualWorldElement(Base):
-    """Static elements in the virtual world: walls, fruits, notes, etc."""
-    __tablename__ = "virtual_world_elements"
-
-    id = Column(Integer, primary_key=True, index=True)
-    lobby_id = Column(Integer, ForeignKey("lobbies.id"), nullable=False, index=True)
-    element_type = Column(String(32), nullable=False)  # "wall", "fruit", "note"
-    x = Column(Float, nullable=False)
-    y = Column(Float, nullable=False)
-    z = Column(Float, nullable=False, default=0.0)
-    width = Column(Float, nullable=True)
-    height = Column(Float, nullable=True)
-    depth = Column(Float, nullable=True)
-    rotation = Column(Float, nullable=False, default=0.0)
-    data = Column(Text, nullable=True)  # JSON for element-specific data
-    created_at = Column(DateTime, default=datetime.utcnow)
-    created_by = Column(String(255), nullable=True)
-
-    lobby = relationship("Lobby", back_populates="virtual_elements")
-
-
-class VirtualPlayer(Base):
-    """Virtual players (cubes) that can be spawned and controlled in the virtual world."""
-    __tablename__ = "virtual_players"
-
-    id = Column(Integer, primary_key=True, index=True)
-    lobby_id = Column(Integer, ForeignKey("lobbies.id"), nullable=False, index=True)
-    namespace = Column(String(255), nullable=False, unique=True, index=True)
-    name = Column(String(255), nullable=False)
-    x = Column(Float, nullable=False, default=0.0)
-    y = Column(Float, nullable=False, default=0.0)
-    z = Column(Float, nullable=False, default=0.5)
-    yaw = Column(Float, nullable=False, default=0.0)
-    color = Column(String(7), nullable=False, default="#3b82f6")
-    created_at = Column(DateTime, default=datetime.utcnow)
-    is_deleted = Column(Boolean, nullable=False, default=False)
-
-    lobby = relationship("Lobby", back_populates="virtual_players")
+# Fast in-memory summary cache for LobbyOut (kept in sync with LobbyBillingConfig)
+lobby_billing_summaries: Dict[int, dict[str, Any]] = {}
 
 
 async def get_session() -> AsyncSession:
@@ -278,6 +268,12 @@ media_relay = MediaRelay()
 robot_incoming_tracks: Dict[str, MediaStreamTrack] = {}
 # Incoming audio track from forwarder per robot (Hop 1)
 robot_incoming_audio_tracks: Dict[str, MediaStreamTrack] = {}
+# Multi-stream named ports per robot: (robot_namespace, port_id) -> MediaStreamTrack
+# e.g. ("bot_a", "video/main"), ("bot_a", "video/cam_2"), ("bot_a", "audio/mic_1"), ("bot_a", "audio/mic_2")
+robot_named_video_tracks: Dict[tuple[str, str], MediaStreamTrack] = {}
+robot_named_audio_tracks: Dict[tuple[str, str], MediaStreamTrack] = {}
+# Lobby-private resolved routing tables (lobby_id -> resolved_routes dict; NOT published to CapabilityBroker)
+lobby_resolved_routes: Dict[int, dict[str, Any]] = {}
 # Incoming audio track from browser per user (Hop 2) - key: user_pc_key
 # These are the actual MediaStreamTracks that can be relayed via MediaRelay
 user_incoming_audio_tracks: Dict[str, MediaStreamTrack] = {}
@@ -292,6 +288,8 @@ command_subscribers: Dict[str, set[WebSocket]] = defaultdict(set)
 websocket_robot_map: Dict[int, set[str]] = {}
 # Internal bridge websockets (for sending start_stream/stop_stream)
 bridge_websockets: set[WebSocket] = set()
+# Per-lobby bridge / desktop virtual host websockets (lobby_id -> set of websockets)
+lobby_bridge_websockets: Dict[int, set[WebSocket]] = defaultdict(set)
 command_ws_lock = asyncio.Lock()
 # Track which lobbies have active ros-bridge connections
 connected_lobby_ids: set[int] = set()
@@ -378,10 +376,86 @@ async def _load_confirmed_gain(robot_id: str) -> float:
     return 1.0 if value is None else float(value)
 
 
+_cap_persist_lock = asyncio.Lock()
+
+
+async def _persist_capability_fact(path: str, fact: Optional[dict], head: str) -> None:
+    try:
+        async with _cap_persist_lock:
+            async with AsyncSessionLocal() as session:
+                existing = await session.get(CapabilityFact, path)
+                if fact is None:
+                    if existing is not None:
+                        await session.delete(existing)
+                        await session.commit()
+                    return
+                encoded = json.dumps(fact)
+                if existing is None:
+                    session.add(CapabilityFact(path=path, fact_json=encoded, chain_head=head or ""))
+                else:
+                    existing.fact_json = encoded
+                    existing.chain_head = head or ""
+                await session.commit()
+    except Exception:
+        logger.exception("cap: failed to persist fact for %s", path)
+
+
+async def _load_capability_facts() -> list[tuple[str, dict, str]]:
+    async with AsyncSessionLocal() as session:
+        result = await session.execute(select(CapabilityFact))
+        rows = result.scalars().all()
+    out: list[tuple[str, dict, str]] = []
+    for row in rows:
+        try:
+            out.append((row.path, json.loads(row.fact_json), row.chain_head or ""))
+        except Exception:
+            logger.warning("cap: skipping corrupt persisted fact at %s", row.path)
+    return out
+
+
+def _on_audio_routes_changed(lobby_id: int, active_routes: Dict[str, dict]) -> None:
+    """SFU audio actuator: reflect resolved lobby:<L>/audio/routes/* proofs into user_audio_routing."""
+    # Recompute routing state for all pilots attached to this lobby
+    pilot_prefix = f"lobby:{lobby_id}/role/pilot/"
+    bot_prefix = f"lobby:{lobby_id}/role/bot/"
+
+    # Find every pilot instance currently declaring an audio/produce endpoint in this lobby
+    lobby_pilots: set[str] = set()
+    for fact_path in list(capability_broker.facts.keys()):
+        if fact_path.startswith(pilot_prefix) and fact_path.endswith("/audio/produce"):
+            inst = fact_path[len(pilot_prefix): -len("/audio/produce")]
+            if inst != "group":
+                lobby_pilots.add(inst)
+
+    next_routing: Dict[str, dict] = {
+        inst: {"to_group": False, "to_robot": False, "routes": []}
+        for inst in lobby_pilots
+    }
+
+    for route in active_routes.values():
+        prod = route.get("producer", "")
+        cons = route.get("consumer", "")
+        if not prod.startswith(pilot_prefix) or not prod.endswith("/audio/produce"):
+            continue
+        inst = prod[len(pilot_prefix): -len("/audio/produce")]
+        entry = next_routing.setdefault(inst, {"to_group": False, "to_robot": False, "routes": []})
+        entry["routes"].append(route)
+        if cons.startswith(pilot_prefix):
+            entry["to_group"] = True
+        elif cons.startswith(bot_prefix):
+            entry["to_robot"] = True
+
+    for inst, routing in next_routing.items():
+        user_audio_routing[inst] = routing
+
+
 capability_broker = Broker(
     get_connected=lambda robot_id: connected_streamers[robot_id],
     persist_gain=_persist_confirmed_gain,
     load_gain=_load_confirmed_gain,
+    persist_fact=_persist_capability_fact,
+    load_facts=_load_capability_facts,
+    on_audio_routes_changed=_on_audio_routes_changed,
 )
 
 # Control channels per user (for server-initiated renegotiation)
@@ -1898,6 +1972,10 @@ class ControlAggregator:
                 valid_commands.append(cmd)
 
         if not valid_commands:
+            # Ensure server-side virtual world player stops when commands go stale
+            world = virtual_ns_world.get(self.robot_id)
+            if world is not None:
+                world.set_command(self.robot_id, 0.0, 0.0)
             return  # No active commands
 
         # Average the axes
@@ -1928,18 +2006,22 @@ class ControlAggregator:
             "users": num_users,  # Include for debugging
         }
 
-        # Send to robot
-        channel = hop1_control_channels.get(self.robot_id)
-        if channel and channel.readyState == "open":
-            try:
-                channel.send(json.dumps(averaged_cmd))
-                self._send_count += 1
-                if self._send_count % 100 == 1:
-                    logger.info("ControlAggregator %s: sent cmd #%d (users=%d, axes=%.2f,%.2f)",
-                               self.robot_id, self._send_count, num_users,
-                               averaged_axes[1], averaged_axes[3])
-            except Exception as e:
-                logger.warning("ControlAggregator send error: %s", e)
+        # Drive server-side virtual world directly when active, otherwise relay over Hop 1
+        world = virtual_ns_world.get(self.robot_id)
+        if world is not None:
+            world.set_command_from_joy(self.robot_id, averaged_axes)
+        else:
+            channel = hop1_control_channels.get(self.robot_id)
+            if channel and channel.readyState == "open":
+                try:
+                    channel.send(json.dumps(averaged_cmd))
+                    self._send_count += 1
+                    if self._send_count % 100 == 1:
+                        logger.info("ControlAggregator %s: sent cmd #%d (users=%d, axes=%.2f,%.2f)",
+                                   self.robot_id, self._send_count, num_users,
+                                   averaged_axes[1], averaged_axes[3])
+                except Exception as e:
+                    logger.warning("ControlAggregator send error: %s", e)
 
         # Broadcast aggregated state to all browsers (for ghost joystick display)
         if num_users > 1:
@@ -2170,6 +2252,25 @@ class BotUpdate(BaseModel):
     description: Optional[str] = None
 
 
+class LobbyServicePublishIn(BaseModel):
+    service_id: Optional[str] = None
+    service_type: constr(min_length=1, strip_whitespace=True)
+    title: Optional[str] = ""
+    description: Optional[str] = ""
+    params: dict[str, Any] = Field(default_factory=dict)
+    requires: Optional[list[str]] = None
+    active: bool = True
+
+
+class LobbyServiceUpdateIn(BaseModel):
+    service_type: Optional[constr(min_length=1, strip_whitespace=True)] = None
+    title: Optional[str] = None
+    description: Optional[str] = None
+    params: Optional[dict[str, Any]] = None
+    requires: Optional[list[str]] = None
+    active: Optional[bool] = None
+
+
 class LobbyOut(BaseModel):
     id: int
     name: str
@@ -2186,6 +2287,11 @@ class LobbyOut(BaseModel):
     bot_count: int
     bot_namespaces: list[str]  # List of ros_namespace for status updates
     ros_connected: bool  # True if any bot in lobby has active ROS bridge connection
+    published_capabilities: list[dict[str, Any]] = []
+    matching_capabilities: list[dict[str, Any]] = []
+    closest_distance_km: Optional[float] = None
+    billing_summary: Optional[dict[str, Any]] = None
+    availability_summary: Optional[dict[str, Any]] = None
 
 
 class BotOut(BaseModel):
@@ -2205,6 +2311,7 @@ class BotOut(BaseModel):
 class LobbyDetailOut(LobbyOut):
     bots: list[BotOut]
     virtual_players: list["VirtualPlayerOut"] = []
+    ui_controls: list[dict[str, Any]] = []
 
 
 class RobotCommandOut(BaseModel):
@@ -2327,6 +2434,23 @@ async def get_current_user(
     return user
 
 
+async def get_optional_current_user(
+    authorization: str = Header(default=None),
+    session: AsyncSession = Depends(get_session),
+) -> Optional[User]:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        return None
+    token = authorization.split(" ", 1)[1]
+    try:
+        payload = jwt.decode(token, settings.secret_key, algorithms=[ALGORITHM])
+        user_id = payload.get("sub")
+        if user_id is None:
+            return None
+        return await session.get(User, int(user_id))
+    except Exception:
+        return None
+
+
 @app.post("/api/auth/register", response_model=TokenResponse)
 async def register_user(
     payload: RegisterRequest,
@@ -2341,6 +2465,8 @@ async def register_user(
     session.add(user)
     await session.commit()
     await session.refresh(user)
+    # Auto-provision user wallet (seeds $20 test faucet automatically in test mode)
+    await _get_or_create_wallet(session, user.id)
     allow_stun_ip(_get_client_ip(request))
     return create_token_response(user)
 
@@ -2366,21 +2492,269 @@ async def logout_user() -> dict[str, str]:
     return {"status": "ok"}
 
 
+def _parse_iso_timestamp(raw: Optional[str]) -> Optional[datetime]:
+    if not raw or raw.strip().lower() == "now":
+        return None
+    raw_ts = raw.strip()
+    if raw_ts.endswith("Z"):
+        raw_ts = raw_ts[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(raw_ts)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid available_at ISO timestamp: {exc}") from exc
+
+
+def _lobby_matches_text(lobby_out: LobbyOut, needle: str) -> bool:
+    haystack_parts = [
+        lobby_out.name or "",
+        lobby_out.description or "",
+        lobby_out.owner_email or "",
+        lobby_out.game_style or "",
+    ]
+    if lobby_out.is_virtual:
+        haystack_parts.append("play virtual game")
+    for svc in lobby_out.published_capabilities:
+        stype = str(svc.get("service_type") or "")
+        haystack_parts.append(stype)
+        if stype in ("delivery", "inspection"):
+            haystack_parts.append("work")
+        elif stype == "fpv_exploration":
+            haystack_parts.append("explore")
+        elif stype == "training":
+            haystack_parts.append("train")
+        haystack_parts.append(str(svc.get("title") or ""))
+        haystack_parts.append(str(svc.get("description") or ""))
+        geo = (svc.get("params") or {}).get("geo_range") if isinstance(svc.get("params"), dict) else None
+        if isinstance(geo, dict) and geo.get("region"):
+            haystack_parts.append(str(geo["region"]))
+    return needle in " ".join(haystack_parts).lower()
+
+
 @app.get("/api/lobbies")
 async def list_lobbies(
+    q: Optional[str] = None,
+    service_type: Optional[str] = None,
+    match_mode: str = "all",
+    region: Optional[str] = None,
+    lat: Optional[float] = None,
+    lng: Optional[float] = None,
+    max_distance_km: Optional[float] = None,
+    min_cargo_kg: Optional[float] = None,
+    min_cargo_length_cm: Optional[float] = None,
+    min_cargo_width_cm: Optional[float] = None,
+    min_cargo_height_cm: Optional[float] = None,
+    available_at: Optional[str] = None,
+    require_available: bool = False,
+    ready_only: bool = False,
+    has_capability: bool = False,
+    pricing: Optional[str] = None,  # free | paid
+    booking_mode: Optional[str] = None,  # hybrid | reserved | on_demand
+    available_now: bool = False,
+    max_rate_cents: Optional[int] = None,
+    sort: str = "relevance",  # relevance | price_asc | price_desc | availability
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
     stmt = (
         select(Lobby)
-            .options(selectinload(Lobby.owner), selectinload(Lobby.bots))
+            .options(selectinload(Lobby.owner), selectinload(Lobby.bots), selectinload(Lobby.virtual_players))
             .where(Lobby.is_deleted.is_(False))
             .where(or_(Lobby.is_public.is_(True), Lobby.owner_id == current_user.id))
             .order_by(Lobby.created_at.desc())
     )
     result = await session.execute(stmt)
     lobbies = result.scalars().all()
-    return {"items": [lobby_to_out(lobby, current_user) for lobby in lobbies]}
+    items = [lobby_to_out(lobby, current_user) for lobby in lobbies]
+
+    # Batch-compute live bot availability & effective rate metadata for search cards
+    now_utc = datetime.utcnow()
+    lobby_ids = [item.id for item in items]
+    busy_by_lobby_bot: Dict[tuple[int, str], datetime] = {}
+    if lobby_ids:
+        occ_res = await session.execute(
+            select(BillingSession)
+            .where(BillingSession.lobby_id.in_(lobby_ids))
+            .where(BillingSession.status.in_(["active", "scheduled", "pending_approval"]))
+        )
+        for obs in occ_res.scalars().all():
+            w_start = obs.scheduled_start or obs.started_at or obs.created_at
+            if obs.scheduled_end is not None:
+                w_end = obs.scheduled_end
+            elif w_start is not None:
+                w_end = w_start + timedelta(minutes=float(obs.authorized_minutes or 15.0))
+            else:
+                continue
+            if w_start is not None and w_start <= now_utc < w_end:
+                key = (obs.lobby_id, obs.bot_namespace)
+                prev = busy_by_lobby_bot.get(key)
+                if prev is None or w_end > prev:
+                    busy_by_lobby_bot[key] = w_end
+
+    lobby_map = {l.id: l for l in lobbies}
+    for item in items:
+        lob = lobby_map.get(item.id)
+        all_bot_ns: list[str] = list(item.bot_namespaces or [])
+        if lob and lob.is_virtual:
+            for vp in (lob.virtual_players or []):
+                if vp.namespace not in all_bot_ns:
+                    all_bot_ns.append(vp.namespace)
+        bsum = item.billing_summary or {}
+        is_paid = bool(bsum.get("enabled")) and (
+            (bsum.get("min_rate_per_min_cents") or 0) > 0
+            or (bsum.get("min_rate_per_hour_cents") or 0) > 0
+            or (bsum.get("min_session_flat_cents") or 0) > 0
+        )
+        bm = bsum.get("booking_mode") or "hybrid"
+        # Compute effective per-minute rate (in cents) for sorting & filtering
+        eff_rate_cents: Optional[int] = None
+        if is_paid:
+            if bsum.get("min_rate_per_min_cents"):
+                eff_rate_cents = int(bsum["min_rate_per_min_cents"])
+            elif bsum.get("min_rate_per_hour_cents"):
+                eff_rate_cents = max(1, int(round(int(bsum["min_rate_per_hour_cents"]) / 60.0)))
+            elif bsum.get("min_session_flat_cents"):
+                eff_rate_cents = int(bsum["min_session_flat_cents"])
+        else:
+            eff_rate_cents = 0
+
+        total_bots = len(all_bot_ns)
+        busy_ends: list[datetime] = []
+        avail_count = 0
+        for ns in all_bot_ns:
+            b_end = busy_by_lobby_bot.get((item.id, ns))
+            if b_end is None:
+                avail_count += 1
+            else:
+                busy_ends.append(b_end)
+        # Virtual spawnable lobbies with 0 bots still allow spawning right away
+        can_spawn = bool(lob and lob.is_virtual and "spawn_player" in (lob.game_listeners or []))
+        is_avail_now = (avail_count > 0) or (total_bots == 0 and (can_spawn or not is_paid))
+        if bm == "reserved" and is_paid:
+            is_avail_now = False
+        next_avail = min(busy_ends).isoformat() + "Z" if (not is_avail_now and busy_ends) else None
+        item.availability_summary = {
+            "available_now": is_avail_now,
+            "total_bots": total_bots,
+            "available_bots": avail_count,
+            "next_available_at": next_avail,
+            "is_paid": is_paid,
+            "effective_rate_per_min_cents": eff_rate_cents,
+            "currency": bsum.get("currency") or "usd",
+            "booking_mode": bm,
+        }
+
+    # Parse optional multi-value capability types (e.g. "delivery,inspection")
+    req_types = [t.strip().lower() for t in (service_type or "").split(",") if t.strip()]
+    has_param_filters = any([
+        bool(req_types),
+        bool(region and region.strip()),
+        lat is not None and lng is not None,
+        min_cargo_kg is not None,
+        min_cargo_length_cm is not None,
+        min_cargo_width_cm is not None,
+        min_cargo_height_cm is not None,
+        require_available,
+        ready_only,
+        has_capability,
+    ])
+
+    if has_param_filters:
+        parsed_at = _parse_iso_timestamp(available_at)
+        allowed_ids = {item.id for item in items}
+        common_kwargs: dict[str, Any] = dict(
+            allowed_lobby_ids=allowed_ids,
+            lat=lat,
+            lng=lng,
+            max_distance_km=max_distance_km,
+            region=region,
+            min_cargo_kg=min_cargo_kg,
+            min_cargo_length_cm=min_cargo_length_cm,
+            min_cargo_width_cm=min_cargo_width_cm,
+            min_cargo_height_cm=min_cargo_height_cm,
+            available_at=parsed_at,
+            require_available=require_available,
+            ready_only=ready_only,
+        )
+        matched_by_lobby: Dict[int, list[dict[str, Any]]] = defaultdict(list)
+        if req_types:
+            types_per_lobby: Dict[int, set[str]] = defaultdict(set)
+            seen_paths: Dict[int, set[str]] = defaultdict(set)
+            for stype in req_types:
+                for svc in capability_broker.query_services(service_type=stype, **common_kwargs):
+                    lid = svc["lobby_id"]
+                    types_per_lobby[lid].add(stype)
+                    if svc["path"] not in seen_paths[lid]:
+                        seen_paths[lid].add(svc["path"])
+                        matched_by_lobby[lid].append(svc)
+            mode = (match_mode or "all").strip().lower()
+            if mode == "all" and len(req_types) > 1:
+                req_set = set(req_types)
+                qualifying_ids = {lid for lid, got in types_per_lobby.items() if req_set <= got}
+            else:
+                qualifying_ids = set(matched_by_lobby.keys())
+        else:
+            for svc in capability_broker.query_services(**common_kwargs):
+                matched_by_lobby[svc["lobby_id"]].append(svc)
+            qualifying_ids = set(matched_by_lobby.keys())
+
+        filtered_items: list[LobbyOut] = []
+        for item in items:
+            if item.id not in qualifying_ids:
+                continue
+            svcs = matched_by_lobby[item.id]
+            item.matching_capabilities = svcs
+            dists = [s["distance_km"] for s in svcs if s.get("distance_km") is not None]
+            item.closest_distance_km = min(dists) if dists else None
+            filtered_items.append(item)
+        items = filtered_items
+
+    if q and q.strip():
+        needle = q.strip().lower()
+        items = [item for item in items if _lobby_matches_text(item, needle)]
+
+    # Apply pricing, booking_mode, max_rate_cents, and live availability filters
+    pricing_norm = (pricing or "").strip().lower()
+    if pricing_norm == "free":
+        items = [i for i in items if not (i.availability_summary or {}).get("is_paid")]
+    elif pricing_norm == "paid":
+        items = [i for i in items if (i.availability_summary or {}).get("is_paid")]
+
+    bm_norm = (booking_mode or "").strip().lower()
+    if bm_norm in VALID_BOOKING_MODES:
+        items = [i for i in items if (i.availability_summary or {}).get("booking_mode") == bm_norm]
+
+    if available_now:
+        items = [i for i in items if (i.availability_summary or {}).get("available_now")]
+
+    if max_rate_cents is not None:
+        items = [
+            i for i in items
+            if ((i.availability_summary or {}).get("effective_rate_per_min_cents") or 0) <= max_rate_cents
+        ]
+
+    sort_norm = (sort or "relevance").strip().lower()
+    if sort_norm == "price_asc":
+        items.sort(key=lambda i: (
+            int((i.availability_summary or {}).get("effective_rate_per_min_cents") or 0),
+            0 if (i.availability_summary or {}).get("available_now") else 1,
+            -i.id,
+        ))
+    elif sort_norm == "price_desc":
+        items.sort(key=lambda i: (
+            -int((i.availability_summary or {}).get("effective_rate_per_min_cents") or 0),
+            0 if (i.availability_summary or {}).get("available_now") else 1,
+            -i.id,
+        ))
+    elif sort_norm == "availability":
+        items.sort(key=lambda i: (
+            0 if (i.availability_summary or {}).get("available_now") else 1,
+            -((i.availability_summary or {}).get("available_bots") or 0),
+            -i.id,
+        ))
+    elif lat is not None and lng is not None:
+        items.sort(key=lambda item: (item.closest_distance_km if item.closest_distance_km is not None else 1e9, -item.id))
+
+    return {"items": items, "total": len(items)}
 
 
 @app.post("/api/lobbies", response_model=LobbyOut)
@@ -2412,6 +2786,12 @@ async def create_lobby(
     lobby.owner = current_user
     # Ensure relationships are hydrated before serialization to avoid lazy-load errors
     await session.refresh(lobby, attribute_names=["owner", "bots"])
+    await _sync_lobby_spawn_capability(
+        lobby.id,
+        bool(is_virtual and "spawn_player" in listeners),
+        is_virtual=is_virtual,
+        lobby_name=lobby.name,
+    )
     return lobby_to_out(lobby, current_user)
 
 
@@ -2436,6 +2816,11 @@ async def get_lobby_detail(
         raise HTTPException(status_code=404, detail="Lobby not found")
     if not lobby.is_public and lobby.owner_id != current_user.id:
         raise HTTPException(status_code=403, detail="Lobby is private")
+    if lobby.id not in lobby_resolved_routes:
+        gres = await session.execute(select(LobbyMediaGraph).where(LobbyMediaGraph.lobby_id == lobby.id))
+        rec = gres.scalar_one_or_none()
+        if rec and isinstance(rec.resolved_routes_json, dict):
+            lobby_resolved_routes[lobby.id] = dict(rec.resolved_routes_json)
     return lobby_detail_to_out(lobby, current_user)
 
 
@@ -2470,6 +2855,12 @@ async def update_lobby(
     await session.commit()
     await session.refresh(lobby)
     await session.refresh(lobby, attribute_names=["owner", "bots"])
+    await _sync_lobby_spawn_capability(
+        lobby.id,
+        bool(lobby.is_virtual and "spawn_player" in (lobby.game_listeners or [])),
+        is_virtual=lobby.is_virtual,
+        lobby_name=lobby.name,
+    )
     return lobby_to_out(lobby, current_user)
 
 
@@ -2489,7 +2880,2461 @@ async def delete_lobby(
     for bot in lobby.bots:
         bot.is_deleted = True
     await session.commit()
+    for svc in capability_broker.list_lobby_services(lobby_id):
+        capability_broker.remove_lobby_service(lobby_id, svc["service_id"])
     return {"status": "deleted"}
+
+
+# -----------------------------------------------------------------------------
+# Lobby-Published Capabilities & Parameterized Discovery Endpoints
+# -----------------------------------------------------------------------------
+
+
+@app.get("/api/capabilities/templates")
+async def get_service_capability_templates(
+    _current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Return built-in lobby capability templates (delivery, inspection, fpv_exploration, custom)."""
+    return {"templates": SERVICE_TEMPLATES}
+
+
+@app.get("/api/capabilities/services")
+async def discover_lobby_service_capabilities(
+    service_type: Optional[str] = None,
+    lobby_id: Optional[int] = None,
+    region: Optional[str] = None,
+    lat: Optional[float] = None,
+    lng: Optional[float] = None,
+    max_distance_km: Optional[float] = None,
+    min_cargo_kg: Optional[float] = None,
+    min_cargo_length_cm: Optional[float] = None,
+    min_cargo_width_cm: Optional[float] = None,
+    min_cargo_height_cm: Optional[float] = None,
+    available_at: Optional[str] = None,
+    require_available: bool = False,
+    ready_only: bool = False,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    """Discover parameterized capabilities published by accessible lobbies."""
+    stmt = (
+        select(Lobby)
+        .where(Lobby.is_deleted.is_(False))
+        .where(or_(Lobby.is_public.is_(True), Lobby.owner_id == current_user.id))
+    )
+    if lobby_id is not None:
+        stmt = stmt.where(Lobby.id == lobby_id)
+    res = await session.execute(stmt)
+    lobbies = res.scalars().all()
+    lobby_map = {l.id: l for l in lobbies}
+
+    parsed_at: Optional[datetime] = None
+    if available_at and available_at.strip().lower() != "now":
+        try:
+            raw_ts = available_at.strip()
+            if raw_ts.endswith("Z"):
+                raw_ts = raw_ts[:-1] + "+00:00"
+            parsed_at = datetime.fromisoformat(raw_ts)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid available_at ISO timestamp: {exc}") from exc
+
+    matches = capability_broker.query_services(
+        allowed_lobby_ids=set(lobby_map.keys()),
+        lobby_id=lobby_id,
+        service_type=service_type,
+        lat=lat,
+        lng=lng,
+        max_distance_km=max_distance_km,
+        region=region,
+        min_cargo_kg=min_cargo_kg,
+        min_cargo_length_cm=min_cargo_length_cm,
+        min_cargo_width_cm=min_cargo_width_cm,
+        min_cargo_height_cm=min_cargo_height_cm,
+        available_at=parsed_at,
+        require_available=require_available,
+        ready_only=ready_only,
+    )
+    enriched = []
+    for item in matches:
+        lob = lobby_map.get(item["lobby_id"])
+        if not lob:
+            continue
+        enriched.append({
+            **item,
+            "lobby_name": lob.name,
+            "is_virtual": bool(lob.is_virtual),
+            "is_public": bool(lob.is_public),
+            "is_owner": lob.owner_id == current_user.id,
+            "ros_connected": lob.id in connected_lobby_ids,
+        })
+    return {"services": enriched, "count": len(enriched)}
+
+
+@app.get("/api/lobbies/{lobby_id}/capabilities")
+async def list_lobby_capabilities_endpoint(
+    lobby_id: int,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    lobby = await session.get(Lobby, lobby_id)
+    if not lobby or lobby.is_deleted:
+        raise HTTPException(status_code=404, detail="Lobby not found")
+    if not lobby.is_public and lobby.owner_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Lobby is private")
+    services = capability_broker.list_lobby_services(lobby_id)
+    return {"lobby_id": lobby_id, "services": services}
+
+
+@app.post("/api/lobbies/{lobby_id}/capabilities", status_code=201)
+async def publish_lobby_capability_endpoint(
+    lobby_id: int,
+    payload: LobbyServicePublishIn,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    lobby = await session.get(Lobby, lobby_id)
+    if not lobby or lobby.is_deleted:
+        raise HTTPException(status_code=404, detail="Lobby not found")
+    if lobby.owner_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Only the lobby owner can publish capabilities")
+
+    enabled = bool(lobby.is_virtual and "spawn_player" in (lobby.game_listeners or []))
+    _ensure_lobby_core_capabilities(lobby_id, enabled, is_virtual=lobby.is_virtual, lobby_name=lobby.name)
+
+    sid = (payload.service_id or "").strip() or f"{payload.service_type.strip().lower()}_{secrets.token_hex(3)}"
+    capability_broker.publish_lobby_service(
+        lobby_id,
+        sid,
+        service_type=payload.service_type,
+        title=payload.title or "",
+        description=payload.description or "",
+        params=payload.params,
+        requires=payload.requires,
+        active=payload.active,
+        writer=f"user:{current_user.email}",
+    )
+    items = [s for s in capability_broker.list_lobby_services(lobby_id) if s["service_id"] == sid or s["path"] == lobby_service_path(lobby_id, sid)]
+    if items:
+        return items[0]
+    all_svcs = capability_broker.list_lobby_services(lobby_id)
+    return all_svcs[-1] if all_svcs else {"lobby_id": lobby_id, "service_id": sid}
+
+
+@app.patch("/api/lobbies/{lobby_id}/capabilities/{service_id}")
+async def update_lobby_capability_endpoint(
+    lobby_id: int,
+    service_id: str,
+    payload: LobbyServiceUpdateIn,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    lobby = await session.get(Lobby, lobby_id)
+    if not lobby or lobby.is_deleted:
+        raise HTTPException(status_code=404, detail="Lobby not found")
+    if lobby.owner_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Only the lobby owner can update capabilities")
+    path = lobby_service_path(lobby_id, service_id)
+    existing = capability_broker.facts.get(path)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Published capability not found")
+    val = existing.get("value") if isinstance(existing.get("value"), dict) else {}
+    reqs = (existing.get("manifest") or {}).get("requires")
+    merged_params = dict(val.get("params") or {})
+    if payload.params is not None:
+        merged_params.update(payload.params)
+
+    capability_broker.publish_lobby_service(
+        lobby_id,
+        service_id,
+        service_type=payload.service_type if payload.service_type is not None else str(val.get("service_type") or "custom"),
+        title=payload.title if payload.title is not None else str(val.get("title") or ""),
+        description=payload.description if payload.description is not None else str(val.get("description") or ""),
+        params=merged_params,
+        requires=payload.requires if payload.requires is not None else list(reqs or []),
+        active=payload.active if payload.active is not None else bool(val.get("active", True)),
+        writer=f"user:{current_user.email}",
+    )
+    items = [s for s in capability_broker.list_lobby_services(lobby_id) if s["service_id"] == service_id]
+    return items[0] if items else {"lobby_id": lobby_id, "service_id": service_id}
+
+
+@app.delete("/api/lobbies/{lobby_id}/capabilities/{service_id}")
+async def delete_lobby_capability_endpoint(
+    lobby_id: int,
+    service_id: str,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, str]:
+    lobby = await session.get(Lobby, lobby_id)
+    if not lobby or lobby.is_deleted:
+        raise HTTPException(status_code=404, detail="Lobby not found")
+    if lobby.owner_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Only the lobby owner can delete capabilities")
+    if not capability_broker.remove_lobby_service(lobby_id, service_id):
+        raise HTTPException(status_code=404, detail="Published capability not found")
+    return {"status": "deleted", "service_id": service_id}
+
+
+# -----------------------------------------------------------------------------
+# Stripe Multi-Dimensional Billing Endpoints & Capability Proofs
+# -----------------------------------------------------------------------------
+
+
+class RateRuleIn(BaseModel):
+    id: Optional[str] = None
+    dimension: str = "time_minute"
+    unit_price_cents: int = Field(0, ge=0)
+    bot_namespace: str = "*"
+    label: Optional[str] = ""
+    granularity: str = "second"
+    conditions: dict[str, Any] = Field(default_factory=dict)
+
+
+class LobbyBillingUpdateIn(BaseModel):
+    enabled: bool = False
+    currency: str = "usd"
+    booking_mode: Optional[str] = None  # hybrid | reserved | on_demand
+    require_reservation_approval: Optional[bool] = None
+    rate_card: list[RateRuleIn] = Field(default_factory=list)
+
+
+class BillingQuoteIn(BaseModel):
+    bot_namespace: str = "*"
+    duration_minutes: float = Field(15.0, ge=0.0)
+    booking_type: str = "on_demand"  # on_demand | reserved
+    scheduled_start: Optional[str] = None
+    metrics: dict[str, Any] = Field(default_factory=dict)
+    at: Optional[str] = None
+
+
+class BillingCheckoutIn(BaseModel):
+    bot_namespace: str
+    duration_minutes: float = Field(15.0, gt=0.0, le=1440.0)
+    booking_type: str = "on_demand"  # on_demand | reserved
+    payment_source: str = "stripe"  # stripe | wallet
+    scheduled_start: Optional[str] = None
+    auto_extend: Optional[bool] = None
+    metrics: dict[str, Any] = Field(default_factory=dict)
+
+
+class BillingSessionExtendIn(BaseModel):
+    duration_minutes: float = Field(5.0, ge=1.0, le=240.0)
+
+
+class BillingSessionMetricsIn(BaseModel):
+    distance_km: Optional[float] = Field(None, ge=0.0)
+    energy_kwh: Optional[float] = Field(None, ge=0.0)
+    cargo_kg: Optional[float] = Field(None, ge=0.0)
+    instructions: Optional[float] = Field(None, ge=0.0)
+    location: Optional[str] = None
+    mode: str = "add"  # add | set
+
+
+class WalletTopUpIn(BaseModel):
+    amount_cents: int = Field(..., ge=100, le=1000000)
+    currency: str = "usd"
+
+
+class WalletTopUpSimConfirmIn(BaseModel):
+    checkout_session_id: str
+    amount_cents: int = Field(..., ge=100, le=1000000)
+
+
+class SubscriptionCheckoutIn(BaseModel):
+    plan_id: str = DEFAULT_SUBSCRIPTION_PLAN_ID
+
+
+class SubscriptionCancelIn(BaseModel):
+    at_period_end: bool = True
+
+
+class BillingSessionEndIn(BaseModel):
+    duration_seconds: Optional[float] = Field(None, ge=0.0)
+    metrics: dict[str, Any] = Field(default_factory=dict)
+
+
+class BillingRejectIn(BaseModel):
+    reason: Optional[str] = ""
+
+
+async def _count_completed_transactions(session: AsyncSession, lobby_id: int) -> int:
+    """Count completed successful paid transactions for a lobby (used to unlock approval toggle)."""
+    res = await session.execute(
+        select(BillingSession.id)
+        .where(BillingSession.lobby_id == lobby_id)
+        .where(BillingSession.status == "completed")
+        .where(BillingSession.billed_cents > 0)
+    )
+    return len(res.scalars().all())
+
+
+def _to_utc_naive(dt: datetime) -> datetime:
+    if dt.tzinfo is not None:
+        return dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
+
+
+def _session_time_window(bs: BillingSession) -> Optional[tuple[datetime, datetime]]:
+    """Return the UTC-naive [start, end] time window occupied by a billing session."""
+    if bs.scheduled_start is not None and bs.scheduled_end is not None:
+        return (bs.scheduled_start, bs.scheduled_end)
+    if bs.started_at is not None and bs.authorized_minutes:
+        return (bs.started_at, bs.started_at + timedelta(minutes=float(bs.authorized_minutes)))
+    if bs.status == "pending_approval" and bs.created_at is not None and bs.authorized_minutes:
+        return (bs.created_at, bs.created_at + timedelta(minutes=float(bs.authorized_minutes)))
+    return None
+
+
+CHECKOUT_HOLD = timedelta(minutes=30)
+
+
+async def _lock_booking_calendar(session: AsyncSession, lobby_id: int) -> None:
+    # Serialize calendar writes even when no reservation exists yet. A no-op
+    # update also obtains a write lock on SQLite, unlike SELECT FOR UPDATE.
+    await session.execute(update(Lobby).where(Lobby.id == lobby_id).values(id=Lobby.id))
+
+
+async def _get_occupying_sessions(
+    session: AsyncSession,
+    lobby_id: int,
+    bot_namespace: str,
+    *, settle_elapsed: bool = True,
+) -> list[tuple[BillingSession, datetime, datetime]]:
+    """Return all currently live, scheduled, or pending-approval windows for a bot."""
+    now = datetime.utcnow()
+    res = await session.execute(
+        select(BillingSession)
+        .where(BillingSession.lobby_id == lobby_id)
+        .where(BillingSession.bot_namespace == bot_namespace)
+        .where(BillingSession.status.in_(["pending_payment", "pending_approval", "scheduled", "active"]))
+        .order_by(BillingSession.scheduled_start.asc(), BillingSession.id.asc())
+    )
+    occupied: list[tuple[BillingSession, datetime, datetime]] = []
+    for bs in res.scalars().all():
+        if bs.status == "pending_payment" and bs.created_at + CHECKOUT_HOLD <= now:
+            continue
+        win = _session_time_window(bs)
+        if not win:
+            continue
+        w_start, w_end = win
+        if w_end <= now:
+            if settle_elapsed and bs.status in ("active", "scheduled"):
+                await _settle_billing_session(
+                    session, bs, override_duration_seconds=float(bs.authorized_minutes or 0) * 60.0
+                )
+            continue
+        occupied.append((bs, w_start, w_end))
+    return occupied
+
+
+async def _compute_bot_availability(
+    session: AsyncSession,
+    lobby_id: int,
+    bot_namespace: str,
+    booking_mode: str,
+    current_user_id: Optional[int] = None,
+) -> dict[str, Any]:
+    """Compute real-time on-demand availability and reserved time blocks for a bot."""
+    now = datetime.utcnow()
+    occupied = await _get_occupying_sessions(session, lobby_id, bot_namespace)
+    available_now = True
+    current_blocker: Optional[tuple[BillingSession, datetime, datetime]] = None
+    next_start: Optional[datetime] = None
+
+    blocks = []
+    for bs, w_start, w_end in occupied:
+        blocks.append({
+            "id": bs.id,
+            "bot_namespace": bs.bot_namespace,
+            "booking_type": bs.booking_type or "on_demand",
+            "status": bs.status,
+            "start": w_start.isoformat() + "Z",
+            "end": w_end.isoformat() + "Z",
+            "is_mine": (current_user_id is not None and bs.user_id == current_user_id),
+        })
+        if w_start <= now < w_end:
+            available_now = False
+            current_blocker = (bs, w_start, w_end)
+        elif w_start > now:
+            if next_start is None or w_start < next_start:
+                next_start = w_start
+
+    max_on_demand_minutes: Optional[float] = None
+    if not available_now:
+        max_on_demand_minutes = 0.0
+    elif next_start is not None:
+        max_on_demand_minutes = round(max(0.0, (next_start - now).total_seconds() / 60.0), 1)
+
+    return {
+        "lobby_id": lobby_id,
+        "bot_namespace": bot_namespace,
+        "booking_mode": booking_mode,
+        "on_demand_allowed": booking_mode in ("hybrid", "on_demand"),
+        "reserved_allowed": booking_mode in ("hybrid", "reserved"),
+        "available_now": available_now and booking_mode in ("hybrid", "on_demand"),
+        "busy_until": (current_blocker[2].isoformat() + "Z") if current_blocker else None,
+        "next_reservation_start": (next_start.isoformat() + "Z") if next_start else None,
+        "max_on_demand_minutes": max_on_demand_minutes,
+        "reserved_blocks": blocks,
+    }
+
+
+def _billing_config_to_dict(
+    cfg: Optional[LobbyBillingConfig],
+    lobby_id: int,
+    completed_transactions: int = 0,
+) -> dict[str, Any]:
+    enabled = bool(cfg.enabled) if cfg else False
+    require_approval = bool(cfg.require_reservation_approval) if cfg else True
+    booking_mode = (cfg.booking_mode or "hybrid") if cfg else "hybrid"
+    if booking_mode not in VALID_BOOKING_MODES:
+        booking_mode = "hybrid"
+    currency = (cfg.currency or "usd").lower() if cfg else "usd"
+    rate_card = normalize_rate_card(list(cfg.rate_card_json or [])) if cfg else []
+    acct_id = cfg.stripe_account_id if cfg else None
+    onboarding = bool(cfg.stripe_onboarding_complete) if cfg else False
+    threshold = int(settings.billing_approval_unlock_threshold)
+    can_disable = completed_transactions >= threshold
+    summary = summarize_rate_card(
+        enabled=enabled,
+        currency=currency,
+        rate_card=rate_card,
+        stripe_mode=stripe_gateway.mode,
+        stripe_account_ready=onboarding,
+        require_reservation_approval=require_approval,
+        completed_transactions=completed_transactions,
+        approval_unlock_threshold=threshold,
+        platform_fee_percent=stripe_gateway.platform_fee_percent,
+        booking_mode=booking_mode,
+    )
+    return {
+        "lobby_id": lobby_id,
+        "enabled": enabled,
+        "booking_mode": booking_mode,
+        "valid_booking_modes": list(VALID_BOOKING_MODES),
+        "require_reservation_approval": require_approval,
+        "completed_transactions": completed_transactions,
+        "approval_unlock_threshold": threshold,
+        "can_disable_approval": can_disable,
+        "remaining_for_unlock": max(0, threshold - completed_transactions),
+        "platform_fee_percent": stripe_gateway.platform_fee_percent,
+        "currency": currency,
+        "stripe_account_id": acct_id,
+        "stripe_onboarding_complete": onboarding,
+        "stripe_mode": stripe_gateway.mode,
+        "publishable_key": stripe_gateway.publishable_key,
+        "rate_card": rate_card,
+        "summary": summary,
+    }
+
+
+# In-memory live telemetry accumulator keyed by (bot_namespace, user_email) for active paid sessions
+active_session_telemetry: Dict[tuple[str, str], dict[str, Any]] = {}
+
+
+def record_live_billing_command(bot_namespace: str, user_email: str, count: float = 1.0) -> None:
+    """Increment live instruction counter for a user's active control stream on a bot."""
+    if not bot_namespace or not user_email:
+        return
+    key = (bot_namespace, user_email)
+    bucket = active_session_telemetry.setdefault(key, {"instructions": 0.0, "distance_km": 0.0, "energy_kwh": 0.0})
+    bucket["instructions"] = round(float(bucket.get("instructions") or 0.0) + float(count), 4)
+
+
+def record_live_billing_telemetry(bot_namespace: str, raw_message: str) -> None:
+    """Extract lightweight distance/energy/cargo deltas from robot telemetry JSON and credit active streamers."""
+    # Find active streamers currently on this bot (key format: "{robot_id}:{email}:{client_id}")
+    streamers = connected_streamers.get(bot_namespace)
+    if not streamers:
+        return
+    try:
+        data = json.loads(raw_message)
+    except Exception:
+        return
+    if not isinstance(data, dict):
+        return
+
+    # Extract optional pose/position (x, y in meters), energy_kwh/battery, cargo_kg
+    pose = data.get("pose") or data.get("position") or (data.get("odom") or {}).get("position")
+    px = py = None
+    if isinstance(pose, dict) and pose.get("x") is not None and pose.get("y") is not None:
+        try:
+            px, py = float(pose["x"]), float(pose["y"])
+        except (TypeError, ValueError):
+            px = py = None
+    elif data.get("x") is not None and data.get("y") is not None:
+        try:
+            px, py = float(data["x"]), float(data["y"])
+        except (TypeError, ValueError):
+            px = py = None
+
+    energy_delta = data.get("energy_kwh_delta")
+    energy_total = data.get("energy_kwh")
+    cargo_val = data.get("cargo_kg") if data.get("cargo_kg") is not None else data.get("payload_kg")
+
+    seen_emails: set[str] = set()
+    for user_pc_key in list(streamers):
+        parts = user_pc_key.split(":")
+        if len(parts) < 2:
+            continue
+        email = parts[1]
+        if not email or email in seen_emails:
+            continue
+        seen_emails.add(email)
+        key = (bot_namespace, email)
+        bucket = active_session_telemetry.setdefault(key, {"instructions": 0.0, "distance_km": 0.0, "energy_kwh": 0.0})
+        if px is not None and py is not None:
+            last_xy = bucket.get("_last_xy")
+            if last_xy is not None:
+                dx = px - last_xy[0]
+                dy = py - last_xy[1]
+                step_m = (dx * dx + dy * dy) ** 0.5
+                # Guard against teleport spikes (>50m in a single telemetry packet)
+                if 0.001 <= step_m <= 50.0:
+                    bucket["distance_km"] = round(float(bucket.get("distance_km") or 0.0) + (step_m / 1000.0), 6)
+            bucket["_last_xy"] = (px, py)
+        if energy_delta is not None:
+            try:
+                ed = max(0.0, float(energy_delta))
+                bucket["energy_kwh"] = round(float(bucket.get("energy_kwh") or 0.0) + ed, 6)
+            except (TypeError, ValueError):
+                pass
+        elif energy_total is not None:
+            try:
+                bucket["energy_kwh"] = max(float(bucket.get("energy_kwh") or 0.0), float(energy_total))
+            except (TypeError, ValueError):
+                pass
+        if cargo_val is not None:
+            try:
+                bucket["cargo_kg"] = max(float(bucket.get("cargo_kg") or 0.0), max(0.0, float(cargo_val)))
+            except (TypeError, ValueError):
+                pass
+
+
+def _merge_live_telemetry_metrics(
+    base_metrics: Optional[dict[str, Any]],
+    bot_namespace: str,
+    user_email: str,
+    *,
+    consume: bool = False,
+) -> dict[str, Any]:
+    merged = dict(base_metrics or {})
+    key = (bot_namespace, user_email)
+    bucket = active_session_telemetry.pop(key, None) if consume else active_session_telemetry.get(key)
+    if bucket:
+        for k in ("instructions", "distance_km", "energy_kwh"):
+            v = float(bucket.get(k) or 0.0)
+            if v > 0:
+                merged[k] = round(float(merged.get(k) or 0.0) + v, 4)
+        if bucket.get("cargo_kg") is not None:
+            merged["cargo_kg"] = max(float(merged.get("cargo_kg") or 0.0), float(bucket["cargo_kg"]))
+    return merged
+
+
+def _billing_session_to_dict(s: BillingSession) -> dict[str, Any]:
+    expires_at = None
+    remaining_seconds = None
+    if s.status == "active":
+        exp_dt = s.scheduled_end
+        if exp_dt is None and s.started_at is not None and s.authorized_minutes:
+            exp_dt = s.started_at + timedelta(minutes=float(s.authorized_minutes))
+        if exp_dt is not None:
+            expires_at = exp_dt.isoformat() + "Z"
+            remaining_seconds = round(max(0.0, (exp_dt - datetime.utcnow()).total_seconds()), 1)
+    return {
+        "id": s.id,
+        "lobby_id": s.lobby_id,
+        "bot_namespace": s.bot_namespace,
+        "user_id": s.user_id,
+        "user_email": s.user_email,
+        "status": s.status,
+        "booking_type": s.booking_type or "on_demand",
+        "payment_source": s.payment_source or "stripe",
+        "capture_method": s.capture_method or "manual",
+        "authorized_minutes": s.authorized_minutes,
+        "scheduled_start": (s.scheduled_start.isoformat() + "Z") if s.scheduled_start else None,
+        "scheduled_end": (s.scheduled_end.isoformat() + "Z") if s.scheduled_end else None,
+        "started_at": (s.started_at.isoformat() + "Z") if s.started_at else None,
+        "ended_at": (s.ended_at.isoformat() + "Z") if s.ended_at else None,
+        "expires_at": expires_at,
+        "remaining_seconds": remaining_seconds,
+        "approved_at": (s.approved_at.isoformat() + "Z") if s.approved_at else None,
+        "approved_by_user_id": s.approved_by_user_id,
+        "rejection_reason": s.rejection_reason,
+        "duration_seconds": s.duration_seconds,
+        "quoted_cents": s.quoted_cents,
+        "billed_cents": s.billed_cents,
+        "platform_fee_cents": s.platform_fee_cents or 0,
+        "owner_payout_cents": s.owner_payout_cents or 0,
+        "owner_payout_status": s.owner_payout_status or "none",
+        "stripe_transfer_id": s.stripe_transfer_id,
+        "auto_extend": bool(s.auto_extend),
+        "warning_sent_at": (s.warning_sent_at.isoformat() + "Z") if s.warning_sent_at else None,
+        "currency": s.currency,
+        "rate_snapshot": s.rate_snapshot_json or [],
+        "usage_metrics": (
+            _merge_live_telemetry_metrics(s.usage_metrics_json, s.bot_namespace, s.user_email, consume=False)
+            if s.status == "active"
+            else (s.usage_metrics_json or {})
+        ),
+        "breakdown": s.breakdown_json or [],
+        "stripe_checkout_session_id": s.stripe_checkout_session_id,
+        "stripe_payment_intent_id": s.stripe_payment_intent_id,
+        "created_at": (s.created_at.isoformat() + "Z") if s.created_at else None,
+    }
+
+
+def _emit_reservation_proof(bs: BillingSession) -> None:
+    """Emit live capability proof for reservation state changes so owners & guests update in real time."""
+    capability_broker.emit_proof(
+        lobby_cap_path(bs.lobby_id, f"billing/reservations/{bs.id}"),
+        {"value": _billing_session_to_dict(bs)},
+    )
+
+
+def _emit_lobby_billing_proof(
+    cfg: Optional[LobbyBillingConfig],
+    lobby_id: int,
+    completed_transactions: int = 0,
+) -> dict[str, Any]:
+    data = _billing_config_to_dict(cfg, lobby_id, completed_transactions=completed_transactions)
+    lobby_billing_summaries[lobby_id] = data["summary"]
+    capability_broker.emit_proof(
+        lobby_cap_path(lobby_id, BILLING_RATES),
+        {
+            "manifest": BILLING_RATES_MANIFEST,
+            "value": {
+                "enabled": data["enabled"],
+                "booking_mode": data["booking_mode"],
+                "require_reservation_approval": data["require_reservation_approval"],
+                "completed_transactions": data["completed_transactions"],
+                "approval_unlock_threshold": data["approval_unlock_threshold"],
+                "can_disable_approval": data["can_disable_approval"],
+                "platform_fee_percent": data["platform_fee_percent"],
+                "currency": data["currency"],
+                "rate_card": data["rate_card"],
+                "summary": data["summary"],
+            },
+        },
+    )
+    return data
+
+
+async def _sync_all_lobby_billing_proofs() -> None:
+    """Hydrate lobby billing rate-card cache & capability proofs from DB on startup."""
+    async with AsyncSessionLocal() as session:
+        res = await session.execute(select(LobbyBillingConfig))
+        configs = res.scalars().all()
+        for cfg in configs:
+            completed = await _count_completed_transactions(session, cfg.lobby_id)
+            _emit_lobby_billing_proof(cfg, cfg.lobby_id, completed_transactions=completed)
+
+
+async def _get_or_create_billing_config(session: AsyncSession, lobby_id: int) -> LobbyBillingConfig:
+    res = await session.execute(
+        select(LobbyBillingConfig).where(LobbyBillingConfig.lobby_id == lobby_id)
+    )
+    cfg = res.scalar_one_or_none()
+    if cfg is None:
+        cfg = LobbyBillingConfig(
+            lobby_id=lobby_id,
+            enabled=False,
+            require_reservation_approval=True,
+            booking_mode="hybrid",
+            currency="usd",
+            rate_card_json=[],
+        )
+        session.add(cfg)
+        await session.flush()
+    return cfg
+
+
+async def _find_active_billing_session(
+    session: AsyncSession,
+    lobby_id: int,
+    bot_namespace: str,
+    user_id: int,
+) -> Optional[BillingSession]:
+    """Return an active (or now-live scheduled) billing session for (lobby, bot, user)."""
+    now = datetime.utcnow()
+    res = await session.execute(
+        select(BillingSession)
+        .where(BillingSession.lobby_id == lobby_id)
+        .where(BillingSession.bot_namespace == bot_namespace)
+        .where(BillingSession.user_id == user_id)
+        .where(BillingSession.status.in_(["active", "scheduled"]))
+        .order_by(BillingSession.id.desc())
+    )
+    for bs in res.scalars().all():
+        if bs.status == "scheduled":
+            if bs.scheduled_start is not None and bs.scheduled_end is not None:
+                if now >= bs.scheduled_end:
+                    await _settle_billing_session(
+                        session, bs, override_duration_seconds=float(bs.authorized_minutes or 0) * 60.0
+                    )
+                    continue
+                if bs.scheduled_start <= now < bs.scheduled_end:
+                    bs.status = "active"
+                    bs.started_at = bs.started_at or now
+                    await session.commit()
+                    await session.refresh(bs)
+                    _emit_reservation_proof(bs)
+                    return bs
+            continue
+        # status == "active"
+        exp_dt = bs.scheduled_end
+        if exp_dt is None and bs.started_at is not None and bs.authorized_minutes:
+            exp_dt = bs.started_at + timedelta(minutes=float(bs.authorized_minutes))
+        if exp_dt is not None and now > exp_dt:
+            await _settle_billing_session(
+                session, bs, override_duration_seconds=float(bs.authorized_minutes or 0) * 60.0
+            )
+            continue
+        return bs
+    return None
+
+
+async def _find_upcoming_scheduled_session(
+    session: AsyncSession,
+    lobby_id: int,
+    bot_namespace: str,
+    user_id: int,
+) -> Optional[BillingSession]:
+    now = datetime.utcnow()
+    res = await session.execute(
+        select(BillingSession)
+        .where(BillingSession.lobby_id == lobby_id)
+        .where(BillingSession.bot_namespace == bot_namespace)
+        .where(BillingSession.user_id == user_id)
+        .where(BillingSession.status == "scheduled")
+        .where(BillingSession.scheduled_start > now)
+        .order_by(BillingSession.scheduled_start.asc())
+        .limit(1)
+    )
+    return res.scalar_one_or_none()
+
+
+async def _find_pending_approval_session(
+    session: AsyncSession,
+    lobby_id: int,
+    bot_namespace: str,
+    user_id: int,
+) -> Optional[BillingSession]:
+    res = await session.execute(
+        select(BillingSession)
+        .where(BillingSession.lobby_id == lobby_id)
+        .where(BillingSession.bot_namespace == bot_namespace)
+        .where(BillingSession.user_id == user_id)
+        .where(BillingSession.status == "pending_approval")
+        .order_by(BillingSession.id.desc())
+        .limit(1)
+    )
+    return res.scalar_one_or_none()
+
+
+async def _settle_billing_session(
+    session: AsyncSession,
+    bs: BillingSession,
+    *,
+    override_duration_seconds: Optional[float] = None,
+    extra_metrics: Optional[dict[str, Any]] = None,
+) -> BillingSession:
+    """Finalize elapsed duration and compute multi-dimensional settlement amount."""
+    now = datetime.utcnow()
+    if override_duration_seconds is not None:
+        elapsed = float(override_duration_seconds)
+    elif bs.started_at is not None:
+        elapsed = max(0.0, (now - bs.started_at).total_seconds())
+    else:
+        elapsed = float(bs.duration_seconds or 0.0)
+
+    merged_metrics = _merge_live_telemetry_metrics(
+        bs.usage_metrics_json, bs.bot_namespace, bs.user_email, consume=True
+    )
+    if extra_metrics:
+        merged_metrics.update(extra_metrics)
+
+    quote = evaluate_rate_card(
+        list(bs.rate_snapshot_json or []),
+        bot_namespace=bs.bot_namespace,
+        duration_seconds=elapsed,
+        currency=bs.currency,
+        metrics=merged_metrics,
+    )
+    bs.ended_at = now
+    bs.duration_seconds = round(elapsed, 2)
+    bs.usage_metrics_json = merged_metrics
+    bs.breakdown_json = quote["line_items"]
+    prev_billed = int(bs.billed_cents or 0)
+    bs.billed_cents = int(quote["total_cents"])
+
+    # Never bill more than was collected. The prepaid amount is what the user
+    # authorized; usage-based overage beyond it is not auto-charged, so it is capped
+    # here and owner payouts can never exceed money actually received.
+    if bs.billed_cents > prev_billed:
+        logger.warning(
+            "Billing session %s: metered usage %s exceeds prepaid %s; capping at prepaid amount",
+            bs.id, bs.billed_cents, prev_billed,
+        )
+        bs.billed_cents = prev_billed
+
+    bs.platform_fee_cents = stripe_gateway.compute_platform_fee_cents(bs.billed_cents)
+    bs.status = "completed"
+
+    # If paid from wallet and actual settled cost is less than prepaid amount, refund unused difference
+    if (bs.payment_source or "stripe") == "wallet" and prev_billed > bs.billed_cents:
+        refund_cents = prev_billed - bs.billed_cents
+        wallet = await _get_or_create_wallet(session, bs.user_id)
+        await _credit_wallet(
+            session,
+            wallet,
+            amount_cents=refund_cents,
+            tx_type="session_refund",
+            description=f"Unused prepaid time refund for {bs.bot_namespace} (session #{bs.id})",
+            reference_id=f"refund:session:{bs.id}",
+        )
+
+    cfg_res = await session.execute(
+        select(LobbyBillingConfig).where(LobbyBillingConfig.lobby_id == bs.lobby_id)
+    )
+    cfg = cfg_res.scalar_one_or_none()
+
+    # Settle creator payout: card sessions route via transfer_data; wallet sessions transfer via Connect API
+    owner_net_cents = max(0, bs.billed_cents - bs.platform_fee_cents)
+    if bs.billed_cents > 0 and owner_net_cents > 0:
+        bs.owner_payout_cents = owner_net_cents
+        if (bs.payment_source or "stripe") == "wallet":
+            if bs.owner_payout_status != "transferred":
+                acct_id = (cfg.stripe_account_id or "").strip() if cfg else ""
+                if acct_id:
+                    try:
+                        tr = await stripe_gateway.create_connect_transfer(
+                            destination_account_id=acct_id,
+                            amount_cents=owner_net_cents,
+                            currency=bs.currency,
+                            billing_session_id=bs.id,
+                            transfer_group=f"lobby_{bs.lobby_id}",
+                            metadata={
+                                "lobby_id": str(bs.lobby_id),
+                                "bot_namespace": bs.bot_namespace,
+                                "payment_source": "wallet",
+                            },
+                        )
+                        bs.stripe_transfer_id = tr.get("transfer_id")
+                        bs.owner_payout_status = tr.get("status") or "transferred"
+                    except Exception as exc:
+                        logger.warning("Connect transfer failed for billing session %s: %s", bs.id, exc)
+                        bs.owner_payout_status = "failed"
+                else:
+                    bs.owner_payout_status = "pending_connect"
+        else:
+            bs.owner_payout_status = (
+                "settled_via_checkout" if (cfg and cfg.stripe_account_id) else "platform_retained"
+            )
+    else:
+        bs.owner_payout_cents = 0
+        bs.owner_payout_status = "none"
+
+    await session.commit()
+    await session.refresh(bs)
+
+    # Refresh lobby billing proof so completed_transactions & approval unlock status update live!
+    completed = await _count_completed_transactions(session, bs.lobby_id)
+    if cfg is not None:
+        _emit_lobby_billing_proof(cfg, bs.lobby_id, completed_transactions=completed)
+    _emit_reservation_proof(bs)
+    return bs
+
+
+@app.get("/api/billing/dimensions")
+async def get_billing_dimensions(
+    _current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Return supported billing dimensions (core time+bot & extensible future dimensions)."""
+    return {
+        "dimensions": BILLING_DIMENSIONS,
+        "stripe_mode": stripe_gateway.mode,
+        "publishable_key": stripe_gateway.publishable_key,
+        "platform_fee_percent": stripe_gateway.platform_fee_percent,
+        "approval_unlock_threshold": int(settings.billing_approval_unlock_threshold),
+    }
+
+
+@app.get("/api/lobbies/{lobby_id}/billing")
+async def get_lobby_billing_endpoint(
+    lobby_id: int,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    lobby = await session.get(Lobby, lobby_id)
+    if not lobby or lobby.is_deleted:
+        raise HTTPException(status_code=404, detail="Lobby not found")
+    if not lobby.is_public and lobby.owner_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Lobby is private")
+
+    res = await session.execute(
+        select(LobbyBillingConfig).where(LobbyBillingConfig.lobby_id == lobby_id)
+    )
+    cfg = res.scalar_one_or_none()
+    completed = await _count_completed_transactions(session, lobby_id)
+    data = _billing_config_to_dict(cfg, lobby_id, completed_transactions=completed)
+    data["dimensions"] = BILLING_DIMENSIONS
+    if lobby.owner_id == current_user.id:
+        sres = await session.execute(
+            select(BillingSession)
+            .where(BillingSession.lobby_id == lobby_id)
+            .order_by(BillingSession.id.desc())
+            .limit(25)
+        )
+        rows = sres.scalars().all()
+        all_sessions = [_billing_session_to_dict(s) for s in rows]
+        data["recent_sessions"] = all_sessions
+        data["pending_approvals"] = [s for s in all_sessions if s["status"] == "pending_approval"]
+        # Aggregate creator earnings across all completed sessions for this lobby
+        comp_res = await session.execute(
+            select(BillingSession)
+            .where(BillingSession.lobby_id == lobby_id)
+            .where(BillingSession.status == "completed")
+        )
+        comp_rows = comp_res.scalars().all()
+        gross_cents = sum(int(r.billed_cents or 0) for r in comp_rows)
+        fee_cents = sum(int(r.platform_fee_cents or 0) for r in comp_rows)
+        net_cents = sum(
+            int(r.owner_payout_cents or max(0, int(r.billed_cents or 0) - int(r.platform_fee_cents or 0)))
+            for r in comp_rows
+        )
+        transferred_cents = sum(
+            int(r.owner_payout_cents or 0)
+            for r in comp_rows
+            if r.owner_payout_status in ("transferred", "settled_via_checkout")
+        )
+        pending_connect_cents = sum(
+            int(r.owner_payout_cents or 0)
+            for r in comp_rows
+            if r.owner_payout_status == "pending_connect"
+        )
+        data["earnings"] = {
+            "currency": (cfg.currency if cfg else "usd") or "usd",
+            "completed_sessions": len(comp_rows),
+            "gross_cents": gross_cents,
+            "platform_fee_cents": fee_cents,
+            "net_payout_cents": net_cents,
+            "transferred_cents": transferred_cents,
+            "pending_connect_cents": pending_connect_cents,
+        }
+    else:
+        data.pop("stripe_account_id", None)
+    return data
+
+
+@app.put("/api/lobbies/{lobby_id}/billing")
+async def update_lobby_billing_endpoint(
+    lobby_id: int,
+    payload: LobbyBillingUpdateIn,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    lobby = await session.get(Lobby, lobby_id)
+    if not lobby or lobby.is_deleted:
+        raise HTTPException(status_code=404, detail="Lobby not found")
+    if lobby.owner_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Only the lobby owner can configure billing")
+
+    cfg = await _get_or_create_billing_config(session, lobby_id)
+    completed = await _count_completed_transactions(session, lobby_id)
+    threshold = int(settings.billing_approval_unlock_threshold)
+
+    if payload.require_reservation_approval is not None:
+        if payload.require_reservation_approval is False and completed < threshold:
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    f"Manual reservation approval is locked ON until at least {threshold} "
+                    f"successful paid transactions are completed ({completed}/{threshold} completed)."
+                ),
+            )
+        cfg.require_reservation_approval = bool(payload.require_reservation_approval)
+
+    if payload.booking_mode is not None:
+        bm = payload.booking_mode.strip().lower()
+        if bm not in VALID_BOOKING_MODES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid booking_mode '{bm}'. Must be one of: {', '.join(VALID_BOOKING_MODES)}",
+            )
+        cfg.booking_mode = bm
+
+    cfg.enabled = bool(payload.enabled)
+    cfg.currency = (payload.currency or "usd").strip().lower()[:8] or "usd"
+    cfg.rate_card_json = normalize_rate_card([r.model_dump() for r in payload.rate_card])
+    cfg.updated_at = datetime.utcnow()
+    await session.commit()
+    await session.refresh(cfg)
+    data = _emit_lobby_billing_proof(cfg, lobby_id, completed_transactions=completed)
+    data["dimensions"] = BILLING_DIMENSIONS
+    return data
+
+
+@app.post("/api/lobbies/{lobby_id}/billing/connect")
+async def connect_lobby_stripe_endpoint(
+    lobby_id: int,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    lobby = await session.get(Lobby, lobby_id)
+    if not lobby or lobby.is_deleted:
+        raise HTTPException(status_code=404, detail="Lobby not found")
+    if lobby.owner_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Only the lobby owner can connect Stripe payouts")
+    _require_payments_configured()
+
+    cfg = await _get_or_create_billing_config(session, lobby_id)
+    result = await stripe_gateway.create_connect_onboarding(
+        owner_email=current_user.email,
+        lobby_id=lobby_id,
+        existing_account_id=cfg.stripe_account_id,
+    )
+    cfg.stripe_account_id = result["stripe_account_id"]
+    if result.get("onboarding_complete"):
+        cfg.stripe_onboarding_complete = True
+    cfg.updated_at = datetime.utcnow()
+    await session.commit()
+    await session.refresh(cfg)
+    completed = await _count_completed_transactions(session, lobby_id)
+    _emit_lobby_billing_proof(cfg, lobby_id, completed_transactions=completed)
+    return result
+
+
+@app.post("/api/lobbies/{lobby_id}/billing/dashboard-link")
+async def create_stripe_dashboard_link_endpoint(
+    lobby_id: int,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    lobby = await session.get(Lobby, lobby_id)
+    if not lobby or lobby.is_deleted:
+        raise HTTPException(status_code=404, detail="Lobby not found")
+    if lobby.owner_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Only the lobby owner can access payout dashboard")
+    res = await session.execute(
+        select(LobbyBillingConfig).where(LobbyBillingConfig.lobby_id == lobby_id)
+    )
+    cfg = res.scalar_one_or_none()
+    if not cfg or not cfg.stripe_account_id:
+        raise HTTPException(status_code=400, detail="Connect a Stripe payout account first")
+    return await stripe_gateway.create_connect_login_link(cfg.stripe_account_id)
+
+
+@app.get("/api/lobbies/{lobby_id}/billing/availability")
+async def get_bot_availability_endpoint(
+    lobby_id: int,
+    bot_namespace: str,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    """Return on-demand availability and reserved time blocks for a bot in a lobby."""
+    lobby = await session.get(Lobby, lobby_id)
+    if not lobby or lobby.is_deleted:
+        raise HTTPException(status_code=404, detail="Lobby not found")
+    if not lobby.is_public and lobby.owner_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Lobby is private")
+
+    res = await session.execute(
+        select(LobbyBillingConfig).where(LobbyBillingConfig.lobby_id == lobby_id)
+    )
+    cfg = res.scalar_one_or_none()
+    booking_mode = (cfg.booking_mode or "hybrid") if cfg else "hybrid"
+    avail = await _compute_bot_availability(
+        session, lobby_id, bot_namespace, booking_mode, current_user_id=current_user.id
+    )
+    has_sub = await _has_active_subscription(session, current_user.id)
+    avail["has_active_subscription"] = has_sub
+    avail["on_demand_requires_subscription"] = True
+    avail["subscription_plan"] = SUBSCRIPTION_PLANS[DEFAULT_SUBSCRIPTION_PLAN_ID]
+    return avail
+
+
+@app.get("/api/lobbies/{lobby_id}/bots/{bot_namespace}/reserve-info")
+async def get_shareable_bot_reserve_info_endpoint(
+    lobby_id: int,
+    bot_namespace: str,
+    current_user: Optional[User] = Depends(get_optional_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    """Public/shareable reservation landing info for a specific lobby & bot.
+
+    Accessible without login for public lobbies so anyone with a share link (`#reserve/<lobbyId>/<botNs>`)
+    can inspect capabilities, live availability, and pre-paid price breakdown before signing in to pay.
+    """
+    stmt = (
+        select(Lobby)
+        .options(
+            selectinload(Lobby.owner),
+            selectinload(Lobby.bots),
+            selectinload(Lobby.virtual_players),
+        )
+        .where(Lobby.id == lobby_id)
+    )
+    lobby = (await session.execute(stmt)).scalar_one_or_none()
+    if not lobby or lobby.is_deleted:
+        raise HTTPException(status_code=404, detail="Lobby not found")
+    if not lobby.is_public and (not current_user or lobby.owner_id != current_user.id):
+        raise HTTPException(status_code=403, detail="This lobby is private; sign in as owner to access.")
+
+    # Resolve physical bot, virtual player, or virtual spawn target
+    bot_info: Optional[dict[str, Any]] = None
+    if bot_namespace == "__spawn__" and lobby.is_virtual:
+        bot_info = {
+            "name": "New Virtual Character",
+            "ros_namespace": "__spawn__",
+            "description": f"Spawn a new player in {lobby.name}",
+            "is_virtual": True,
+            "connected": True,
+        }
+    else:
+        for b in (lobby.bots or []):
+            if not b.is_deleted and b.ros_namespace == bot_namespace:
+                bot_info = {
+                    "id": b.id,
+                    "name": b.name,
+                    "ros_namespace": b.ros_namespace,
+                    "description": b.description or "",
+                    "is_virtual": False,
+                    "connected": b.ros_namespace in robot_forwarder_pcs,
+                }
+                break
+        if bot_info is None:
+            for vp in (lobby.virtual_players or []):
+                if vp.namespace == bot_namespace:
+                    bot_info = {
+                        "id": vp.id,
+                        "name": vp.name,
+                        "ros_namespace": vp.namespace,
+                        "description": f"Virtual character in {lobby.name}",
+                        "is_virtual": True,
+                        "connected": True,
+                    }
+                    break
+    if bot_info is None:
+        raise HTTPException(status_code=404, detail=f"Bot '{bot_namespace}' not found in lobby {lobby_id}")
+
+    cfg_res = await session.execute(
+        select(LobbyBillingConfig).where(LobbyBillingConfig.lobby_id == lobby_id)
+    )
+    cfg = cfg_res.scalar_one_or_none()
+    completed = await _count_completed_transactions(session, lobby_id)
+    billing_dict = _billing_config_to_dict(cfg, lobby_id, completed_transactions=completed)
+    billing_dict.pop("stripe_account_id", None)
+    booking_mode = billing_dict.get("booking_mode") or "hybrid"
+    rate_card = list(billing_dict.get("rate_card") or [])
+    currency = billing_dict.get("currency") or "usd"
+    billing_enabled = bool(billing_dict.get("enabled"))
+
+    sample_quotes: dict[str, Any] = {}
+    for mins in (5, 15, 30, 60):
+        if billing_enabled:
+            sample_quotes[str(mins)] = evaluate_rate_card(
+                rate_card,
+                bot_namespace=bot_namespace,
+                duration_seconds=mins * 60.0,
+                currency=currency,
+            )
+        else:
+            sample_quotes[str(mins)] = {"total_cents": 0, "currency": currency, "line_items": []}
+
+    avail = await _compute_bot_availability(
+        session,
+        lobby_id,
+        bot_namespace,
+        booking_mode,
+        current_user_id=current_user.id if current_user else None,
+    )
+    pubs = capability_broker.query_services(allowed_lobby_ids={lobby_id})
+
+    user_ctx: dict[str, Any] = {
+        "authenticated": current_user is not None,
+        "is_owner": bool(current_user and lobby.owner_id == current_user.id),
+        "has_active_subscription": False,
+        "wallet": None,
+    }
+    if current_user is not None:
+        user_ctx["has_active_subscription"] = await _has_active_subscription(session, current_user.id)
+        wallet = await _get_or_create_wallet(session, current_user.id)
+        user_ctx["wallet"] = _wallet_to_dict(wallet)
+
+    return {
+        "lobby": {
+            "id": lobby.id,
+            "name": lobby.name,
+            "description": lobby.description or "",
+            "is_public": lobby.is_public,
+            "is_virtual": lobby.is_virtual,
+            "game_style": lobby.game_style,
+            "owner_email": lobby.owner.email if lobby.owner else "",
+            "published_capabilities": pubs,
+        },
+        "bot": bot_info,
+        "billing": billing_dict,
+        "sample_quotes": sample_quotes,
+        "availability": avail,
+        "subscription_plan": SUBSCRIPTION_PLANS[DEFAULT_SUBSCRIPTION_PLAN_ID],
+        "user": user_ctx,
+    }
+
+
+@app.post("/api/lobbies/{lobby_id}/billing/quote")
+async def quote_lobby_billing_endpoint(
+    lobby_id: int,
+    payload: BillingQuoteIn,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    lobby = await session.get(Lobby, lobby_id)
+    if not lobby or lobby.is_deleted:
+        raise HTTPException(status_code=404, detail="Lobby not found")
+    if not lobby.is_public and lobby.owner_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Lobby is private")
+
+    res = await session.execute(
+        select(LobbyBillingConfig).where(LobbyBillingConfig.lobby_id == lobby_id)
+    )
+    cfg = res.scalar_one_or_none()
+    if not cfg or not cfg.enabled:
+        return {
+            "lobby_id": lobby_id,
+            "billing_enabled": False,
+            "require_reservation_approval": False,
+            "bot_namespace": payload.bot_namespace,
+            "duration_seconds": round(payload.duration_minutes * 60.0, 2),
+            "currency": (cfg.currency if cfg else "usd"),
+            "total_cents": 0,
+            "platform_fee_cents": 0,
+            "line_items": [],
+        }
+
+    eval_at = _parse_iso_timestamp(payload.at)
+    quote = evaluate_rate_card(
+        list(cfg.rate_card_json or []),
+        bot_namespace=payload.bot_namespace,
+        duration_seconds=payload.duration_minutes * 60.0,
+        currency=cfg.currency,
+        metrics=payload.metrics,
+        at=eval_at,
+    )
+    return {
+        "lobby_id": lobby_id,
+        "billing_enabled": True,
+        "require_reservation_approval": bool(cfg.require_reservation_approval),
+        "platform_fee_cents": stripe_gateway.compute_platform_fee_cents(int(quote["total_cents"])),
+        **quote,
+    }
+
+
+@app.post("/api/lobbies/{lobby_id}/billing/checkout", status_code=201)
+async def create_billing_checkout_endpoint(
+    lobby_id: int,
+    payload: BillingCheckoutIn,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    lobby = await session.get(Lobby, lobby_id)
+    if not lobby or lobby.is_deleted:
+        raise HTTPException(status_code=404, detail="Lobby not found")
+    if not lobby.is_public and lobby.owner_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Lobby is private")
+
+    res = await session.execute(
+        select(LobbyBillingConfig).where(LobbyBillingConfig.lobby_id == lobby_id)
+    )
+    cfg = res.scalar_one_or_none()
+    if not cfg or not cfg.enabled:
+        raise HTTPException(status_code=400, detail="Billing is not enabled for this lobby")
+
+    booking_mode = (cfg.booking_mode or "hybrid").strip().lower()
+    req_booking_type = (payload.booking_type or "on_demand").strip().lower()
+    if req_booking_type not in ("on_demand", "reserved"):
+        raise HTTPException(status_code=400, detail="booking_type must be 'on_demand' or 'reserved'")
+
+    if booking_mode == "reserved" and req_booking_type != "reserved":
+        raise HTTPException(
+            status_code=400,
+            detail="This lobby only accepts scheduled time-block reservations (booking_mode='reserved').",
+        )
+    if booking_mode == "on_demand" and req_booking_type != "on_demand":
+        raise HTTPException(
+            status_code=400,
+            detail="This lobby only accepts on-demand sessions (booking_mode='on_demand').",
+        )
+
+    now = datetime.utcnow()
+    if req_booking_type == "reserved":
+        if not payload.scheduled_start:
+            raise HTTPException(status_code=400, detail="scheduled_start ISO timestamp is required for reserved time blocks")
+        parsed_start = _parse_iso_timestamp(payload.scheduled_start)
+        if parsed_start is None:
+            raise HTTPException(status_code=400, detail="Invalid scheduled_start timestamp")
+        req_start = _to_utc_naive(parsed_start)
+        if req_start < now - timedelta(minutes=2):
+            raise HTTPException(status_code=400, detail="scheduled_start cannot be in the past")
+        req_end = req_start + timedelta(minutes=float(payload.duration_minutes))
+    else:
+        req_start = now
+        req_end = now + timedelta(minutes=float(payload.duration_minutes))
+
+    # Check against all existing active, scheduled, or pending-approval time blocks for this bot
+    await _lock_booking_calendar(session, lobby_id)
+    occupied = await _get_occupying_sessions(session, lobby_id, payload.bot_namespace, settle_elapsed=False)
+    conflicts = [
+        {
+            "session_id": occ_bs.id,
+            "booking_type": occ_bs.booking_type,
+            "status": occ_bs.status,
+            "start": w_start.isoformat() + "Z",
+            "end": w_end.isoformat() + "Z",
+        }
+        for occ_bs, w_start, w_end in occupied
+        if req_start < w_end and req_end > w_start
+    ]
+    if conflicts:
+        avail = await _compute_bot_availability(
+            session, lobby_id, payload.bot_namespace, booking_mode, current_user_id=current_user.id
+        )
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": (
+                    "Requested time block overlaps an existing reservation."
+                    if req_booking_type == "reserved"
+                    else "Bot is reserved during part or all of the requested on-demand window."
+                ),
+                "conflicts": conflicts,
+                "max_on_demand_minutes": avail["max_on_demand_minutes"],
+                "next_reservation_start": avail["next_reservation_start"],
+            },
+        )
+
+    rate_snapshot = normalize_rate_card(list(cfg.rate_card_json or []))
+    quote_at = req_start.replace(tzinfo=timezone.utc)
+    quote = evaluate_rate_card(
+        rate_snapshot,
+        bot_namespace=payload.bot_namespace,
+        duration_seconds=payload.duration_minutes * 60.0,
+        currency=cfg.currency,
+        metrics=payload.metrics,
+        at=quote_at,
+    )
+    if quote["total_cents"] <= 0:
+        raise HTTPException(status_code=400, detail="Computed quote is $0; no payment required for this bot/duration")
+
+    # On-demand usage requires an active subscription; unsubscribed users book individual pre-paid reservations.
+    if req_booking_type == "on_demand":
+        if not await _has_active_subscription(session, current_user.id):
+            raise HTTPException(
+                status_code=402,
+                detail={
+                    "code": "subscription_required",
+                    "message": (
+                        "On-demand usage requires an active On-Demand Membership subscription. "
+                        "Subscribe for instant on-demand access, or create an individual pre-paid reservation."
+                    ),
+                    "plan": SUBSCRIPTION_PLANS[DEFAULT_SUBSCRIPTION_PLAN_ID],
+                },
+            )
+
+    require_approval = bool(cfg.require_reservation_approval)
+    capture_method = "manual" if require_approval else "automatic"
+    fee_cents = stripe_gateway.compute_platform_fee_cents(int(quote["total_cents"]))
+    pay_source = (payload.payment_source or "stripe").strip().lower()
+    if pay_source not in ("stripe", "wallet"):
+        raise HTTPException(status_code=400, detail="payment_source must be 'stripe' or 'wallet'")
+
+    default_auto_extend = (req_booking_type == "on_demand" and pay_source == "wallet")
+    use_auto_extend = bool(payload.auto_extend) if payload.auto_extend is not None else default_auto_extend
+
+    bs = BillingSession(
+        lobby_id=lobby_id,
+        bot_namespace=payload.bot_namespace,
+        user_id=current_user.id,
+        user_email=current_user.email,
+        status="pending_payment",
+        booking_type=req_booking_type,
+        payment_source=pay_source,
+        capture_method=capture_method,
+        authorized_minutes=payload.duration_minutes,
+        scheduled_start=req_start,
+        scheduled_end=req_end,
+        quoted_cents=int(quote["total_cents"]),
+        billed_cents=0,
+        platform_fee_cents=fee_cents,
+        auto_extend=use_auto_extend,
+        currency=quote["currency"],
+        rate_snapshot_json=rate_snapshot,
+        usage_metrics_json=dict(payload.metrics or {}),
+        breakdown_json=quote["line_items"],
+    )
+
+    if pay_source == "wallet":
+        wallet = await _get_or_create_wallet(session, current_user.id, commit_creation=False)
+        if wallet.currency != bs.currency:
+            raise HTTPException(status_code=400, detail="Wallet and booking currencies must match")
+        avail_cents = int(wallet.balance_cents) - int(wallet.held_cents)
+        if avail_cents < int(quote["total_cents"]):
+            raise HTTPException(
+                status_code=402,
+                detail={
+                    "message": "Insufficient wallet balance",
+                    "required_cents": int(quote["total_cents"]),
+                    "available_cents": avail_cents,
+                },
+            )
+        session.add(bs)
+        await session.flush()
+        if require_approval:
+            wallet.held_cents = int(wallet.held_cents) + int(quote["total_cents"])
+            wallet.updated_at = datetime.utcnow()
+            bs.status = "pending_approval"
+            session.add(WalletTransaction(
+                user_id=current_user.id,
+                tx_type="reservation_hold",
+                amount_cents=0,
+                balance_after_cents=wallet.balance_cents,
+                currency=wallet.currency,
+                description=f"Held ${quote['total_cents']/100:.2f} for {payload.bot_namespace} reservation #{bs.id}",
+                reference_id=f"hold:session:{bs.id}",
+            ))
+        else:
+            wallet.balance_cents = int(wallet.balance_cents) - int(quote["total_cents"])
+            wallet.updated_at = datetime.utcnow()
+            _activate_or_schedule_session(bs, int(quote["total_cents"]))
+            session.add(WalletTransaction(
+                user_id=current_user.id,
+                tx_type="reservation_capture",
+                amount_cents=-int(quote["total_cents"]),
+                balance_after_cents=wallet.balance_cents,
+                currency=wallet.currency,
+                description=f"Prepaid {payload.bot_namespace} session #{bs.id} ({payload.duration_minutes}m)",
+                reference_id=f"capture:session:{bs.id}",
+            ))
+        await session.commit()
+        await session.refresh(bs)
+        await session.refresh(wallet)
+        _emit_reservation_proof(bs)
+        return {
+            "session": _billing_session_to_dict(bs),
+            "quote": quote,
+            "wallet": _wallet_to_dict(wallet),
+            "checkout": {"mode": "wallet", "payment_source": "wallet", "capture_method": capture_method},
+            "require_reservation_approval": require_approval,
+        }
+
+    _require_payments_configured()
+    session.add(bs)
+    await session.flush()
+
+    checkout = await stripe_gateway.create_checkout_session(
+        billing_session_id=bs.id,
+        lobby_id=lobby_id,
+        lobby_name=lobby.name,
+        bot_namespace=payload.bot_namespace,
+        user_email=current_user.email,
+        quote=quote,
+        destination_account_id=cfg.stripe_account_id,
+        capture_method=capture_method,
+    )
+    bs.stripe_checkout_session_id = checkout["checkout_session_id"]
+    bs.stripe_payment_intent_id = checkout.get("payment_intent_id")
+    await session.commit()
+    await session.refresh(bs)
+
+    return {
+        "session": _billing_session_to_dict(bs),
+        "quote": quote,
+        "checkout": checkout,
+        "require_reservation_approval": require_approval,
+    }
+
+
+def _activate_or_schedule_session(bs: BillingSession, amount_cents: Optional[int] = None) -> None:
+    """Set an authorized+approved session to `scheduled` (future block) or `active` (now)."""
+    now = datetime.utcnow()
+    bs.billed_cents = int(amount_cents) if amount_cents is not None else bs.quoted_cents
+    bs.platform_fee_cents = stripe_gateway.compute_platform_fee_cents(bs.billed_cents)
+    if bs.booking_type == "reserved" and bs.scheduled_start is not None and bs.scheduled_start > now + timedelta(seconds=60):
+        bs.status = "scheduled"
+        bs.started_at = None
+    else:
+        bs.status = "active"
+        bs.started_at = now
+        if bs.booking_type != "reserved":
+            bs.scheduled_start = now
+            bs.scheduled_end = now + timedelta(minutes=float(bs.authorized_minutes or 15.0))
+
+
+def _apply_payment_authorized(bs: BillingSession, amount_cents: Optional[int] = None) -> None:
+    """Advance a `pending_payment` session after Stripe checkout completes.
+
+    If `capture_method == "manual"` (owner approval enabled), holds the authorization
+    in `pending_approval`; otherwise activates/schedules immediately.
+    """
+    if bs.capture_method == "manual":
+        bs.status = "pending_approval"
+        bs.billed_cents = 0
+    else:
+        _activate_or_schedule_session(bs, amount_cents)
+
+
+async def confirm_booking_payment(session: AsyncSession, bs: BillingSession, amount: int,
+                                  payment_intent: str) -> None:
+    await _lock_booking_calendar(session, bs.lobby_id)
+    await session.refresh(bs)
+    if bs.status in ("active", "scheduled", "pending_approval", "completed", "payment_reversed"):
+        return
+    now = datetime.utcnow()
+    start = bs.scheduled_start if bs.booking_type == "reserved" else now
+    end = start + timedelta(minutes=bs.authorized_minutes)
+    occupied = await _get_occupying_sessions(session, bs.lobby_id, bs.bot_namespace, settle_elapsed=False)
+    unavailable = any(other.id != bs.id and start < stop and end > begin for other, begin, stop in occupied)
+    if bs.status != "pending_payment" or bs.created_at + CHECKOUT_HOLD <= now or end <= now or unavailable:
+        if payment_intent and not stripe_gateway.allows_simulation:
+            await stripe_gateway.reverse_booking_payment(payment_intent, bs.id)
+        bs.status = "payment_reversed"
+        bs.rejection_reason = "Checkout expired or reservation window unavailable"
+    else:
+        _apply_payment_authorized(bs, amount)
+    bs.stripe_payment_intent_id = payment_intent or bs.stripe_payment_intent_id
+    await session.commit()
+    _emit_reservation_proof(bs)
+
+
+@app.post("/api/billing/sessions/{session_id}/simulate-confirm")
+async def simulate_confirm_billing_session(
+    session_id: int,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    """Local dev/test checkout confirmation (strictly disabled when STRIPE_SECRET_KEY is set)."""
+    if not stripe_gateway.allows_simulation:
+        raise HTTPException(
+            status_code=403,
+            detail="Simulated confirmation is only available in test mode without Stripe keys",
+        )
+    bs = await session.get(BillingSession, session_id)
+    if not bs:
+        raise HTTPException(status_code=404, detail="Billing session not found")
+    if bs.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Not your billing session")
+    if bs.status == "pending_payment":
+        await confirm_booking_payment(session, bs, bs.quoted_cents, bs.stripe_payment_intent_id or "")
+    return {"session": _billing_session_to_dict(bs)}
+
+
+@app.post("/api/billing/sessions/{session_id}/approve")
+async def approve_billing_reservation_endpoint(
+    session_id: int,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    """Lobby owner approves a pending reservation request, capturing the held Stripe authorization."""
+    bs = await session.get(BillingSession, session_id)
+    if not bs:
+        raise HTTPException(status_code=404, detail="Billing session not found")
+    lobby = await session.get(Lobby, bs.lobby_id)
+    if not lobby or lobby.owner_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Only the lobby owner can approve reservations")
+    if bs.status != "pending_approval":
+        raise HTTPException(
+            status_code=400,
+            detail=f"Reservation is not awaiting approval (current status: {bs.status})",
+        )
+
+    if (bs.payment_source or "stripe") == "wallet":
+        wallet = await _get_or_create_wallet(session, bs.user_id)
+        wallet.held_cents = max(0, int(wallet.held_cents) - int(bs.quoted_cents))
+        wallet.balance_cents = max(0, int(wallet.balance_cents) - int(bs.quoted_cents))
+        wallet.updated_at = datetime.utcnow()
+        session.add(WalletTransaction(
+            user_id=bs.user_id,
+            tx_type="reservation_capture",
+            amount_cents=-int(bs.quoted_cents),
+            balance_after_cents=wallet.balance_cents,
+            currency=wallet.currency,
+            description=f"Captured approved reservation #{bs.id} for {bs.bot_namespace}",
+            reference_id=f"capture:session:{bs.id}",
+        ))
+        capture_res = {"mode": "wallet", "status": "succeeded", "captured": True}
+    else:
+        capture_res = await stripe_gateway.capture_payment_intent(
+            bs.stripe_payment_intent_id,
+            amount_to_capture=bs.quoted_cents,
+        )
+    now = datetime.utcnow()
+    bs.approved_at = now
+    bs.approved_by_user_id = current_user.id
+    _activate_or_schedule_session(bs, bs.quoted_cents)
+    await session.commit()
+    await session.refresh(bs)
+    _emit_reservation_proof(bs)
+    await broadcast_billing_event("approved", bs)
+    return {"session": _billing_session_to_dict(bs), "capture": capture_res}
+
+
+@app.post("/api/billing/sessions/{session_id}/reject")
+async def reject_billing_reservation_endpoint(
+    session_id: int,
+    payload: Optional[BillingRejectIn] = None,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    """Lobby owner declines a pending reservation request, releasing the held authorization."""
+    bs = await session.get(BillingSession, session_id)
+    if not bs:
+        raise HTTPException(status_code=404, detail="Billing session not found")
+    lobby = await session.get(Lobby, bs.lobby_id)
+    if not lobby or lobby.owner_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Only the lobby owner can reject reservations")
+    if bs.status not in ("pending_approval", "pending_payment"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot reject reservation in status '{bs.status}'",
+        )
+
+    if (bs.payment_source or "stripe") == "wallet" and bs.status == "pending_approval":
+        wallet = await _get_or_create_wallet(session, bs.user_id)
+        wallet.held_cents = max(0, int(wallet.held_cents) - int(bs.quoted_cents))
+        wallet.updated_at = datetime.utcnow()
+        session.add(WalletTransaction(
+            user_id=bs.user_id,
+            tx_type="reservation_release",
+            amount_cents=0,
+            balance_after_cents=wallet.balance_cents,
+            currency=wallet.currency,
+            description=f"Released hold for declined reservation #{bs.id} ({bs.bot_namespace})",
+            reference_id=f"release:session:{bs.id}",
+        ))
+        cancel_res = {"mode": "wallet", "status": "canceled", "released": True}
+    else:
+        cancel_res = await stripe_gateway.cancel_payment_intent(bs.stripe_payment_intent_id)
+    bs.status = "rejected"
+    bs.ended_at = datetime.utcnow()
+    bs.billed_cents = 0
+    bs.rejection_reason = (payload.reason if payload else "") or "Declined by lobby owner"
+    await session.commit()
+    await session.refresh(bs)
+    _emit_reservation_proof(bs)
+    await broadcast_billing_event("rejected", bs, {"reason": bs.rejection_reason})
+    return {"session": _billing_session_to_dict(bs), "release": cancel_res}
+
+
+@app.post("/api/billing/sessions/{session_id}/end")
+async def end_billing_session_endpoint(
+    session_id: int,
+    payload: Optional[BillingSessionEndIn] = None,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    bs = await session.get(BillingSession, session_id)
+    if not bs:
+        raise HTTPException(status_code=404, detail="Billing session not found")
+    lobby = await session.get(Lobby, bs.lobby_id)
+    if bs.user_id != current_user.id and (not lobby or lobby.owner_id != current_user.id):
+        raise HTTPException(status_code=403, detail="Not authorized to end this billing session")
+    if bs.status == "completed":
+        return {"session": _billing_session_to_dict(bs)}
+    if bs.status != "active":
+        raise HTTPException(status_code=400, detail=f"Only active sessions can be completed (status: {bs.status})")
+    # The paying user must not be able to declare their own usage: overrides are
+    # honoured only from the lobby owner; otherwise the server-metered values apply.
+    is_lobby_owner = bool(lobby and lobby.owner_id == current_user.id)
+    bs = await _settle_billing_session(
+        session,
+        bs,
+        override_duration_seconds=(payload.duration_seconds if (payload and is_lobby_owner) else None),
+        extra_metrics=(payload.metrics if (payload and is_lobby_owner) else None),
+    )
+    return {"session": _billing_session_to_dict(bs)}
+
+
+@app.get("/api/billing/sessions")
+async def list_billing_sessions_endpoint(
+    lobby_id: Optional[int] = None,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    if lobby_id is not None:
+        lobby = await session.get(Lobby, lobby_id)
+        if not lobby or lobby.is_deleted:
+            raise HTTPException(status_code=404, detail="Lobby not found")
+        if lobby.owner_id == current_user.id:
+            stmt = select(BillingSession).where(BillingSession.lobby_id == lobby_id)
+        else:
+            stmt = (
+                select(BillingSession)
+                .where(BillingSession.lobby_id == lobby_id)
+                .where(BillingSession.user_id == current_user.id)
+            )
+    else:
+        stmt = select(BillingSession).where(BillingSession.user_id == current_user.id)
+    res = await session.execute(stmt.order_by(BillingSession.id.desc()).limit(50))
+    return {"sessions": [_billing_session_to_dict(s) for s in res.scalars().all()]}
+
+
+async def broadcast_billing_event(
+    event: str,
+    bs: BillingSession,
+    extra: Optional[dict[str, Any]] = None,
+) -> None:
+    """Broadcast real-time billing lifecycle updates (approved, rejected, promoted_active,
+    expiring_soon, extended, auto_extended, expired, expired_unapproved) over lobby WS."""
+    payload: dict[str, Any] = {
+        "type": "billing_session_event",
+        "event": event,
+        "lobby_id": bs.lobby_id,
+        "bot_namespace": bs.bot_namespace,
+        "user_email": bs.user_email,
+        "session": _billing_session_to_dict(bs),
+    }
+    if extra:
+        payload.update(extra)
+    await send_lobby_event(bs.lobby_id, payload, owner_and_user=bs.user_id)
+
+
+
+async def _disconnect_user_bot_streams(
+    bot_namespace: str,
+    user_email: str,
+    reason: str = "Pre-paid session time expired",
+) -> int:
+    """Close active WebRTC PeerConnections for a user on a specific bot when their paid session expires."""
+    prefix = f"{bot_namespace}:{user_email}:"
+    closed = 0
+    for key in list(browser_user_pcs.keys()):
+        if not key.startswith(prefix):
+            continue
+        pc = browser_user_pcs.pop(key, None)
+        if pc is None:
+            continue
+        pcs_list = robot_browser_pcs.get(bot_namespace, [])
+        if pc in pcs_list:
+            pcs_list.remove(pc)
+        try:
+            await pc.close()
+        except Exception:
+            pass
+        closed += 1
+        logger.info("Billing cutoff: closed WebRTC PC %s (%s)", key, reason)
+    return closed
+
+
+async def _extend_active_session_from_wallet(
+    session: AsyncSession,
+    bs: BillingSession,
+    add_minutes: float,
+    *,
+    auto: bool = False,
+) -> tuple[BillingSession, int]:
+    """Extend an active paid session by `add_minutes` using the user's wallet balance.
+    Checks overlap conflicts, computes marginal rate, deducts wallet, updates scheduled_end."""
+    await _lock_booking_calendar(session, bs.lobby_id)
+    await session.refresh(bs)
+    if bs.status != "active":
+        raise HTTPException(status_code=409, detail="Session is no longer active")
+    now = datetime.utcnow()
+    old_end = bs.scheduled_end or ((bs.started_at or now) + timedelta(minutes=float(bs.authorized_minutes or 15.0)))
+    base_end = max(old_end, now)
+    new_end = base_end + timedelta(minutes=float(add_minutes))
+
+    # Check if another user/reservation occupies [base_end, new_end]
+    occupied = await _get_occupying_sessions(session, bs.lobby_id, bs.bot_namespace, settle_elapsed=False)
+    conflicts = [
+        occ_bs.id
+        for occ_bs, w_start, w_end in occupied
+        if occ_bs.id != bs.id and base_end < w_end and new_end > w_start
+    ]
+    if conflicts:
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot extend session: another reservation begins during the requested extension window.",
+        )
+
+    old_mins = float(bs.authorized_minutes or 0.0)
+    new_mins = old_mins + float(add_minutes)
+    rate_snapshot = list(bs.rate_snapshot_json or [])
+    q_old = evaluate_rate_card(
+        rate_snapshot,
+        bot_namespace=bs.bot_namespace,
+        duration_seconds=old_mins * 60.0,
+        currency=bs.currency,
+        metrics=bs.usage_metrics_json or {},
+    )
+    q_new = evaluate_rate_card(
+        rate_snapshot,
+        bot_namespace=bs.bot_namespace,
+        duration_seconds=new_mins * 60.0,
+        currency=bs.currency,
+        metrics=bs.usage_metrics_json or {},
+    )
+    delta_cents = max(0, int(q_new["total_cents"]) - int(q_old["total_cents"]))
+    if delta_cents > 0:
+        wallet = await _get_or_create_wallet(session, bs.user_id, commit_creation=False)
+        if wallet.currency != bs.currency:
+            raise HTTPException(status_code=400, detail="Wallet and booking currencies must match")
+        avail = int(wallet.balance_cents) - int(wallet.held_cents)
+        if avail < delta_cents:
+            raise HTTPException(
+                status_code=402,
+                detail={
+                    "code": "insufficient_wallet_balance",
+                    "message": "Insufficient wallet balance to extend session.",
+                    "required_cents": delta_cents,
+                    "available_cents": avail,
+                },
+            )
+        wallet.balance_cents = int(wallet.balance_cents) - delta_cents
+        wallet.updated_at = now
+        session.add(WalletTransaction(
+            user_id=bs.user_id,
+            tx_type="session_extend",
+            amount_cents=-delta_cents,
+            balance_after_cents=wallet.balance_cents,
+            currency=wallet.currency,
+            description=(
+                f"{'Auto-extended' if auto else 'Extended'} session #{bs.id} ({bs.bot_namespace}) "
+                f"+{int(round(add_minutes))} min"
+            ),
+            reference_id=f"extend:session:{bs.id}:{secrets.token_hex(4)}",
+        ))
+
+    bs.authorized_minutes = new_mins
+    bs.scheduled_end = new_end
+    bs.quoted_cents = int(bs.quoted_cents or 0) + delta_cents
+    bs.billed_cents = int(bs.billed_cents or 0) + delta_cents
+    bs.platform_fee_cents = stripe_gateway.compute_platform_fee_cents(bs.billed_cents)
+    bs.warning_sent_at = None  # Reset so a fresh 2-minute warning fires before new end
+    await session.commit()
+    await session.refresh(bs)
+    _emit_reservation_proof(bs)
+    return bs, delta_cents
+
+
+@app.post("/api/billing/sessions/{session_id}/extend")
+async def extend_billing_session_endpoint(
+    session_id: int,
+    payload: Optional[BillingSessionExtendIn] = None,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    """Extend an active paid session from the user's wallet balance without disconnecting."""
+    bs = await session.get(BillingSession, session_id)
+    if not bs:
+        raise HTTPException(status_code=404, detail="Billing session not found")
+    if bs.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Only the session owner can extend this session")
+    if bs.status != "active":
+        raise HTTPException(status_code=400, detail=f"Only active sessions can be extended (status: {bs.status})")
+
+    add_mins = float(payload.duration_minutes) if payload is not None else 5.0
+    bs, delta_cents = await _extend_active_session_from_wallet(session, bs, add_mins, auto=False)
+    await broadcast_billing_event("extended", bs, {"added_minutes": add_mins, "charged_cents": delta_cents})
+    wallet = await _get_or_create_wallet(session, current_user.id)
+    return {
+        "session": _billing_session_to_dict(bs),
+        "added_minutes": add_mins,
+        "charged_cents": delta_cents,
+        "wallet": _wallet_to_dict(wallet),
+    }
+
+
+@app.post("/api/billing/sessions/{session_id}/metrics")
+async def report_billing_session_metrics_endpoint(
+    session_id: int,
+    payload: BillingSessionMetricsIn,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    """Report live multi-dimensional usage metrics (distance_km, energy_kwh, cargo_kg, instructions, location)
+    for an active billing session and return the updated live estimate."""
+    bs = await session.get(BillingSession, session_id)
+    if not bs:
+        raise HTTPException(status_code=404, detail="Billing session not found")
+    lobby = await session.get(Lobby, bs.lobby_id)
+    if not lobby or lobby.owner_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Only the lobby owner can report usage metrics for a session")
+    if bs.status != "active":
+        raise HTTPException(status_code=400, detail=f"Session is not active (status: {bs.status})")
+
+    metrics = _merge_live_telemetry_metrics(bs.usage_metrics_json, bs.bot_namespace, bs.user_email, consume=True)
+    mode = (payload.mode or "add").strip().lower()
+    for field in ("distance_km", "energy_kwh", "cargo_kg", "instructions"):
+        val = getattr(payload, field)
+        if val is not None:
+            if mode == "set":
+                metrics[field] = round(float(val), 4)
+            else:
+                metrics[field] = round(float(metrics.get(field) or 0.0) + float(val), 4)
+    if payload.location is not None:
+        metrics["location"] = payload.location
+
+    bs.usage_metrics_json = metrics
+    elapsed = max(0.0, (datetime.utcnow() - (bs.started_at or bs.created_at)).total_seconds())
+    live_quote = evaluate_rate_card(
+        list(bs.rate_snapshot_json or []),
+        bot_namespace=bs.bot_namespace,
+        duration_seconds=elapsed,
+        currency=bs.currency,
+        metrics=metrics,
+    )
+    bs.breakdown_json = live_quote["line_items"]
+    await session.commit()
+    await session.refresh(bs)
+    return {
+        "session": _billing_session_to_dict(bs),
+        "usage_metrics": metrics,
+        "live_estimated_cents": int(live_quote["total_cents"]),
+        "live_breakdown": live_quote["line_items"],
+    }
+
+
+@app.get("/api/billing/sessions/{session_id}/live")
+async def get_billing_session_live_metrics_endpoint(
+    session_id: int,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    """Return live merged telemetry usage metrics & estimated cost for an active session (for teleop HUD)."""
+    bs = await session.get(BillingSession, session_id)
+    if not bs:
+        raise HTTPException(status_code=404, detail="Billing session not found")
+    lobby = await session.get(Lobby, bs.lobby_id)
+    if bs.user_id != current_user.id and (not lobby or lobby.owner_id != current_user.id):
+        raise HTTPException(status_code=403, detail="Not authorized")
+    metrics = (
+        _merge_live_telemetry_metrics(bs.usage_metrics_json, bs.bot_namespace, bs.user_email, consume=False)
+        if bs.status == "active"
+        else dict(bs.usage_metrics_json or {})
+    )
+    elapsed = (
+        max(0.0, (datetime.utcnow() - (bs.started_at or bs.created_at)).total_seconds())
+        if bs.status == "active"
+        else float(bs.duration_seconds or 0.0)
+    )
+    live_quote = evaluate_rate_card(
+        list(bs.rate_snapshot_json or []),
+        bot_namespace=bs.bot_namespace,
+        duration_seconds=elapsed,
+        currency=bs.currency,
+        metrics=metrics,
+    )
+    return {
+        "session": _billing_session_to_dict(bs),
+        "usage_metrics": metrics,
+        "elapsed_seconds": round(elapsed, 1),
+        "live_estimated_cents": int(live_quote["total_cents"]),
+        "live_breakdown": live_quote["line_items"],
+    }
+
+
+@app.get("/api/billing/earnings")
+async def get_owner_earnings_endpoint(
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    """Return creator earnings and Connect payout status across all lobbies owned by the current user."""
+    lres = await session.execute(
+        select(Lobby).where(Lobby.owner_id == current_user.id).where(Lobby.is_deleted == False)  # noqa: E712
+    )
+    lobbies = lres.scalars().all()
+    lobby_ids = [l.id for l in lobbies]
+    if not lobby_ids:
+        return {
+            "completed_sessions": 0,
+            "gross_cents": 0,
+            "platform_fee_cents": 0,
+            "net_payout_cents": 0,
+            "transferred_cents": 0,
+            "pending_connect_cents": 0,
+            "recent_payouts": [],
+        }
+    sres = await session.execute(
+        select(BillingSession)
+        .where(BillingSession.lobby_id.in_(lobby_ids))
+        .where(BillingSession.status == "completed")
+        .order_by(BillingSession.id.desc())
+        .limit(100)
+    )
+    rows = sres.scalars().all()
+    gross = sum(int(r.billed_cents or 0) for r in rows)
+    fees = sum(int(r.platform_fee_cents or 0) for r in rows)
+    net = sum(int(r.owner_payout_cents or max(0, int(r.billed_cents or 0) - int(r.platform_fee_cents or 0))) for r in rows)
+    transferred = sum(
+        int(r.owner_payout_cents or 0)
+        for r in rows
+        if r.owner_payout_status in ("transferred", "settled_via_checkout")
+    )
+    pending_connect = sum(
+        int(r.owner_payout_cents or 0)
+        for r in rows
+        if r.owner_payout_status == "pending_connect"
+    )
+    return {
+        "completed_sessions": len(rows),
+        "gross_cents": gross,
+        "platform_fee_cents": fees,
+        "net_payout_cents": net,
+        "transferred_cents": transferred,
+        "pending_connect_cents": pending_connect,
+        "recent_payouts": [_billing_session_to_dict(r) for r in rows[:25]],
+    }
+
+
+@app.post("/api/lobbies/{lobby_id}/billing/settle-pending-payouts")
+async def settle_pending_connect_payouts_endpoint(
+    lobby_id: int,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    """Transfer any completed wallet-funded earnings held as `pending_connect` once Stripe Connect is linked."""
+    lobby = await session.get(Lobby, lobby_id)
+    if not lobby or lobby.is_deleted:
+        raise HTTPException(status_code=404, detail="Lobby not found")
+    if lobby.owner_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Only the lobby owner can settle payouts")
+    cfg_res = await session.execute(select(LobbyBillingConfig).where(LobbyBillingConfig.lobby_id == lobby_id))
+    cfg = cfg_res.scalar_one_or_none()
+    if not cfg or not cfg.stripe_account_id:
+        raise HTTPException(status_code=400, detail="Connect a Stripe payout account first")
+
+    sres = await session.execute(
+        select(BillingSession)
+        .where(BillingSession.lobby_id == lobby_id)
+        .where(BillingSession.status == "completed")
+        .where(BillingSession.owner_payout_status.in_(["pending_connect", "failed"]))
+    )
+    pending_rows = sres.scalars().all()
+    settled_count = 0
+    settled_cents = 0
+    for bs in pending_rows:
+        amt = int(bs.owner_payout_cents or max(0, int(bs.billed_cents or 0) - int(bs.platform_fee_cents or 0)))
+        if amt <= 0:
+            bs.owner_payout_status = "none"
+            continue
+        try:
+            tr = await stripe_gateway.create_connect_transfer(
+                destination_account_id=cfg.stripe_account_id,
+                amount_cents=amt,
+                currency=bs.currency,
+                billing_session_id=bs.id,
+                transfer_group=f"lobby_{lobby_id}",
+                metadata={"lobby_id": str(lobby_id), "bot_namespace": bs.bot_namespace, "settled_retry": "true"},
+            )
+            bs.stripe_transfer_id = tr.get("transfer_id")
+            bs.owner_payout_cents = amt
+            bs.owner_payout_status = tr.get("status") or "transferred"
+            settled_count += 1
+            settled_cents += amt
+        except Exception as exc:
+            logger.warning("Pending payout retry failed for session %s: %s", bs.id, exc)
+            bs.owner_payout_status = "failed"
+    await session.commit()
+    return {"settled_count": settled_count, "settled_cents": settled_cents}
+
+
+async def run_billing_lifecycle_tick(now: Optional[datetime] = None) -> dict[str, int]:
+    """Single pass of the billing lifecycle reaper:
+    1. Expire stale `pending_approval` holds (releasing Stripe PI or wallet hold).
+    2. Auto-promote `scheduled` reservations to `active` at `scheduled_start`.
+    3. Broadcast a one-time 2-minute expiry warning for `active` sessions.
+    4. Auto-extend eligible subscribed on-demand sessions OR settle + disconnect expired active sessions.
+    """
+    now_dt = now or datetime.utcnow()
+    stats = {
+        "expired_pending": 0,
+        "promoted_active": 0,
+        "warnings_sent": 0,
+        "auto_extended": 0,
+        "expired_active": 0,
+        "streams_disconnected": 0,
+    }
+    ttl_delta = timedelta(minutes=max(1, int(settings.billing_pending_approval_ttl_minutes)))
+    warn_secs = max(15, int(settings.billing_warning_threshold_seconds))
+    auto_ext_mins = max(1.0, float(settings.billing_auto_extend_minutes))
+
+    async with AsyncSessionLocal() as session:
+        await session.execute(update(BillingSession).where(
+            BillingSession.status == "pending_payment", BillingSession.created_at <= now_dt - CHECKOUT_HOLD
+        ).values(status="checkout_expired"))
+        await session.commit()
+        # 1. Expire stale pending_approval holds
+        p_res = await session.execute(
+            select(BillingSession).where(BillingSession.status == "pending_approval")
+        )
+        for bs in p_res.scalars().all():
+            is_stale = False
+            if bs.booking_type == "reserved":
+                if bs.scheduled_end and now_dt >= bs.scheduled_end:
+                    is_stale = True
+                elif bs.scheduled_start and now_dt >= bs.scheduled_start + timedelta(minutes=2):
+                    is_stale = True
+            if bs.created_at and now_dt >= bs.created_at + ttl_delta:
+                is_stale = True
+            if not is_stale:
+                continue
+
+            if (bs.payment_source or "stripe") == "wallet":
+                wallet = await _get_or_create_wallet(session, bs.user_id)
+                wallet.held_cents = max(0, int(wallet.held_cents) - int(bs.quoted_cents))
+                wallet.updated_at = now_dt
+                session.add(WalletTransaction(
+                    user_id=bs.user_id,
+                    tx_type="reservation_release",
+                    amount_cents=0,
+                    balance_after_cents=wallet.balance_cents,
+                    currency=wallet.currency,
+                    description=f"Auto-expired unapproved reservation hold #{bs.id} ({bs.bot_namespace})",
+                    reference_id=f"expire_release:session:{bs.id}",
+                ))
+            else:
+                try:
+                    await stripe_gateway.cancel_payment_intent(bs.stripe_payment_intent_id)
+                except Exception as exc:
+                    logger.warning("Reaper failed canceling PI for pending session %s: %s", bs.id, exc)
+            bs.status = "expired"
+            bs.ended_at = now_dt
+            bs.billed_cents = 0
+            bs.rejection_reason = "Reservation approval expired before start"
+            await session.commit()
+            await session.refresh(bs)
+            _emit_reservation_proof(bs)
+            await broadcast_billing_event("expired_unapproved", bs, {"reason": bs.rejection_reason})
+            stats["expired_pending"] += 1
+
+        # 2. Auto-promote scheduled reservations to active when their window opens
+        sch_res = await session.execute(
+            select(BillingSession).where(BillingSession.status == "scheduled")
+        )
+        for bs in sch_res.scalars().all():
+            if bs.scheduled_start is None or now_dt < bs.scheduled_start:
+                continue
+            if bs.scheduled_end is not None and now_dt >= bs.scheduled_end:
+                # Entire reserved slot elapsed without starting; settle it cleanly
+                dur = max(0.0, (bs.scheduled_end - bs.scheduled_start).total_seconds())
+                bs.started_at = bs.scheduled_start
+                await _settle_billing_session(session, bs, override_duration_seconds=dur)
+                await broadcast_billing_event("expired", bs, {"reason": "Reserved window elapsed"})
+                stats["expired_active"] += 1
+            else:
+                bs.status = "active"
+                bs.started_at = bs.scheduled_start
+                await session.commit()
+                await session.refresh(bs)
+                _emit_reservation_proof(bs)
+                await broadcast_billing_event("promoted_active", bs)
+                stats["promoted_active"] += 1
+
+        # 3 & 4. Check active sessions for 2-min warning, auto-extend, or expiration + stream cutoff
+        act_res = await session.execute(
+            select(BillingSession).where(BillingSession.status == "active")
+        )
+        for bs in act_res.scalars().all():
+            exp_dt = bs.scheduled_end
+            if exp_dt is None and bs.started_at is not None and bs.authorized_minutes:
+                exp_dt = bs.started_at + timedelta(minutes=float(bs.authorized_minutes))
+            if exp_dt is None:
+                continue
+            rem_secs = (exp_dt - now_dt).total_seconds()
+
+            if 0 < rem_secs <= warn_secs and bs.warning_sent_at is None:
+                bs.warning_sent_at = now_dt
+                await session.commit()
+                await session.refresh(bs)
+                await broadcast_billing_event(
+                    "expiring_soon",
+                    bs,
+                    {
+                        "remaining_seconds": round(rem_secs, 1),
+                        "auto_extend": bool(bs.auto_extend),
+                    },
+                )
+                stats["warnings_sent"] += 1
+            elif rem_secs <= 0:
+                # Try auto-extend for eligible subscribed on-demand wallet sessions
+                extended = False
+                if (
+                    bs.auto_extend
+                    and (bs.booking_type or "on_demand") == "on_demand"
+                    and await _has_active_subscription(session, bs.user_id)
+                ):
+                    try:
+                        bs, charged = await _extend_active_session_from_wallet(
+                            session, bs, auto_ext_mins, auto=True
+                        )
+                        await broadcast_billing_event(
+                            "auto_extended",
+                            bs,
+                            {"added_minutes": auto_ext_mins, "charged_cents": charged},
+                        )
+                        stats["auto_extended"] += 1
+                        extended = True
+                    except HTTPException:
+                        extended = False
+
+                if not extended:
+                    elapsed = max(0.0, (exp_dt - (bs.started_at or bs.created_at or now_dt)).total_seconds())
+                    await _settle_billing_session(session, bs, override_duration_seconds=elapsed)
+                    closed = await _disconnect_user_bot_streams(
+                        bs.bot_namespace,
+                        bs.user_email,
+                        reason="Pre-paid session time expired",
+                    )
+                    stats["streams_disconnected"] += closed
+                    stats["expired_active"] += 1
+                    await broadcast_billing_event(
+                        "expired",
+                        bs,
+                        {"reason": "Pre-paid session time expired", "disconnected_streams": closed},
+                    )
+
+        # 5. Expire & settle active MediaPipes past their prepaid expires_at window
+        pipe_res = await session.execute(
+            select(MediaPipe).where(MediaPipe.status == "active")
+        )
+        expired_pipes = 0
+        for mp in pipe_res.scalars().all():
+            if mp.expires_at is not None and now_dt >= mp.expires_at:
+                dur = max(0.0, (mp.expires_at - (mp.started_at or mp.created_at or now_dt)).total_seconds())
+                await _settle_media_pipe(session, mp, final_status="expired", override_duration_seconds=dur)
+                await _disconnect_user_bot_streams(f"pipe:{mp.id}", mp.creator_email, reason="Media pipe expired")
+                expired_pipes += 1
+        stats["expired_pipes"] = expired_pipes
+    return stats
+
+
+# -----------------------------------------------------------------------------
+# User Wallet, Test-Mode $20 Faucet, Production Top-Ups & Subscriptions
+# -----------------------------------------------------------------------------
+
+
+def _wallet_to_dict(w: UserWallet) -> dict[str, Any]:
+    bal = int(w.balance_cents or 0)
+    held = int(w.held_cents or 0)
+    return {
+        "user_id": w.user_id,
+        "balance_cents": bal,
+        "held_cents": held,
+        "available_cents": max(0, bal - held),
+        "currency": (w.currency or "usd").lower(),
+        "billing_mode": stripe_gateway.billing_mode,
+        "stripe_mode": stripe_gateway.mode,
+        "faucet_enabled": stripe_gateway.is_test_mode,
+        "faucet_amount_cents": int(settings.test_faucet_amount_cents),
+        "faucet_claimed_at": (w.faucet_claimed_at.isoformat() + "Z") if w.faucet_claimed_at else None,
+        "has_stripe_customer": bool(w.stripe_customer_id),
+    }
+
+
+def _wallet_tx_to_dict(t: WalletTransaction) -> dict[str, Any]:
+    return {
+        "id": t.id,
+        "tx_type": t.tx_type,
+        "amount_cents": t.amount_cents,
+        "balance_after_cents": t.balance_after_cents,
+        "currency": t.currency,
+        "description": t.description,
+        "reference_id": t.reference_id,
+        "created_at": (t.created_at.isoformat() + "Z") if t.created_at else None,
+    }
+
+
+def _subscription_to_dict(sub: UserSubscription) -> dict[str, Any]:
+    plan = SUBSCRIPTION_PLANS.get(sub.plan_id, {})
+    return {
+        "id": sub.id,
+        "user_id": sub.user_id,
+        "plan_id": sub.plan_id,
+        "plan_name": plan.get("name", sub.plan_id),
+        "status": sub.status,
+        "monthly_price_cents": sub.monthly_price_cents,
+        "monthly_credit_cents": sub.monthly_credit_cents,
+        "currency": sub.currency,
+        "stripe_subscription_id": sub.stripe_subscription_id,
+        "current_period_start": (sub.current_period_start.isoformat() + "Z") if sub.current_period_start else None,
+        "current_period_end": (sub.current_period_end.isoformat() + "Z") if sub.current_period_end else None,
+        "cancel_at_period_end": bool(sub.cancel_at_period_end),
+        "created_at": (sub.created_at.isoformat() + "Z") if sub.created_at else None,
+    }
+
+
+async def _credit_wallet(
+    session: AsyncSession,
+    wallet: UserWallet,
+    *,
+    amount_cents: int,
+    tx_type: str,
+    description: str,
+    reference_id: str = "",
+) -> bool:
+    """Idempotently credit `amount_cents` to `wallet` and append an immutable ledger entry."""
+    if amount_cents <= 0:
+        return False
+    if reference_id:
+        existing = await session.execute(
+            select(WalletTransaction.id)
+            .where(WalletTransaction.user_id == wallet.user_id)
+            .where(WalletTransaction.reference_id == reference_id)
+            .limit(1)
+        )
+        if existing.scalar_one_or_none() is not None:
+            return False
+    wallet.balance_cents = int(wallet.balance_cents or 0) + int(amount_cents)
+    wallet.updated_at = datetime.utcnow()
+    session.add(WalletTransaction(
+        user_id=wallet.user_id,
+        tx_type=tx_type,
+        amount_cents=int(amount_cents),
+        balance_after_cents=wallet.balance_cents,
+        currency=wallet.currency or "usd",
+        description=description,
+        reference_id=reference_id,
+    ))
+    return True
+
+
+async def _get_or_create_wallet(session: AsyncSession, user_id: int, *, commit_creation: bool = True) -> UserWallet:
+    """Fetch or create a user's wallet, auto-granting the $20 test faucet in test mode."""
+    res = await session.execute(select(UserWallet).where(UserWallet.user_id == user_id))
+    wallet = res.scalar_one_or_none()
+    changed = False
+    if wallet is None:
+        wallet = UserWallet(user_id=user_id, balance_cents=0, held_cents=0, currency="usd")
+        session.add(wallet)
+        await session.flush()
+        changed = True
+    if stripe_gateway.is_test_mode and settings.test_faucet_auto_grant and wallet.faucet_claimed_at is None:
+        faucet_amt = max(0, int(settings.test_faucet_amount_cents))
+        if faucet_amt > 0:
+            wallet.faucet_claimed_at = datetime.utcnow()
+            await _credit_wallet(
+                session,
+                wallet,
+                amount_cents=faucet_amt,
+                tx_type="faucet_grant",
+                description=f"Test-mode welcome faucet (+${faucet_amt / 100:.2f})",
+                reference_id=f"faucet:welcome:{user_id}",
+            )
+            changed = True
+    if changed and commit_creation:
+        await session.commit()
+    else:
+        await session.flush()
+    # Lock the wallet row for the rest of the caller's transaction (no-op on SQLite)
+    # and reload it, so concurrent checkouts/extends/credits cannot both pass a
+    # balance check against the same stale balance.
+    locked = await session.execute(
+        select(UserWallet)
+        .where(UserWallet.user_id == user_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return locked.scalar_one()
+
+
+async def _activate_subscription_and_credit(
+    session: AsyncSession,
+    sub: UserSubscription,
+    *,
+    stripe_subscription_id: Optional[str] = None,
+    invoice_ref: Optional[str] = None,
+    period_start: Optional[datetime] = None,
+    period_end: Optional[datetime] = None,
+) -> UserWallet:
+    now = datetime.utcnow()
+    sub.status = "active"
+    if stripe_subscription_id:
+        sub.stripe_subscription_id = stripe_subscription_id
+    sub.current_period_start = period_start or now
+    sub.current_period_end = period_end or (now + timedelta(days=30))
+    sub.updated_at = now
+    wallet = await _get_or_create_wallet(session, sub.user_id)
+    ref = invoice_ref or f"sub_credit:{sub.id}:{sub.current_period_start.strftime('%Y%m')}"
+    await _credit_wallet(
+        session,
+        wallet,
+        amount_cents=int(sub.monthly_credit_cents),
+        tx_type="subscription_credit",
+        description=f"{SUBSCRIPTION_PLANS.get(sub.plan_id, {}).get('name', sub.plan_id)} subscription monthly credits",
+        reference_id=ref,
+    )
+    await session.commit()
+    await session.refresh(sub)
+    await session.refresh(wallet)
+    return wallet
+
+
+def _require_payments_configured() -> None:
+    """Refuse to start a payment flow when production billing has no Stripe key.
+
+    Without this, production mode silently fell back to simulated checkouts.
+    """
+    if stripe_gateway.payments_unavailable:
+        raise HTTPException(
+            status_code=503,
+            detail="Payments are not configured on this server (BILLING_MODE=production without Stripe keys).",
+        )
+
+
+async def _has_active_subscription(session: AsyncSession, user_id: int) -> bool:
+    res = await session.execute(
+        select(UserSubscription.id)
+        .where(UserSubscription.user_id == user_id)
+        .where(UserSubscription.status == "active")
+        .limit(1)
+    )
+    return res.scalar_one_or_none() is not None
+
+
+import sys
+from app.routers.wallet_routes import create_wallet_router
+from app.routers.streaming_routes import create_streaming_router
+from app.routers.media_pipes_routes import create_media_pipes_router, settle_media_pipe
+
+
+async def _require_active_subscription(
+    session: AsyncSession,
+    user_id: int,
+    feature: str = "Live streaming integrations",
+) -> None:
+    if not await _has_active_subscription(session, user_id):
+        raise HTTPException(
+            status_code=402,
+            detail={
+                "code": "subscription_required",
+                "message": (
+                    f"{feature} require an active On-Demand Membership subscription "
+                    "to prevent abuse. Subscribe to unlock Twitch, YouTube, Kick, RTMP & Discord broadcasting."
+                ),
+                "plan": SUBSCRIPTION_PLANS[DEFAULT_SUBSCRIPTION_PLAN_ID],
+            },
+        )
+
+
+async def _settle_media_pipe(
+    session: AsyncSession,
+    pipe: MediaPipe,
+    *,
+    final_status: str = "stopped",
+    override_duration_seconds: Optional[float] = None,
+) -> dict[str, Any]:
+    return await settle_media_pipe(
+        sys.modules[__name__],
+        session,
+        pipe,
+        final_status=final_status,
+        override_duration_seconds=override_duration_seconds,
+    )
+
+
+app.include_router(create_wallet_router(sys.modules[__name__]))
+app.include_router(create_streaming_router(sys.modules[__name__]))
+app.include_router(create_media_pipes_router(sys.modules[__name__]))
 
 
 # -----------------------------------------------------------------------------
@@ -2613,7 +5458,7 @@ async def create_virtual_player_ws(lobby_id: int, name: str, color: str) -> Opti
         return None
 
 
-async def delete_virtual_player_ws(namespace: str) -> Optional[int]:
+async def delete_virtual_player_ws(namespace: str, expected_lobby_id: Optional[int] = None) -> Optional[int]:
     """Delete a virtual player via WebSocket request. Returns lobby_id if successful."""
     try:
         async with AsyncSessionLocal() as session:
@@ -2623,7 +5468,7 @@ async def delete_virtual_player_ws(namespace: str) -> Optional[int]:
                 .where(VirtualPlayer.is_deleted.is_(False))
             )
             player = result.scalar_one_or_none()
-            if not player:
+            if not player or (expected_lobby_id is not None and player.lobby_id != expected_lobby_id):
                 return None
 
             lobby_id = player.lobby_id
@@ -2635,8 +5480,38 @@ async def delete_virtual_player_ws(namespace: str) -> Optional[int]:
         return None
 
 
+async def _broadcast_to_lobby_and_hosts(
+    lobby_id: int,
+    message: dict,
+    exclude_ws: Optional[WebSocket] = None,
+) -> None:
+    """Broadcast a virtual-world event to both browser subscribers and connected desktop hosts for lobby_id."""
+    await send_lobby_event(lobby_id, message, exclude_ws=exclude_ws)
+
+    async with command_ws_lock:
+        host_sockets = list(lobby_bridge_websockets.get(lobby_id, set()))
+    dead_hosts = []
+    for ws in host_sockets:
+        if ws is exclude_ws:
+            continue
+        try:
+            await ws.send_json(message)
+        except Exception:
+            dead_hosts.append(ws)
+    if dead_hosts:
+        async with command_ws_lock:
+            for ws in dead_hosts:
+                lobby_bridge_websockets[lobby_id].discard(ws)
+                bridge_websockets.discard(ws)
+
+
 async def notify_virtual_player_created(lobby_id: int, player: VirtualPlayer) -> None:
-    """Notify connected Tauri hosts about a new virtual player."""
+    """Notify browser clients and connected desktop hosts about a new virtual player."""
+    # Keep any running server-side VirtualWorld in sync
+    world = active_virtual_worlds.get(lobby_id)
+    if world is not None:
+        world.add_player(player.namespace, player.x, player.y, player.yaw, player.color)
+
     message = {
         "type": "virtual_player_created",
         "lobby_id": lobby_id,
@@ -2651,33 +5526,21 @@ async def notify_virtual_player_created(lobby_id: int, player: VirtualPlayer) ->
             "color": player.color,
         },
     }
-    async with lobby_status_lock:
-        dead = []
-        for ws in lobby_status_subscribers:
-            try:
-                await ws.send_json(message)
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            lobby_status_subscribers.discard(ws)
+    await _broadcast_to_lobby_and_hosts(lobby_id, message)
 
 
 async def notify_virtual_player_deleted(lobby_id: int, namespace: str) -> None:
-    """Notify connected Tauri hosts about a deleted virtual player."""
+    """Notify browser clients and connected desktop hosts about a deleted virtual player."""
+    world = active_virtual_worlds.get(lobby_id)
+    if world is not None:
+        world.remove_player(namespace)
+
     message = {
         "type": "virtual_player_deleted",
         "lobby_id": lobby_id,
         "namespace": namespace,
     }
-    async with lobby_status_lock:
-        dead = []
-        for ws in lobby_status_subscribers:
-            try:
-                await ws.send_json(message)
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            lobby_status_subscribers.discard(ws)
+    await _broadcast_to_lobby_and_hosts(lobby_id, message)
 
 
 # -----------------------------------------------------------------------------
@@ -2820,8 +5683,13 @@ async def remove_virtual_element(lobby_id: int, element_id: int) -> bool:
         return False
 
 
-async def broadcast_world_element_change(lobby_id: int, change_type: str, element: VirtualWorldElement) -> None:
-    """Broadcast element change to all lobby subscribers."""
+async def broadcast_world_element_change(
+    lobby_id: int,
+    change_type: str,
+    element: VirtualWorldElement,
+    exclude_ws: Optional[WebSocket] = None,
+) -> None:
+    """Broadcast element change to all lobby subscribers and connected desktop hosts."""
     message = {
         "type": change_type,
         "lobby_id": lobby_id,
@@ -2838,36 +5706,28 @@ async def broadcast_world_element_change(lobby_id: int, change_type: str, elemen
             "data": element.data,
         },
     }
-    async with lobby_status_lock:
-        dead = []
-        for ws in lobby_status_subscribers:
-            try:
-                await ws.send_json(message)
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            lobby_status_subscribers.discard(ws)
+    await _broadcast_to_lobby_and_hosts(lobby_id, message, exclude_ws=exclude_ws)
 
 
-async def broadcast_world_element_removed(lobby_id: int, element_id: int) -> None:
-    """Broadcast element removal to all lobby subscribers."""
+async def broadcast_world_element_removed(
+    lobby_id: int,
+    element_id: int,
+    exclude_ws: Optional[WebSocket] = None,
+) -> None:
+    """Broadcast element removal to all lobby subscribers and connected desktop hosts."""
     message = {
         "type": "element_removed",
         "lobby_id": lobby_id,
         "element_id": element_id,
     }
-    async with lobby_status_lock:
-        dead = []
-        for ws in lobby_status_subscribers:
-            try:
-                await ws.send_json(message)
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            lobby_status_subscribers.discard(ws)
+    await _broadcast_to_lobby_and_hosts(lobby_id, message, exclude_ws=exclude_ws)
 
 
-async def update_virtual_player_state(lobby_id: int, message: dict) -> None:
+async def update_virtual_player_state(
+    lobby_id: int,
+    message: dict,
+    exclude_ws: Optional[WebSocket] = None,
+) -> None:
     """Update virtual player position and broadcast to subscribers."""
     namespace = message.get("namespace")
     if not namespace:
@@ -2885,18 +5745,18 @@ async def update_virtual_player_state(lobby_id: int, message: dict) -> None:
             if not player:
                 return
 
-            if "x" in message:
+            if "x" in message and message["x"] is not None:
                 player.x = float(message["x"])
-            if "y" in message:
+            if "y" in message and message["y"] is not None:
                 player.y = float(message["y"])
-            if "z" in message:
+            if "z" in message and message["z"] is not None:
                 player.z = float(message["z"])
-            if "yaw" in message:
+            if "yaw" in message and message["yaw"] is not None:
                 player.yaw = float(message["yaw"])
 
             await session.commit()
 
-        # Broadcast player state to lobby subscribers
+        # Broadcast player state to lobby subscribers and other desktop hosts
         state_message = {
             "type": "player_state",
             "lobby_id": lobby_id,
@@ -2906,21 +5766,248 @@ async def update_virtual_player_state(lobby_id: int, message: dict) -> None:
             "z": message.get("z"),
             "yaw": message.get("yaw"),
         }
-        async with lobby_status_lock:
-            dead = []
-            for ws in lobby_status_subscribers:
-                try:
-                    await ws.send_json(state_message)
-                except Exception:
-                    dead.append(ws)
-            for ws in dead:
-                lobby_status_subscribers.discard(ws)
+        await _broadcast_to_lobby_and_hosts(lobby_id, state_message, exclude_ws=exclude_ws)
     except Exception as e:
         logger.error("Failed to update virtual player state: %s", e)
 
 
 # --- Internal virtual-lobby game: lifecycle helpers ------------------------
 VIRTUAL_SPAWN_HALF_EXTENT = 6.0  # players spawn within [-6, 6] world units
+
+
+# Active root CapabilityBundle instances per lobby (`lobby:<id>`)
+lobby_bundles: Dict[int, CapabilityBundle] = {}
+
+
+def _ensure_lobby_core_capabilities(
+    lobby_id: int,
+    spawn_enabled: bool,
+    is_virtual: Optional[bool] = None,
+    lobby_name: Optional[str] = None,
+) -> None:
+    """Express `lobby:<id>` itself as a root composite capability bundled from sub-handlers."""
+    root = lobby_root_path(lobby_id)
+    existing_val = (capability_broker.facts.get(root) or {}).get("value")
+    if is_virtual is None:
+        if isinstance(existing_val, dict) and "is_virtual" in existing_val:
+            is_virtual = bool(existing_val["is_virtual"])
+        else:
+            is_virtual = bool(spawn_enabled)
+
+    bundle = lobby_bundles.get(lobby_id)
+    if bundle is None:
+        bundle = CapabilityBundle(capability_broker, root)
+        lobby_bundles[lobby_id] = bundle
+
+    root_val: dict = {
+        "lobby_id": lobby_id,
+        "is_virtual": is_virtual,
+    }
+    if lobby_name:
+        root_val["name"] = lobby_name
+    elif isinstance(existing_val, dict) and existing_val.get("name"):
+        root_val["name"] = existing_val["name"]
+
+    # Declare/update root composite lobby:<id> manifest (requires sub-capabilities)
+    bundle.declare_root(
+        make_lobby_manifest(is_virtual=is_virtual, allow_spawn=spawn_enabled),
+        value=root_val,
+    )
+
+    # Always ensure audio/route and service/publish sub-capabilities are registered
+    if "manifest" not in (capability_broker.facts.get(lobby_cap_path(lobby_id, AUDIO_ROUTE_CREATE)) or {}):
+        bundle.add_subhandler(AUDIO_ROUTE_CREATE, AUDIO_ROUTE_MANIFEST)
+    if "manifest" not in (capability_broker.facts.get(lobby_cap_path(lobby_id, SERVICE_PUBLISH)) or {}):
+        bundle.add_subhandler(SERVICE_PUBLISH, SERVICE_PUBLISH_MANIFEST)
+
+    if is_virtual:
+        if "manifest" not in (capability_broker.facts.get(lobby_cap_path(lobby_id, WORLD_ELEMENT_CREATE)) or {}):
+            bundle.add_subhandler(WORLD_ELEMENT_CREATE, WORLD_ELEMENT_CREATE_MANIFEST)
+        capability_broker.set_lobby_capability(
+            lobby_id,
+            SPAWN_PLAYER,
+            SPAWN_MANIFEST if spawn_enabled else None,
+        )
+        # Ensure a simulation renderer is present (API raycast fallback if no desktop host owns it)
+        if lobby_cap_path(lobby_id, SIM_RENDERER) not in capability_broker.facts:
+            bundle.add_subhandler(
+                SIM_RENDERER,
+                SIM_RENDERER_MANIFEST,
+                value={"provider": "api_raycast", "active": True},
+            )
+    else:
+        # Robot lobbies don't spawn virtual players; robots/bridge is proved only when a bridge connects
+        if lobby_cap_path(lobby_id, SPAWN_PLAYER) in capability_broker.facts:
+            capability_broker.set_lobby_capability(lobby_id, SPAWN_PLAYER, None)
+
+
+async def _sync_lobby_spawn_capability(
+    lobby_id: int,
+    enabled: bool,
+    is_virtual: Optional[bool] = None,
+    lobby_name: Optional[str] = None,
+) -> None:
+    """Declare or retract lobby:<id>/player/spawn (and root lobby bundle) in the broker."""
+    _ensure_lobby_core_capabilities(lobby_id, enabled, is_virtual=is_virtual, lobby_name=lobby_name)
+
+
+async def _sync_all_lobby_spawn_capabilities() -> None:
+    """Populate lobby root capability bundles from DB on startup."""
+    async with AsyncSessionLocal() as session:
+        result = await session.execute(select(Lobby).where(Lobby.is_deleted.is_(False)))
+        lobbies = result.scalars().all()
+    for lobby in lobbies:
+        enabled = bool(lobby.is_virtual and "spawn_player" in (lobby.game_listeners or []))
+        _ensure_lobby_core_capabilities(
+            lobby.id,
+            enabled,
+            is_virtual=lobby.is_virtual,
+            lobby_name=lobby.name,
+        )
+
+
+def _element_to_dict(element: VirtualWorldElement) -> dict:
+    return {
+        "id": element.id,
+        "element_type": element.element_type,
+        "x": element.x,
+        "y": element.y,
+        "z": element.z,
+        "width": element.width,
+        "height": element.height,
+        "depth": element.depth,
+        "rotation": element.rotation,
+        "data": element.data,
+    }
+
+
+async def _handle_spawn_player_cap_goal(lobby_id: int, writer: str, body: Any, goal_hash: str) -> None:
+    """Capability provider for lobby:<id>/player/spawn (LINEAR + FRESH + STRUCT)."""
+    if not isinstance(body, dict):
+        body = {}
+    name = str(body.get("name") or "Player")
+    color = str(body.get("color") or "#3b82f6")
+    player = await create_virtual_player_ws(lobby_id, name, color)
+    if not player:
+        logger.warning("cap: spawn_player goal failed for lobby %s", lobby_id)
+        return
+    player_dict = {
+        "id": player.id,
+        "namespace": player.namespace,
+        "name": player.name,
+        "x": player.x,
+        "y": player.y,
+        "z": player.z,
+        "yaw": player.yaw,
+        "color": player.color,
+    }
+    # Emit FRESH spawn witness (for provenance matching) AND persistent player entity fact
+    capability_broker.make_lobby_proof(
+        lobby_id,
+        f"player/spawns/{player.namespace}",
+        {
+            "value": player_dict,
+            "provenance": {"goal": goal_hash, "writer": writer},
+        },
+    )
+    capability_broker.make_lobby_proof(
+        lobby_id,
+        f"{PLAYERS_COLLECTION}/{player.namespace}",
+        {
+            "manifest": PLAYER_ENTITY_MANIFEST,
+            "value": player_dict,
+            "provenance": {"goal": goal_hash, "writer": writer},
+        },
+    )
+    await notify_virtual_player_created(lobby_id, player)
+    logger.info("cap: spawned virtual player %s in lobby %d (goal=%s)", player.namespace, lobby_id, goal_hash[:12])
+
+
+async def _handle_player_mutate_cap_goal(path: str, writer: str, body: Any, goal_hash: str) -> None:
+    """Capability provider for lobby:<id>/players/<ns> (update pose or tombstone to delete)."""
+    parts = path.split("/")
+    if len(parts) < 3 or not parts[0].startswith("lobby:"):
+        return
+    lobby_id = int(parts[0][len("lobby:"):])
+    namespace = parts[2]
+    if not isinstance(body, dict):
+        return
+    if body.get("tombstone"):
+        deleted_lobby = await delete_virtual_player_ws(namespace, lobby_id)
+        if deleted_lobby == lobby_id:
+            capability_broker.emit_proof(
+                path,
+                {"tombstone": True, "provenance": {"goal": goal_hash, "writer": writer}},
+            )
+            await notify_virtual_player_deleted(lobby_id, namespace)
+            logger.info("cap: deleted virtual player %s in lobby %d", namespace, lobby_id)
+    else:
+        await update_virtual_player_state(lobby_id, {**body, "namespace": namespace})
+        capability_broker.emit_proof(
+            path,
+            {"value": {"namespace": namespace, **body}, "provenance": {"goal": goal_hash, "writer": writer}},
+        )
+
+
+async def _handle_world_element_create_cap_goal(lobby_id: int, writer: str, body: Any, goal_hash: str) -> None:
+    """Capability provider for lobby:<id>/world/element/create (LINEAR + FRESH + STRUCT)."""
+    if not isinstance(body, dict):
+        return
+    element = await create_virtual_element(lobby_id, {**body, "created_by": writer})
+    if not element:
+        return
+    await _sync_active_virtual_world_elements(lobby_id)
+    el_dict = _element_to_dict(element)
+    capability_broker.make_lobby_proof(
+        lobby_id,
+        f"{WORLD_ELEMENTS_COLLECTION}/{element.id}",
+        {
+            "manifest": WORLD_ELEMENT_MANIFEST,
+            "value": el_dict,
+            "provenance": {"goal": goal_hash, "writer": writer},
+        },
+    )
+    await broadcast_world_element_change(lobby_id, "element_added", element)
+
+
+async def _handle_world_element_mutate_cap_goal(path: str, writer: str, body: Any, goal_hash: str) -> None:
+    """Capability provider for lobby:<id>/world/elements/<id> (patch or tombstone)."""
+    parts = path.split("/")
+    if len(parts) < 4 or not parts[0].startswith("lobby:"):
+        return
+    lobby_id = int(parts[0][len("lobby:"):])
+    try:
+        element_id = int(parts[3])
+    except ValueError:
+        return
+    if not isinstance(body, dict):
+        return
+    if body.get("tombstone"):
+        if await remove_virtual_element(lobby_id, element_id):
+            await _sync_active_virtual_world_elements(lobby_id)
+            capability_broker.emit_proof(
+                path,
+                {"tombstone": True, "provenance": {"goal": goal_hash, "writer": writer}},
+            )
+            await broadcast_world_element_removed(lobby_id, element_id)
+    else:
+        element = await update_virtual_element(lobby_id, {"element_id": element_id, **body})
+        if element:
+            await _sync_active_virtual_world_elements(lobby_id)
+            capability_broker.emit_proof(
+                path,
+                {
+                    "value": _element_to_dict(element),
+                    "provenance": {"goal": goal_hash, "writer": writer},
+                },
+            )
+            await broadcast_world_element_change(lobby_id, "element_updated", element)
+
+
+capability_broker.register_lobby_provider(SPAWN_PLAYER, _handle_spawn_player_cap_goal)
+capability_broker.register_lobby_provider(WORLD_ELEMENT_CREATE, _handle_world_element_create_cap_goal)
+capability_broker.register_provider(f"lobby:*/{WORLD_ELEMENTS_COLLECTION}/*", _handle_world_element_mutate_cap_goal)
+capability_broker.register_provider(f"lobby:*/{PLAYERS_COLLECTION}/*", _handle_player_mutate_cap_goal)
 
 
 async def _load_wall_dicts(session: AsyncSession, lobby_id: int) -> list[dict]:
@@ -2930,21 +6017,167 @@ async def _load_wall_dicts(session: AsyncSession, lobby_id: int) -> list[dict]:
     )
     return [
         {
+            "id": e.id,
             "element_type": e.element_type,
             "x": e.x,
             "y": e.y,
             "width": e.width,
             "height": e.height,
             "rotation": e.rotation,
+            "data": e.data,
         }
         for e in result.scalars().all()
     ]
 
 
+async def _handle_virtual_fruit_collected_db(lobby_id: int, element_id: Optional[int]) -> None:
+    """Remove a collected fruit element from DB and notify subscribers."""
+    if element_id is not None and element_id > 0:
+        if await remove_virtual_element(lobby_id, element_id):
+            await broadcast_world_element_removed(lobby_id, element_id)
+
+
+def _make_virtual_world_for_lobby(lobby_id: int) -> VirtualWorld:
+    """Construct a server-side VirtualWorld wired to capabilities + telemetry."""
+
+    def _on_fruit(lid: int, ns: str, element_id: Optional[int], new_score: int) -> None:
+        capability_broker.emit_local_proof(
+            ns,
+            GAME_SCORE,
+            {
+                "value": new_score,
+                "citation": {"collected_element_id": element_id, "kind": "fruit"},
+            },
+        )
+        if element_id is not None and element_id > 0:
+            asyncio.ensure_future(_handle_virtual_fruit_collected_db(lid, element_id))
+
+    def _on_nearby_note(ns: str, text_val: Optional[str], element_id: Optional[int]) -> None:
+        evidence: dict = {"value": {"text": text_val} if text_val else None}
+        if element_id is not None:
+            evidence["citation"] = {"element_id": element_id}
+        capability_broker.emit_local_proof(ns, GAME_NEARBY_NOTE, evidence)
+
+    def _on_telemetry(ns: str, tel: dict) -> None:
+        _relay_telemetry_to_browsers(ns, json.dumps(tel))
+
+    return VirtualWorld(
+        lobby_id,
+        on_fruit_collected=_on_fruit,
+        on_telemetry=_on_telemetry,
+        on_nearby_note_changed=_on_nearby_note,
+    )
+
+
+async def _handle_virtual_game_cap_goal(
+    world: VirtualWorld,
+    robot_id: str,
+    path: str,
+    writer: str,
+    body: Any,
+    goal_hash: str,
+) -> None:
+    """Local capability provider for server-side VirtualWorld gameplay actions."""
+    if path == cap_path(robot_id, GAME_COLLECT):
+        res = world.collect_nearest_fruit(robot_id, max_dist=1.8)
+        if res is not None:
+            el_id, new_score = res
+            witness_id = str(el_id) if el_id is not None else goal_hash[:12]
+            capability_broker.emit_local_proof(
+                robot_id,
+                f"game/collects/{witness_id}",
+                {
+                    "value": {"collected": True, "element_id": el_id, "score": new_score},
+                    "provenance": {"goal": goal_hash, "writer": writer},
+                },
+            )
+        else:
+            p = world.players.get(robot_id)
+            capability_broker.emit_local_proof(
+                robot_id,
+                f"game/collects/{goal_hash[:12]}",
+                {
+                    "value": {"collected": False, "score": p.score if p else 0},
+                    "provenance": {"goal": goal_hash, "writer": writer},
+                },
+            )
+    elif path == cap_path(robot_id, GAME_DROP_NOTE):
+        p = world.players.get(robot_id)
+        if p is None:
+            return
+        note_text = ""
+        if isinstance(body, dict):
+            note_text = str(body.get("text") or "").strip()
+        elif isinstance(body, str):
+            note_text = body.strip()
+        if not note_text:
+            note_text = "Note"
+        element = await create_virtual_element(
+            world.lobby_id,
+            {
+                "element_type": "note",
+                "x": p.x,
+                "y": p.y,
+                "z": 0.5,
+                "width": 0.5,
+                "height": 0.5,
+                "rotation": 0.0,
+                "data": json.dumps({"text": note_text}),
+                "created_by": writer,
+            },
+        )
+        if element is not None:
+            await _sync_active_virtual_world_elements(world.lobby_id)
+            await broadcast_world_element_change(world.lobby_id, "element_added", element)
+            capability_broker.emit_local_proof(
+                robot_id,
+                f"game/drop_notes/{element.id}",
+                {
+                    "value": {"element_id": element.id, "text": note_text, "x": element.x, "y": element.y},
+                    "provenance": {"goal": goal_hash, "writer": writer},
+                },
+            )
+
+
+def _register_virtual_game_capabilities(world: VirtualWorld, robot_id: str) -> None:
+    """Register local capability provider and declare gameplay manifests for a virtual player."""
+    p = world.players.get(robot_id)
+
+    async def _provider(path: str, writer: str, body: Any, goal_hash: str) -> None:
+        await _handle_virtual_game_cap_goal(world, robot_id, path, writer, body, goal_hash)
+
+    capability_broker.register_local_provider(robot_id, _provider)
+    capability_broker.declare_local_capability(
+        robot_id, GAME_SCORE, GAME_SCORE_MANIFEST, p.score if p else 0
+    )
+    capability_broker.declare_local_capability(
+        robot_id,
+        GAME_NEARBY_NOTE,
+        GAME_NEARBY_NOTE_MANIFEST,
+        {"text": p.nearby_note} if (p and p.nearby_note) else None,
+    )
+    capability_broker.declare_local_capability(
+        robot_id, GAME_COLLECT, GAME_COLLECT_MANIFEST, None
+    )
+    capability_broker.declare_local_capability(
+        robot_id, GAME_DROP_NOTE, GAME_DROP_NOTE_MANIFEST, None
+    )
+
+
+async def _sync_active_virtual_world_elements(lobby_id: int) -> None:
+    """Refresh walls/props in a running server-side VirtualWorld after DB edits."""
+    world = active_virtual_worlds.get(lobby_id)
+    if world is None:
+        return
+    async with AsyncSessionLocal() as session:
+        elements = await _load_wall_dicts(session, lobby_id)
+    world.set_walls_from_elements(elements, use_default_if_empty=True)
+
+
 async def _random_spawn_for_lobby(session: AsyncSession, lobby_id: int) -> tuple[float, float, float]:
     """Pick a random (x, y, yaw) that isn't inside a wall. Used on player create."""
     tmp = VirtualWorld(lobby_id)
-    tmp.set_walls_from_elements(await _load_wall_dicts(session, lobby_id))
+    tmp.set_walls_from_elements(await _load_wall_dicts(session, lobby_id), use_default_if_empty=True)
     for _ in range(30):
         x = float(np.random.uniform(-VIRTUAL_SPAWN_HALF_EXTENT, VIRTUAL_SPAWN_HALF_EXTENT))
         y = float(np.random.uniform(-VIRTUAL_SPAWN_HALF_EXTENT, VIRTUAL_SPAWN_HALF_EXTENT))
@@ -2954,12 +6187,12 @@ async def _random_spawn_for_lobby(session: AsyncSession, lobby_id: int) -> tuple
 
 
 async def ensure_virtual_source(robot_id: str) -> bool:
-    """If robot_id is a virtual player, start server-side frame generation.
+    """If robot_id is a virtual player and no external host is connected, start server-side rendering.
 
     Registers a server-generated camera track into robot_incoming_tracks so the
     existing Hop 2 relay path streams it like a forwarder. Returns True when a
-    virtual source is active for this namespace. A real forwarder track (if
-    present) always takes precedence over the internal game.
+    virtual source is active for this namespace. A connected desktop virtual-lobby
+    host or real forwarder track always takes precedence over the internal game.
     """
     if robot_id in virtual_ns_world:
         return True
@@ -2981,32 +6214,62 @@ async def ensure_virtual_source(robot_id: str) -> bool:
             if player is None:
                 return False
             lobby_id = player.lobby_id
+
+            # If an external desktop host / bridge is connected for this lobby,
+            # let it produce the Hop 1 WebRTC track instead of hijacking with raycast.
+            async with command_ws_lock:
+                has_external_host = bool(lobby_bridge_websockets.get(lobby_id))
+            if has_external_host:
+                logger.info(
+                    "External host connected for lobby %s; deferring %s stream to desktop host",
+                    lobby_id,
+                    robot_id,
+                )
+                return False
+
             world = active_virtual_worlds.get(lobby_id)
             if world is None:
-                world = VirtualWorld(lobby_id)
-                world.set_walls_from_elements(await _load_wall_dicts(session, lobby_id))
+                world = _make_virtual_world_for_lobby(lobby_id)
+                world.set_walls_from_elements(
+                    await _load_wall_dicts(session, lobby_id),
+                    use_default_if_empty=True,
+                )
+                # Load all active players in this lobby so players can see each other
+                all_players_res = await session.execute(
+                    select(VirtualPlayer).where(
+                        VirtualPlayer.lobby_id == lobby_id,
+                        VirtualPlayer.is_deleted.is_(False),
+                    )
+                )
+                for vp in all_players_res.scalars().all():
+                    world.add_player(vp.namespace, vp.x, vp.y, vp.yaw, vp.color)
                 world.start()
                 active_virtual_worlds[lobby_id] = world
-                logger.info("VirtualWorld started for lobby %s (%d walls)", lobby_id, len(world.walls))
+                logger.info("VirtualWorld started for lobby %s (%d walls, %d players)",
+                            lobby_id, len(world.walls), len(world.players))
             world.add_player(robot_id, player.x, player.y, player.yaw, player.color)
+            world.active_streams.add(robot_id)
         # No robot audio track: virtual bots are silent; browser group audio is unaffected.
         robot_incoming_tracks[robot_id] = RaycastCameraTrack(world, robot_id)
         virtual_ns_world[robot_id] = world
+        _register_virtual_game_capabilities(world, robot_id)
         logger.info("Virtual source active for %s (lobby %s)", robot_id, world.lobby_id)
         return True
 
 
 async def teardown_virtual_source(robot_id: str) -> None:
-    """Persist a virtual player's pose and stop its world if no players remain."""
+    """Persist a virtual player's pose and stop its world if no streams remain."""
     async with virtual_world_lock:
         world = virtual_ns_world.pop(robot_id, None)
         if world is None:
             return
+        world.set_command(robot_id, 0.0, 0.0)
         snap = world.snapshot_player(robot_id)
-        world.remove_player(robot_id)
+        world.active_streams.discard(robot_id)
         robot_incoming_tracks.pop(robot_id, None)
+        capability_broker.clear_local_provider(robot_id)
         lobby_id = world.lobby_id
-        if not world.players:
+        if not world.active_streams:
             world.stop()
             active_virtual_worlds.pop(lobby_id, None)
             logger.info("VirtualWorld stopped for lobby %s", lobby_id)
@@ -3198,6 +6461,8 @@ def lobby_to_out(lobby: Lobby, current_user: User) -> LobbyOut:
         bot_count=bot_count,
         bot_namespaces=bot_namespaces,
         ros_connected=ros_connected,
+        published_capabilities=capability_broker.list_lobby_services(lobby.id),
+        billing_summary=lobby_billing_summaries.get(lobby.id),
     )
 
 
@@ -3212,6 +6477,7 @@ def lobby_detail_to_out(lobby: Lobby, current_user: User) -> LobbyDetailOut:
     data = base.model_dump()
     data["bots"] = bots
     data["virtual_players"] = virtual_players
+    data["ui_controls"] = list((lobby_resolved_routes.get(lobby.id) or {}).get("ui_controls") or [])
     return LobbyDetailOut(**data)
 
 
@@ -3322,6 +6588,10 @@ async def unregister_robot_ws(websocket: WebSocket) -> None:
             if not sockets:
                 command_subscribers.pop(robot, None)
         bridge_websockets.discard(websocket)
+        for lid, sockets in list(lobby_bridge_websockets.items()):
+            sockets.discard(websocket)
+            if not sockets:
+                lobby_bridge_websockets.pop(lid, None)
 
 
 async def notify_bridge_stream(robot_id: str, active: bool) -> None:
@@ -3443,41 +6713,145 @@ async def prepare_database(max_attempts: int = 60, delay: int = 5) -> None:
         try:
             async with engine.begin() as conn:
                 await conn.run_sync(Base.metadata.create_all)
-                await conn.execute(
-                    text(
-                        "ALTER TABLE lobbies ADD COLUMN IF NOT EXISTS is_public BOOLEAN NOT NULL DEFAULT false"
+                if conn.dialect.name == "postgresql":
+                    await conn.execute(
+                        text(
+                            "ALTER TABLE lobbies ADD COLUMN IF NOT EXISTS is_public BOOLEAN NOT NULL DEFAULT false"
+                        )
                     )
-                )
-                await conn.execute(
-                    text(
-                        "ALTER TABLE lobbies ADD COLUMN IF NOT EXISTS is_deleted BOOLEAN NOT NULL DEFAULT false"
+                    await conn.execute(
+                        text(
+                            "ALTER TABLE lobbies ADD COLUMN IF NOT EXISTS is_deleted BOOLEAN NOT NULL DEFAULT false"
+                        )
                     )
-                )
-                await conn.execute(
-                    text(
-                        "ALTER TABLE lobbies ADD COLUMN IF NOT EXISTS is_virtual BOOLEAN NOT NULL DEFAULT false"
+                    await conn.execute(
+                        text(
+                            "ALTER TABLE lobbies ADD COLUMN IF NOT EXISTS is_virtual BOOLEAN NOT NULL DEFAULT false"
+                        )
                     )
-                )
-                await conn.execute(
-                    text(
-                        "ALTER TABLE bots ADD COLUMN IF NOT EXISTS is_deleted BOOLEAN NOT NULL DEFAULT false"
+                    await conn.execute(
+                        text(
+                            "ALTER TABLE bots ADD COLUMN IF NOT EXISTS is_deleted BOOLEAN NOT NULL DEFAULT false"
+                        )
                     )
-                )
-                await conn.execute(
-                    text(
-                        "ALTER TABLE bots ADD COLUMN IF NOT EXISTS volume FLOAT NOT NULL DEFAULT 1.0"
+                    await conn.execute(
+                        text(
+                            "ALTER TABLE bots ADD COLUMN IF NOT EXISTS volume FLOAT NOT NULL DEFAULT 1.0"
+                        )
                     )
-                )
-                await conn.execute(
-                    text(
-                        "ALTER TABLE lobbies ADD COLUMN IF NOT EXISTS game_style VARCHAR(32) NOT NULL DEFAULT 'remote'"
+                    await conn.execute(
+                        text(
+                            "ALTER TABLE lobbies ADD COLUMN IF NOT EXISTS game_style VARCHAR(32) NOT NULL DEFAULT 'remote'"
+                        )
                     )
-                )
-                await conn.execute(
-                    text(
-                        "ALTER TABLE lobbies ADD COLUMN IF NOT EXISTS game_listeners JSON NOT NULL DEFAULT '[]'"
+                    await conn.execute(
+                        text(
+                            "ALTER TABLE lobbies ADD COLUMN IF NOT EXISTS game_listeners JSON NOT NULL DEFAULT '[]'"
+                        )
                     )
-                )
+                    await conn.execute(
+                        text(
+                            "ALTER TABLE lobby_billing_configs ADD COLUMN IF NOT EXISTS require_reservation_approval BOOLEAN NOT NULL DEFAULT true"
+                        )
+                    )
+                    await conn.execute(
+                        text(
+                            "ALTER TABLE billing_sessions ADD COLUMN IF NOT EXISTS capture_method VARCHAR(16) NOT NULL DEFAULT 'manual'"
+                        )
+                    )
+                    await conn.execute(
+                        text(
+                            "ALTER TABLE billing_sessions ADD COLUMN IF NOT EXISTS approved_at TIMESTAMP NULL"
+                        )
+                    )
+                    await conn.execute(
+                        text(
+                            "ALTER TABLE billing_sessions ADD COLUMN IF NOT EXISTS approved_by_user_id INTEGER NULL"
+                        )
+                    )
+                    await conn.execute(
+                        text(
+                            "ALTER TABLE billing_sessions ADD COLUMN IF NOT EXISTS rejection_reason TEXT NULL"
+                        )
+                    )
+                    await conn.execute(
+                        text(
+                            "ALTER TABLE billing_sessions ADD COLUMN IF NOT EXISTS platform_fee_cents INTEGER NOT NULL DEFAULT 0"
+                        )
+                    )
+                    await conn.execute(
+                        text(
+                            "ALTER TABLE lobby_billing_configs ADD COLUMN IF NOT EXISTS booking_mode VARCHAR(32) NOT NULL DEFAULT 'hybrid'"
+                        )
+                    )
+                    await conn.execute(
+                        text(
+                            "ALTER TABLE billing_sessions ADD COLUMN IF NOT EXISTS booking_type VARCHAR(16) NOT NULL DEFAULT 'on_demand'"
+                        )
+                    )
+                    await conn.execute(
+                        text(
+                            "ALTER TABLE billing_sessions ADD COLUMN IF NOT EXISTS scheduled_start TIMESTAMP NULL"
+                        )
+                    )
+                    await conn.execute(
+                        text(
+                            "ALTER TABLE billing_sessions ADD COLUMN IF NOT EXISTS scheduled_end TIMESTAMP NULL"
+                        )
+                    )
+                    await conn.execute(
+                        text(
+                            "ALTER TABLE billing_sessions ADD COLUMN IF NOT EXISTS payment_source VARCHAR(16) NOT NULL DEFAULT 'stripe'"
+                        )
+                    )
+                    await conn.execute(
+                        text(
+                            "ALTER TABLE billing_sessions ADD COLUMN IF NOT EXISTS owner_payout_cents INTEGER NOT NULL DEFAULT 0"
+                        )
+                    )
+                    await conn.execute(
+                        text(
+                            "ALTER TABLE billing_sessions ADD COLUMN IF NOT EXISTS owner_payout_status VARCHAR(32) NOT NULL DEFAULT 'none'"
+                        )
+                    )
+                    await conn.execute(
+                        text(
+                            "ALTER TABLE billing_sessions ADD COLUMN IF NOT EXISTS stripe_transfer_id VARCHAR(128) NULL"
+                        )
+                    )
+                    await conn.execute(
+                        text(
+                            "ALTER TABLE billing_sessions ADD COLUMN IF NOT EXISTS auto_extend BOOLEAN NOT NULL DEFAULT FALSE"
+                        )
+                    )
+                    await conn.execute(
+                        text(
+                            "ALTER TABLE billing_sessions ADD COLUMN IF NOT EXISTS warning_sent_at TIMESTAMP NULL"
+                        )
+                    )
+                elif conn.dialect.name == "sqlite":
+                    for tbl, col_name, col_def in (
+                        ("lobby_billing_configs", "require_reservation_approval", "BOOLEAN NOT NULL DEFAULT 1"),
+                        ("lobby_billing_configs", "booking_mode", "VARCHAR(32) NOT NULL DEFAULT 'hybrid'"),
+                        ("billing_sessions", "booking_type", "VARCHAR(16) NOT NULL DEFAULT 'on_demand'"),
+                        ("billing_sessions", "payment_source", "VARCHAR(16) NOT NULL DEFAULT 'stripe'"),
+                        ("billing_sessions", "scheduled_start", "DATETIME NULL"),
+                        ("billing_sessions", "scheduled_end", "DATETIME NULL"),
+                        ("billing_sessions", "capture_method", "VARCHAR(16) NOT NULL DEFAULT 'manual'"),
+                        ("billing_sessions", "approved_at", "DATETIME NULL"),
+                        ("billing_sessions", "approved_by_user_id", "INTEGER NULL"),
+                        ("billing_sessions", "rejection_reason", "TEXT NULL"),
+                        ("billing_sessions", "platform_fee_cents", "INTEGER NOT NULL DEFAULT 0"),
+                        ("billing_sessions", "owner_payout_cents", "INTEGER NOT NULL DEFAULT 0"),
+                        ("billing_sessions", "owner_payout_status", "VARCHAR(32) NOT NULL DEFAULT 'none'"),
+                        ("billing_sessions", "stripe_transfer_id", "VARCHAR(128) NULL"),
+                        ("billing_sessions", "auto_extend", "BOOLEAN NOT NULL DEFAULT 0"),
+                        ("billing_sessions", "warning_sent_at", "DATETIME NULL"),
+                    ):
+                        cols_res = await conn.execute(text(f"PRAGMA table_info({tbl})"))
+                        existing_cols = {row[1] for row in cols_res.fetchall()}
+                        if existing_cols and col_name not in existing_cols:
+                            await conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN {col_name} {col_def}"))
             logger.info("Database connection established after %s attempt(s)", attempt + 1)
             break
         except Exception as exc:  # pragma: no cover - startup diagnostics
@@ -3674,11 +7048,44 @@ async def ensure_default_lobby() -> None:
         logger.info("=" * 60)
 
 
+def _audit_runtime_configuration() -> list[str]:
+    """Validate security & billing configuration without leaking any secret values."""
+    warnings: list[str] = []
+    is_prod = not stripe_gateway.is_test_mode
+    if settings.secret_key in ("", "super-secret-key", "change-me", "dev-secret", "secret"):
+        warnings.append("SECRET_KEY is using a weak/default value; set a high-entropy SECRET_KEY in production.")
+    if is_prod and not stripe_gateway.is_live_configured:
+        warnings.append("BILLING_MODE=production but no Stripe secret key is configured; payment endpoints return 503.")
+    if is_prod and not stripe_gateway.webhook_secret:
+        warnings.append("BILLING_MODE=production without STRIPE_WEBHOOK_SECRET; webhooks will reject unsigned events.")
+    if stripe_gateway.is_live_configured and not settings.stripe_price_id_on_demand:
+        warnings.append("STRIPE_PRICE_ID_ON_DEMAND is unset; subscription checkout will use inline price_data.")
+    if is_prod and not settings.stream_key_encryption_key:
+        warnings.append("STREAM_KEY_ENCRYPTION_KEY is unset; stream keys are encrypted via derived JWT_SECRET.")
+    return warnings
+
+
 @app.on_event("startup")
 async def startup_event() -> None:
+    if not stripe_gateway.is_test_mode and not stripe_gateway.production_ready:
+        raise RuntimeError("Production billing requires live Stripe keys and a webhook signing secret")
+    cfg_warnings = _audit_runtime_configuration()
+    for w in cfg_warnings:
+        logger.warning("Startup config check: %s", w)
+    logger.info(
+        "Gateway starting (billing_mode=%s, stripe_mode=%s, live_stripe=%s, on_demand_price=%s)",
+        stripe_gateway.billing_mode,
+        stripe_gateway.mode,
+        stripe_gateway.is_live_configured,
+        bool(settings.stripe_price_id_on_demand),
+    )
     await prepare_database()
     await apply_seed_data()
     await ensure_default_lobby()
+    await capability_broker.hydrate_from_store()
+    await _sync_all_lobby_spawn_capabilities()
+    await _sync_all_lobby_billing_proofs()
+    capability_broker.refresh_all_readiness()
 
     # Start STUN server on UDP 3478
     loop = asyncio.get_event_loop()
@@ -3763,6 +7170,22 @@ async def startup_event() -> None:
 
     app.state.webrtc_cleanup_task = asyncio.create_task(_webrtc_cleanup_loop())
 
+    # Periodic billing lifecycle reaper (expire stale holds, promote scheduled slots, warn & cut off expired sessions)
+    async def _billing_reaper_loop() -> None:
+        interval = max(2, int(settings.billing_reaper_interval_seconds))
+        while True:
+            await asyncio.sleep(interval)
+            try:
+                stats = await run_billing_lifecycle_tick()
+                if any(stats.values()):
+                    logger.info("Billing reaper tick: %s", stats)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("Billing reaper tick error: %s", exc)
+
+    app.state.billing_reaper_task = asyncio.create_task(_billing_reaper_loop())
+
 
 @app.on_event("shutdown")
 async def shutdown_event() -> None:
@@ -3773,6 +7196,13 @@ async def shutdown_event() -> None:
         app.state.stun_cleanup_task.cancel()
     if hasattr(app.state, "webrtc_cleanup_task"):
         app.state.webrtc_cleanup_task.cancel()
+    if hasattr(app.state, "billing_reaper_task"):
+        app.state.billing_reaper_task.cancel()
+    await stream_relay_manager.stop_all()
+    media_graph.stop_all(
+        unregister_output_track=lambda ns: robot_incoming_tracks.pop(ns, None),
+        unregister_audio_track=lambda ns: robot_incoming_audio_tracks.pop(ns, None),
+    )
     # Close all SFU peer connections
     for pc in robot_forwarder_pcs.values():
         await pc.close()
@@ -3795,6 +7225,48 @@ async def health() -> dict[str, Any]:
         "ros_connected": bool(active),
         "gateway": settings.gateway_name,
         "active_robots": active,
+    }
+
+
+@app.get("/api/health/ready")
+async def health_ready(session: AsyncSession = Depends(get_session)) -> dict[str, Any]:
+    """Production readiness probe: verifies DB connectivity, billing/streaming config & live media counts."""
+    try:
+        await session.execute(text("SELECT 1"))
+        db_ok = True
+    except Exception as exc:
+        logger.error("Readiness check DB failure: %s", exc)
+        raise HTTPException(status_code=503, detail={"status": "not_ready", "db_ok": False}) from exc
+
+    if not stripe_gateway.is_test_mode and not stripe_gateway.production_ready:
+        raise HTTPException(status_code=503, detail="Production billing configuration incomplete")
+    return {
+        "status": "ready",
+        "db_ok": db_ok,
+        "gateway": settings.gateway_name,
+        "billing": {
+            "mode": stripe_gateway.billing_mode,
+            "stripe_mode": stripe_gateway.mode,
+            "stripe_configured": stripe_gateway.is_live_configured,
+            "webhook_secret_configured": bool(stripe_gateway.webhook_secret),
+            "on_demand_price_configured": bool(settings.stripe_price_id_on_demand),
+            "faucet_enabled": stripe_gateway.is_test_mode,
+        },
+        "streaming": {
+            "twitch_oauth_configured": twitch_oauth.is_configured,
+            "relay_dry_run": bool(settings.stream_relay_dry_run),
+            "max_relays_per_user": stream_relay_manager.max_per_user,
+        },
+        "runtime": {
+            "connected_robots": len(robot_forwarder_pcs),
+            "browser_pcs": sum(len(v) for v in robot_browser_pcs.values()),
+            "active_rtmp_relays": len(getattr(stream_relay_manager, "_relays", {})),
+            "active_media_pipes": len(getattr(media_graph, "_pipes", {})),
+            "active_lobby_compositors": len(getattr(media_graph, "_local_compositors", {})),
+            "active_lobby_audio_mixers": len(getattr(media_graph, "_local_audio_mixers", {})),
+            "capability_facts": len(capability_broker.facts),
+        },
+        "warnings": _audit_runtime_configuration(),
     }
 
 
@@ -4024,7 +7496,18 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
     ws_client_ip = ws_forwarded.split(",")[0].strip() if ws_forwarded else peer[0]
     allow_stun_ip(ws_client_ip)
     logger.info("Command websocket connected from %s:%s (lobby_id=%s)", ws_client_ip, peer[1], lobby_id)
-    # Mark lobby as online
+    # Mark lobby as online and register bridge websocket for lobby-scoped events
+    host_conn_id = f"host:{id(websocket)}"
+
+    async def _send_host_cap(wire: str) -> None:
+        try:
+            await websocket.send_json({"type": "cap", "lobby_id": lobby_id, "message": wire})
+        except Exception:
+            pass
+
+    async with command_ws_lock:
+        bridge_websockets.add(websocket)
+        lobby_bridge_websockets[lobby_id].add(websocket)
     connected_lobby_ids.add(lobby_id)
     await broadcast_lobby_connection(lobby_id, True)
     try:
@@ -4035,8 +7518,26 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                 robots = [value.strip() for value in message.get("robots", []) if value.strip()]
                 async with command_ws_lock:
                     bridge_websockets.add(websocket)
+                    lobby_bridge_websockets[lobby_id].add(websocket)
                 for robot in robots:
                     update_robot_heartbeat(robot)
+                    capability_broker.attach_role(
+                        lobby_id, "bot", robot, f"bot:{robot}", fulfills=["video/produce"]
+                    )
+                capability_broker.attach_role(
+                    lobby_id, "bot", host_conn_id, host_conn_id, fulfills=["video/produce"]
+                )
+                # Ensure root lobby:<id> exists and prove robots/bridge owned by this bridge WS
+                if lobby_root_path(lobby_id) not in capability_broker.facts:
+                    _ensure_lobby_core_capabilities(lobby_id, False, is_virtual=False)
+                capability_broker.emit_proof(
+                    lobby_cap_path(lobby_id, ROBOTS_BRIDGE),
+                    {
+                        "manifest": ROBOTS_BRIDGE_MANIFEST,
+                        "value": {"connected": True, "robots": robots},
+                    },
+                    owner_conn=host_conn_id,
+                )
                 # Auto-create Bot entries for new robot namespaces (scoped to this lobby)
                 if robots:
                     async with AsyncSessionLocal() as session:
@@ -4070,6 +7571,99 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                         await websocket.send_json({"type": "start_stream", "robot": robot})
                 await websocket.send_json({"type": "registered", "robots": robots})
                 logger.info("Bridge %s:%s registered robots: %s", peer[0], peer[1], robots)
+            elif msg_type == "register_virtual_host":
+                # Desktop virtual-lobby app registering as world_host role for this lobby
+                async with command_ws_lock:
+                    bridge_websockets.add(websocket)
+                    lobby_bridge_websockets[lobby_id].add(websocket)
+                # Ensure the lobby allows spawning virtual players while desktop host is connected
+                async with AsyncSessionLocal() as session:
+                    lobby_obj = await session.get(Lobby, lobby_id)
+                    if lobby_obj and not lobby_obj.is_deleted:
+                        listeners = list(lobby_obj.game_listeners or [])
+                        changed = False
+                        if not lobby_obj.is_virtual:
+                            lobby_obj.is_virtual = True
+                            changed = True
+                        if "spawn_player" not in listeners:
+                            listeners.append("spawn_player")
+                            lobby_obj.game_listeners = listeners
+                            changed = True
+                        if changed:
+                            await session.commit()
+                    vp_res = await session.execute(
+                        select(VirtualPlayer).where(
+                            VirtualPlayer.lobby_id == lobby_id,
+                            VirtualPlayer.is_deleted.is_(False),
+                        )
+                    )
+                    vps = vp_res.scalars().all()
+                await _sync_lobby_spawn_capability(
+                    lobby_id,
+                    True,
+                    is_virtual=True,
+                    lobby_name=lobby_obj.name if lobby_obj else None,
+                )
+                capability_broker.attach_role(
+                    lobby_id, "world_host", host_conn_id, host_conn_id, fulfills=["sim/host"]
+                )
+                capability_broker.emit_proof(
+                    lobby_cap_path(lobby_id, SIM_RENDERER),
+                    {
+                        "manifest": SIM_RENDERER_MANIFEST,
+                        "value": {"provider": "desktop_3d", "active": True},
+                    },
+                    owner_conn=host_conn_id,
+                )
+                capability_broker.subscribe(
+                    f"{host_conn_id}:lobby:{lobby_id}",
+                    lobby_prefix(lobby_id),
+                    _send_host_cap,
+                    replay=True,
+                )
+                # If any virtual players already have active viewers, tell the desktop host to stream
+                for vp in vps:
+                    if active_robot_streams.get(vp.namespace):
+                        await websocket.send_json({"type": "start_stream", "robot": vp.namespace})
+                await websocket.send_json({"type": "registered_virtual_host", "lobby_id": lobby_id})
+                logger.info("Desktop virtual host connected for lobby %s", lobby_id)
+            elif msg_type == "attach_role":
+                # Generic role attachment (supports multi-agent obligation fulfillment, e.g. binaural_bot)
+                role_name = str(message.get("role") or "bot")
+                instance = str(message.get("instance") or host_conn_id)
+                fulfills = list(message.get("fulfills") or [])
+                capability_broker.attach_role(lobby_id, role_name, instance, host_conn_id, fulfills=fulfills)
+                capability_broker.subscribe(
+                    f"{host_conn_id}:lobby:{lobby_id}",
+                    lobby_prefix(lobby_id),
+                    _send_host_cap,
+                    replay=False,
+                )
+                await websocket.send_json({
+                    "type": "role_attached",
+                    "lobby_id": lobby_id,
+                    "role": role_name,
+                    "instance": instance,
+                    "fulfills": fulfills,
+                })
+            elif msg_type == "cap":
+                # Unified capability envelope from desktop host / bridge / sub-agent:
+                # supports both `verb == "goal"` and `verb == "proof"` (dynamic handler advertisement)
+                wire = message.get("message")
+                if isinstance(wire, str):
+                    try:
+                        parsed = json.loads(wire)
+                        verb = parsed.get("verb") if isinstance(parsed, dict) else None
+                    except Exception:
+                        verb = None
+                    if verb == "proof":
+                        admitted, reason = capability_broker.admit_proof(
+                            host_conn_id, wire, goal_sink=_send_host_cap
+                        )
+                    else:
+                        admitted, reason = capability_broker.admit_goal(host_conn_id, wire)
+                    if not admitted:
+                        await websocket.send_json({"type": "error", "error": f"cap rejected: {reason}"})
             elif msg_type == "subscribe":
                 robots = [value.strip() for value in message.get("robots", []) if value.strip()]
                 await register_robot_ws(websocket, robots)
@@ -4110,7 +7704,7 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                 await websocket.send_json(ack_payload)
             elif msg_type == "webrtc_offer":
                 # Forwarder is sending us its Hop 1 offer
-                await handle_forwarder_offer(websocket, message)
+                await handle_forwarder_offer(websocket, message, lobby_id)
             # Virtual World message handlers
             elif msg_type == "register_virtual_players":
                 # Tauri host registering virtual players (auto-create like robots)
@@ -4164,13 +7758,15 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                 # Tauri host adding a world element
                 element = await create_virtual_element(lobby_id, message)
                 if element:
-                    await broadcast_world_element_change(lobby_id, "element_added", element)
+                    await _sync_active_virtual_world_elements(lobby_id)
+                    await broadcast_world_element_change(lobby_id, "element_added", element, exclude_ws=websocket)
                     await websocket.send_json({"type": "ack", "msg_type": "add_element", "element_id": element.id})
             elif msg_type == "update_element":
                 # Tauri host updating a world element
                 element = await update_virtual_element(lobby_id, message)
                 if element:
-                    await broadcast_world_element_change(lobby_id, "element_updated", element)
+                    await _sync_active_virtual_world_elements(lobby_id)
+                    await broadcast_world_element_change(lobby_id, "element_updated", element, exclude_ws=websocket)
                     await websocket.send_json({"type": "ack", "msg_type": "update_element", "element_id": element.id})
                 else:
                     await websocket.send_json({"type": "error", "error": "element not found"})
@@ -4178,49 +7774,100 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                 # Tauri host removing a world element
                 element_id = message.get("element_id")
                 if await remove_virtual_element(lobby_id, element_id):
-                    await broadcast_world_element_removed(lobby_id, element_id)
+                    await _sync_active_virtual_world_elements(lobby_id)
+                    await broadcast_world_element_removed(lobby_id, element_id, exclude_ws=websocket)
                     await websocket.send_json({"type": "ack", "msg_type": "remove_element", "element_id": element_id})
                 else:
                     await websocket.send_json({"type": "error", "error": "element not found"})
             elif msg_type == "player_state":
                 # Virtual player position/state updates from Tauri host
-                await update_virtual_player_state(lobby_id, message)
+                await update_virtual_player_state(lobby_id, message, exclude_ws=websocket)
             else:
                 await websocket.send_json({"type": "error", "error": "unknown message", "payload": message})
     except WebSocketDisconnect:
         pass
     finally:
-        connected_lobby_ids.discard(lobby_id)
-        await broadcast_lobby_connection(lobby_id, False)
+        capability_broker.unsubscribe_prefix(f"{host_conn_id}:")
+        capability_broker.detach_conn(host_conn_id)
         await unregister_robot_ws(websocket)
+        async with command_ws_lock:
+            still_connected = bool(lobby_bridge_websockets.get(lobby_id))
+        if not still_connected:
+            connected_lobby_ids.discard(lobby_id)
+            await broadcast_lobby_connection(lobby_id, False)
+            # Live handoff back to API-server raycast if browsers are currently
+            # streaming virtual players in this lobby.
+            await _handoff_virtual_players_to_server(lobby_id)
+
+
+def _send_reconnect_to_browsers(robot_id: str, reason: str) -> None:
+    """Ask active browser viewers on Hop 2 to reconnect cleanly (e.g. host handoff)."""
+    payload = json.dumps({"type": "reconnect_needed", "reason": reason})
+    for ch in list(hop2_control_channels.get(robot_id, [])):
+        try:
+            if ch.readyState == "open":
+                ch.send(payload)
+        except Exception:
+            pass
+
+
+async def _handoff_virtual_players_to_server(lobby_id: int) -> None:
+    """When the last desktop host disconnects, tell active virtual-player viewers to reconnect."""
+    try:
+        async with AsyncSessionLocal() as session:
+            lobby_obj = await session.get(Lobby, lobby_id)
+            if not lobby_obj or lobby_obj.is_deleted or not lobby_obj.is_virtual:
+                return
+            vp_res = await session.execute(
+                select(VirtualPlayer).where(
+                    VirtualPlayer.lobby_id == lobby_id,
+                    VirtualPlayer.is_deleted.is_(False),
+                )
+            )
+            vps = vp_res.scalars().all()
+    except Exception:
+        return
+
+    # Restore API-server raycast renderer proof when no desktop host owns sim/renderer
+    if lobby_cap_path(lobby_id, SIM_RENDERER) not in capability_broker.facts:
+        capability_broker.emit_proof(
+            lobby_cap_path(lobby_id, SIM_RENDERER),
+            {
+                "manifest": SIM_RENDERER_MANIFEST,
+                "value": {"provider": "api_raycast", "active": True},
+            },
+        )
+
+    for vp in vps:
+        ns = vp.namespace
+        if robot_browser_pcs.get(ns):
+            logger.info("Live handoff: desktop host left lobby %s, failing %s over to API raycast", lobby_id, ns)
+            _send_reconnect_to_browsers(ns, "desktop_host_disconnected")
+        old_pc = robot_forwarder_pcs.pop(ns, None)
+        if old_pc:
+            robot_incoming_tracks.pop(ns, None)
+            # Brief yield so SCTP flushes reconnect_needed before Hop 1 teardown closes Hop 2 PCs
+            await asyncio.sleep(0.15)
+            try:
+                await old_pc.close()
+            except Exception:
+                pass
 
 
 async def broadcast_lobby_connection(lobby_id: int, connected: bool) -> None:
     """Broadcast lobby connection status change to all subscribers."""
     message = {"type": "lobby_status", "lobby_id": lobby_id, "connected": connected}
-    async with lobby_status_lock:
-        dead = []
-        for ws in lobby_status_subscribers:
-            try:
-                await ws.send_json(message)
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            lobby_status_subscribers.discard(ws)
+    await send_lobby_event(lobby_id, message)
+
 
 
 async def broadcast_lobby_status(robot: str, connected: bool) -> None:
     """Broadcast robot connection status change to all lobby subscribers."""
     message = {"type": "robot_status", "robot": robot, "connected": connected}
-    async with lobby_status_lock:
-        dead = []
-        for ws in lobby_status_subscribers:
-            try:
-                await ws.send_json(message)
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            lobby_status_subscribers.discard(ws)
+    lobby_id = await get_lobby_id_for_robot(robot)
+    if lobby_id is not None:
+        await send_lobby_event(lobby_id, message)
+
 
 
 async def broadcast_chat_message(lobby_id: int, message: "ChatMessage") -> None:
@@ -4241,6 +7888,9 @@ async def broadcast_chat_message(lobby_id: int, message: "ChatMessage") -> None:
     async with chat_lock:
         dead = []
         for ws in chat_subscribers.get(lobby_id, set()):
+            if not await visible_lobby(lobby_id, ws.state.user_id):
+                dead.append(ws)
+                continue
             try:
                 await ws.send_json(payload)
             except Exception:
@@ -4268,16 +7918,17 @@ async def create_system_message(lobby_id: int, content: str) -> None:
 
 
 async def get_lobby_id_for_robot(robot_namespace: str) -> Optional[int]:
-    """Get the lobby_id for a robot by its namespace."""
+    """Get the lobby_id for a physical robot or virtual player by its namespace."""
     async with AsyncSessionLocal() as session:
-        result = await session.execute(
-            select(Bot.lobby_id)
-            .where(Bot.ros_namespace == robot_namespace)
-            .where(Bot.is_deleted.is_(False))
-            .limit(1)
+        owners = await session.scalars(
+            select(Bot.lobby_id).where(Bot.ros_namespace == robot_namespace, Bot.is_deleted.is_(False))
+            .union(select(VirtualPlayer.lobby_id).where(
+                VirtualPlayer.namespace == robot_namespace, VirtualPlayer.is_deleted.is_(False)
+            ))
         )
-        row = result.first()
-        return row[0] if row else None
+        lobby_ids = owners.all()
+        return lobby_ids[0] if len(lobby_ids) == 1 else None
+
 
 
 async def notify_robot_connected(robot_namespace: str) -> None:
@@ -4345,25 +7996,95 @@ async def notify_streaming_stopped(robot_namespace: str, user_email: str) -> Non
         await create_system_message(lobby_id, f"{user_email} stopped streaming {bot_name}")
 
 
+async def visible_lobby(lobby_id: int, user_id: int) -> Optional[Lobby]:
+    async with AsyncSessionLocal() as session:
+        lobby = await session.get(Lobby, lobby_id)
+        if lobby and not lobby.is_deleted and (lobby.is_public or lobby.owner_id == user_id):
+            return lobby
+    return None
+
+
+async def send_lobby_event(lobby_id: int, message: dict, *, owner_and_user: Optional[int] = None,
+                           exclude_ws: Optional[WebSocket] = None) -> None:
+    if not lobby_status_subscribers:
+        return
+    async with AsyncSessionLocal() as session:
+        lobby = await session.get(Lobby, lobby_id)
+        if not lobby or lobby.is_deleted:
+            return
+        for ws in tuple(lobby_status_subscribers):
+            user_id = ws.state.user_id
+            allowed = user_id == lobby.owner_id or (
+                user_id == owner_and_user if owner_and_user is not None else lobby.is_public
+            )
+            if allowed and ws is not exclude_ws:
+                try:
+                    await ws.send_json(message)
+                except Exception:
+                    lobby_status_subscribers.discard(ws)
+
+
+async def authenticate_socket(websocket: WebSocket) -> Optional[tuple[int, float]]:
+    try:
+        message = await asyncio.wait_for(websocket.receive_json(), timeout=10)
+        if not isinstance(message, dict) or message.get("type") != "authenticate":
+            raise ValueError("Authentication required")
+        token = str(message.get("token") or "")
+        async with AsyncSessionLocal() as session:
+            user = await get_current_user(f"Bearer {token}", session)
+        expires = float(jwt.decode(token, settings.secret_key, algorithms=[ALGORITHM])["exp"])
+        websocket.state.user_id = user.id
+        return user.id, expires
+    except (HTTPException, ValueError, TypeError, KeyError, JWTError, asyncio.TimeoutError):
+        await websocket.close(code=1008)
+    except WebSocketDisconnect:
+        pass
+    return None
+
+
 @app.websocket("/api/ws/lobby-status")
 async def lobby_status_ws(websocket: WebSocket) -> None:
     """WebSocket for browser clients to receive lobby/robot status updates and chat."""
     await websocket.accept()
-    async with lobby_status_lock:
-        lobby_status_subscribers.add(websocket)
-    # Send current connected lobbies and robots
-    await websocket.send_json({"type": "connected_lobbies", "lobby_ids": list(connected_lobby_ids)})
-    connected_robots = list(robot_forwarder_pcs.keys())
+    identity = await authenticate_socket(websocket)
+    if identity is None:
+        return
+    user_id, expires = identity
+    async with AsyncSessionLocal() as session:
+        visible_ids = set(await session.scalars(select(Lobby.id).where(
+            Lobby.is_deleted.is_(False), (Lobby.is_public.is_(True) | (Lobby.owner_id == user_id))
+        )))
+    connected_robots = [r for r in tuple(robot_forwarder_pcs) if await get_lobby_id_for_robot(r) in visible_ids]
+    await websocket.send_json({"type": "connected_lobbies", "lobby_ids": list(connected_lobby_ids & visible_ids)})
     await websocket.send_json({"type": "connected_robots", "robots": connected_robots})
-    # Track which lobbies this websocket is subscribed to for chat
+    lobby_status_subscribers.add(websocket)
+    # Track which lobbies this websocket is subscribed to for chat & capabilities
     subscribed_lobbies: set[int] = set()
+    ws_conn_id = f"ws:{id(websocket)}"
+
+    async def _send_ws_cap(lid: int, wire: str) -> None:
+        try:
+            if await visible_lobby(lid, user_id):
+                await websocket.send_json({"type": "cap", "lobby_id": lid, "message": wire})
+        except Exception:
+            pass
+
     try:
         while True:
-            text = await websocket.receive_text()
+            text = await asyncio.wait_for(websocket.receive_text(), max(0, expires - datetime.now(timezone.utc).timestamp()))
             try:
                 data = json.loads(text)
                 msg_type = data.get("type")
                 lobby_id = data.get("lobby_id")
+
+                if msg_type == "delete_virtual_player":
+                    lobby_id = await get_lobby_id_for_robot(str(data.get("namespace") or ""))
+                if not lobby_id:
+                    continue
+                lobby_obj = await visible_lobby(int(lobby_id), user_id)
+                if not lobby_obj or (msg_type == "delete_virtual_player" and lobby_obj.owner_id != user_id):
+                    await websocket.send_json({"type": "error", "error": "Lobby access denied"})
+                    continue
 
                 if msg_type == "subscribe_chat" and lobby_id:
                     lobby_id = int(lobby_id)
@@ -4381,6 +8102,62 @@ async def lobby_status_ws(websocket: WebSocket) -> None:
                     subscribed_lobbies.discard(lobby_id)
                     logger.debug("WS unsubscribed from chat for lobby %d", lobby_id)
 
+                elif msg_type == "subscribe_lobby_caps" and lobby_id:
+                    lobby_id = int(lobby_id)
+                    req_role = str(data.get("role") or "pilot")
+                    if req_role not in ("pilot", "viewer"):
+                        req_role = "pilot"
+                    is_owner = lobby_obj.owner_id == user_id
+                    if lobby_obj and not lobby_obj.is_deleted:
+                        enabled = bool(
+                            lobby_obj.is_virtual
+                            and "spawn_player" in (lobby_obj.game_listeners or [])
+                        )
+                        _ensure_lobby_core_capabilities(
+                            lobby_id,
+                            enabled,
+                            is_virtual=lobby_obj.is_virtual,
+                            lobby_name=lobby_obj.name,
+                        )
+
+                    capability_broker.attach_role(lobby_id, req_role, ws_conn_id, ws_conn_id)
+                    if is_owner:
+                        capability_broker.attach_role(lobby_id, "lobby_owner", ws_conn_id, ws_conn_id)
+
+                    capability_broker.subscribe(
+                        f"{ws_conn_id}:lobby:{lobby_id}",
+                        lobby_prefix(lobby_id),
+                        lambda wire, lid=lobby_id: _send_ws_cap(lid, wire),
+                        replay=True,
+                    )
+
+                elif msg_type == "cap" and lobby_id:
+                    lobby_id = int(lobby_id)
+                    wire = data.get("message")
+                    if isinstance(wire, str):
+                        try:
+                            parsed = json.loads(wire)
+                            verb = parsed.get("verb") if isinstance(parsed, dict) else None
+                        except (ValueError, TypeError):
+                            continue
+                        path = parsed.get("path") if isinstance(parsed, dict) else None
+                        if not isinstance(path, str) or not (path == f"lobby:{lobby_id}" or path.startswith(lobby_prefix(lobby_id))):
+                            await websocket.send_json({"type": "error", "error": "Capability outside lobby"})
+                            continue
+                        if verb == "proof":
+                            admitted, reason = capability_broker.admit_proof(
+                                ws_conn_id,
+                                wire,
+                                goal_sink=lambda w, lid=lobby_id: _send_ws_cap(lid, w),
+                            )
+                        else:
+                            admitted, reason = capability_broker.admit_goal(ws_conn_id, wire)
+                        if not admitted:
+                            await websocket.send_json({
+                                "type": "error",
+                                "error": f"Lobby capability rejected: {reason}",
+                            })
+
                 elif msg_type == "request_virtual_player" and lobby_id:
                     # Browser requesting a new virtual player
                     lobby_id = int(lobby_id)
@@ -4397,7 +8174,7 @@ async def lobby_status_ws(websocket: WebSocket) -> None:
                     # Browser requesting to delete a virtual player
                     namespace = data.get("namespace")
                     if namespace:
-                        lobby_id = await delete_virtual_player_ws(namespace)
+                        lobby_id = await delete_virtual_player_ws(namespace, lobby_id)
                         if lobby_id:
                             await notify_virtual_player_deleted(lobby_id, namespace)
                             logger.info("Deleted virtual player %s", namespace)
@@ -4406,9 +8183,13 @@ async def lobby_status_ws(websocket: WebSocket) -> None:
 
             except (json.JSONDecodeError, ValueError):
                 pass  # Ignore invalid messages
+    except asyncio.TimeoutError:
+        await websocket.close(code=1008)
     except WebSocketDisconnect:
         pass
     finally:
+        capability_broker.unsubscribe_prefix(f"{ws_conn_id}:")
+        capability_broker.detach_conn(ws_conn_id)
         async with lobby_status_lock:
             lobby_status_subscribers.discard(websocket)
         # Clean up chat subscriptions
@@ -4422,6 +8203,14 @@ async def lobby_status_ws(websocket: WebSocket) -> None:
 @app.websocket("/api/ws/{robot_id}")
 async def websocket_proxy(websocket: WebSocket, robot_id: str) -> None:
     await websocket.accept()
+    identity = await authenticate_socket(websocket)
+    if identity is None:
+        return
+    user_id, expires = identity
+    lobby_id = await get_lobby_id_for_robot(robot_id)
+    if lobby_id is None or not await visible_lobby(lobby_id, user_id):
+        await websocket.close(code=1008)
+        return
     # Subscribe to telemetry for this robot
     async with telemetry_ws_lock:
         telemetry_subscribers[robot_id].add(websocket)
@@ -4443,8 +8232,10 @@ async def websocket_proxy(websocket: WebSocket, robot_id: str) -> None:
         })
     try:
         while True:
-            data = await websocket.receive_text()
+            data = await asyncio.wait_for(websocket.receive_text(), max(0, expires - datetime.now(timezone.utc).timestamp()))
             logger.debug("Received WS payload for %s: %s", robot_id, data)
+    except asyncio.TimeoutError:
+        await websocket.close(code=1008)
     except WebSocketDisconnect:
         logger.info("Client disconnected from %s WS", robot_id)
     finally:
@@ -4454,7 +8245,7 @@ async def websocket_proxy(websocket: WebSocket, robot_id: str) -> None:
                 telemetry_subscribers.pop(robot_id, None)
 
 
-async def handle_forwarder_offer(ws: WebSocket, message: dict) -> None:
+async def handle_forwarder_offer(ws: WebSocket, message: dict, lobby_id: int) -> None:
     """Hop 1: accept the forwarder's WebRTC offer, store the incoming track.
 
     Bidirectional: receives video + robot audio, sends browser audio.
@@ -4467,6 +8258,16 @@ async def handle_forwarder_offer(ws: WebSocket, message: dict) -> None:
     if not robot or not sdp:
         await ws.send_json({"type": "webrtc_answer", "robot": robot, "error": "missing robot or sdp"})
         return
+
+    if await get_lobby_id_for_robot(robot) != lobby_id:
+        await ws.send_json({"type": "webrtc_answer", "error": "Robot does not belong to this lobby"})
+        return
+
+    # If a server-side internal virtual world track was running for this player,
+    # tear it down cleanly so the external forwarder / desktop host takes over.
+    handoff_from_virtual = robot in virtual_ns_world
+    if handoff_from_virtual:
+        await teardown_virtual_source(robot)
 
     # Tear down any existing Hop 1 PC for this robot (reconnect case)
     old_pc = robot_forwarder_pcs.pop(robot, None)
@@ -4492,20 +8293,65 @@ async def handle_forwarder_offer(ws: WebSocket, message: dict) -> None:
     asyncio.create_task(broadcast_lobby_status(robot, True))
     asyncio.create_task(notify_robot_connected(robot))
 
+    # Attach this robot/forwarder as a `bot` role in its lobby and declare its
+    # typed audio produce/consume endpoints (consumer policy = unanimous vote).
+    bot_lobby_id = await get_lobby_id_for_robot(robot)
+    if bot_lobby_id is not None:
+        bot_conn = f"bot:{robot}"
+        capability_broker.attach_role(bot_lobby_id, "bot", robot, bot_conn, fulfills=["video/produce"])
+        capability_broker.declare_audio_endpoint(
+            bot_lobby_id,
+            "bot",
+            robot,
+            "produce",
+            channels="mono",
+            active=True,
+            allow=[f"lobby:{bot_lobby_id}/role/pilot/*"],
+            owner_conn=bot_conn,
+        )
+        capability_broker.declare_audio_endpoint(
+            bot_lobby_id,
+            "bot",
+            robot,
+            "consume",
+            channels="mono",
+            active=True,
+            policy=f"unanimous_vote:{robot}",
+            owner_conn=bot_conn,
+        )
+
     @pc.on("track")
     def on_track(track: MediaStreamTrack) -> None:
         logger.info("SFU: received %s track from forwarder for %s", track.kind, robot)
         if track.kind == "video":
-            robot_incoming_tracks[robot] = track
+            existing_v_ports = [p for (r, p) in robot_named_video_tracks.keys() if r == robot]
+            if not existing_v_ports:
+                robot_incoming_tracks[robot] = track
+                robot_named_video_tracks[(robot, "video/main")] = track
+            else:
+                port_name = f"video/cam_{len(existing_v_ports) + 1}"
+                robot_named_video_tracks[(robot, port_name)] = track
+                logger.info("SFU: stored additional video stream %s on %s", port_name, robot)
             logger.info("SFU: stored video track for %s (id=%s, type=%s, readyState=%s)",
                         robot, track.id, type(track).__name__, getattr(track, 'readyState', 'unknown'))
             evt = robot_track_ready.get(robot)
             if evt:
                 evt.set()
+            if handoff_from_virtual and robot_browser_pcs.get(robot):
+                logger.info("Live handoff: desktop host ready for %s, requesting browser reconnect", robot)
+                _send_reconnect_to_browsers(robot, "desktop_host_connected")
         elif track.kind == "audio":
-            # Wrap with Hop1AudioTrack to log RMS values
+            # Wrap with Hop1AudioTrack to log RMS values & support multi-audio ports per bot
             wrapped_track = Hop1AudioTrack(track, robot)
-            robot_incoming_audio_tracks[robot] = wrapped_track
+            existing_a_ports = [p for (r, p) in robot_named_audio_tracks.keys() if r == robot and p != "audio/main"]
+            if not existing_a_ports:
+                robot_incoming_audio_tracks[robot] = wrapped_track
+                robot_named_audio_tracks[(robot, "audio/main")] = wrapped_track
+                robot_named_audio_tracks[(robot, "audio/mic_1")] = wrapped_track
+            else:
+                port_name = f"audio/mic_{len(existing_a_ports) + 1}"
+                robot_named_audio_tracks[(robot, port_name)] = wrapped_track
+                logger.info("SFU: stored additional audio stream %s on %s", port_name, robot)
             logger.info("SFU: stored audio track for %s (wrapped with Hop1AudioTrack)", robot)
 
             # Set audio track ready event
@@ -4623,6 +8469,7 @@ async def handle_forwarder_offer(ws: WebSocket, message: dict) -> None:
             hop1_telemetry_channels.pop(robot, None)
             hop1_control_channels.pop(robot, None)
             capability_broker.hop1_closed(robot)
+            capability_broker.detach_conn(f"bot:{robot}")
             hop1_scan_channels.pop(robot, None)
             hop2_telemetry_channels.pop(robot, None)
             hop2_control_channels.pop(robot, None)
@@ -4644,17 +8491,21 @@ async def handle_forwarder_offer(ws: WebSocket, message: dict) -> None:
     await pc.setRemoteDescription(offer)
 
     # Create browser audio relay track to send browser mic audio to ros-bridge
-    browser_relay = BrowserAudioRelayTrack(robot)
-    browser_audio_relay_tracks[robot] = browser_relay
+    # only if the incoming offer includes an audio transceiver (video-only hosts
+    # such as the desktop virtual lobby omit audio to keep SDP m-lines matched).
+    has_audio_m_line = any(t.kind == "audio" for t in pc.getTransceivers())
+    if has_audio_m_line:
+        browser_relay = BrowserAudioRelayTrack(robot)
+        browser_audio_relay_tracks[robot] = browser_relay
 
-    # Add browser audio relay as a new track
-    # This creates a new m-line in the answer for sending audio to ros-bridge
-    # Check PC state first to avoid race with ICE failure
-    if pc.connectionState in ("closed", "failed"):
-        logger.warning("SFU Hop1: PC already closed/failed for %s, aborting", robot)
-        return
-    pc.addTrack(browser_relay)
-    logger.info("SFU Hop1: added browser audio relay for %s", robot)
+        # Check PC state first to avoid race with ICE failure
+        if pc.connectionState in ("closed", "failed"):
+            logger.warning("SFU Hop1: PC already closed/failed for %s, aborting", robot)
+            return
+        pc.addTrack(browser_relay)
+        logger.info("SFU Hop1: added browser audio relay for %s", robot)
+    else:
+        logger.info("SFU Hop1: video-only offer for %s (skipping browser audio relay)", robot)
 
     # Create control data channel to send commands to ros-bridge
     control_channel = pc.createDataChannel("control", ordered=False)
@@ -4691,13 +8542,17 @@ async def start_webrtc(
     robot_id: str,
     offer: WebRTCOffer,
     current_user: User = Depends(get_current_user),
-) -> dict[str, str]:
+) -> dict[str, Any]:
     """Hop 2: relay the forwarder's track to this browser viewer.
 
     Bidirectional: sends video + robot audio, receives browser audio.
     Also handles data channels for telemetry (send) and control (receive).
     Supports renegotiation (e.g., when browser adds mic track).
     """
+    if not robot_id.startswith("pipe:"):
+        lobby_id = await get_lobby_id_for_robot(robot_id)
+        if lobby_id is None or not await visible_lobby(lobby_id, current_user.id):
+            raise HTTPException(status_code=403, detail="Robot access denied")
     # Check if this is a renegotiation (user already has a PC for this robot)
     # Include client_id to allow same user on multiple devices
     client_id = offer.client_id or "default"
@@ -4798,37 +8653,164 @@ async def _handle_browser_offer_inner(
             pcs.remove(existing_pc)
         await existing_pc.close()
 
-    # Track active viewers and trigger stream start if first viewer
+    # Enforce user-gated ownership for composed MediaPipe outputs (`pipe:<id>`)
+    if robot_id.startswith("pipe:"):
+        try:
+            pid = int(robot_id.split(":", 1)[1])
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid pipe namespace") from exc
+        async with AsyncSessionLocal() as pipe_db:
+            mp = await pipe_db.get(MediaPipe, pid)
+            if not mp or mp.creator_user_id != current_user.id:
+                raise HTTPException(status_code=403, detail="Not authorized to view this media pipe")
+            if mp.status != "active":
+                raise HTTPException(status_code=409, detail=f"Media pipe is not active (status: {mp.status})")
+
+    # Enforce lobby billing for non-owner streamers when billing is enabled
+    active_billing_session_dict: Optional[dict[str, Any]] = None
+    billing_lobby_id = await get_lobby_id_for_robot(robot_id)
+    if billing_lobby_id is not None:
+        async with AsyncSessionLocal() as billing_db:
+            b_lobby = await billing_db.get(Lobby, billing_lobby_id)
+            if b_lobby and not b_lobby.is_deleted and b_lobby.owner_id != current_user.id:
+                cfg_res = await billing_db.execute(
+                    select(LobbyBillingConfig).where(LobbyBillingConfig.lobby_id == billing_lobby_id)
+                )
+                b_cfg = cfg_res.scalar_one_or_none()
+                if b_cfg and b_cfg.enabled:
+                    # First check if ANOTHER user holds an exclusive active reserved block right now
+                    now_utc = datetime.utcnow()
+                    occ_now = await _get_occupying_sessions(billing_db, billing_lobby_id, robot_id)
+                    for occ_bs, w_start, w_end in occ_now:
+                        if (
+                            occ_bs.user_id != current_user.id
+                            and occ_bs.status in ("active", "scheduled")
+                            and occ_bs.booking_type == "reserved"
+                            and w_start <= now_utc < w_end
+                        ):
+                            raise HTTPException(
+                                status_code=409,
+                                detail={
+                                    "message": "This bot is currently reserved by another user",
+                                    "status": "reserved_by_other",
+                                    "reserved_until": w_end.isoformat() + "Z",
+                                },
+                            )
+
+                    sample_quote = evaluate_rate_card(
+                        list(b_cfg.rate_card_json or []),
+                        bot_namespace=robot_id,
+                        duration_seconds=900.0,  # 15-minute reference quote
+                        currency=b_cfg.currency,
+                    )
+                    if sample_quote["total_cents"] > 0:
+                        active_bs = await _find_active_billing_session(
+                            billing_db, billing_lobby_id, robot_id, current_user.id
+                        )
+                        if active_bs is not None:
+                            active_billing_session_dict = _billing_session_to_dict(active_bs)
+                        if active_bs is None:
+                            upcoming_bs = await _find_upcoming_scheduled_session(
+                                billing_db, billing_lobby_id, robot_id, current_user.id
+                            )
+                            if upcoming_bs is not None:
+                                raise HTTPException(
+                                    status_code=409,
+                                    detail={
+                                        "message": "Your reserved time block has not started yet",
+                                        "status": "scheduled",
+                                        "session_id": upcoming_bs.id,
+                                        "scheduled_start": upcoming_bs.scheduled_start.isoformat() + "Z",
+                                        "scheduled_end": upcoming_bs.scheduled_end.isoformat() + "Z",
+                                    },
+                                )
+                            pending_bs = await _find_pending_approval_session(
+                                billing_db, billing_lobby_id, robot_id, current_user.id
+                            )
+                            if pending_bs is not None:
+                                raise HTTPException(
+                                    status_code=402,
+                                    detail={
+                                        "message": "Reservation payment authorized and awaiting lobby owner approval",
+                                        "status": "pending_approval",
+                                        "session_id": pending_bs.id,
+                                        "lobby_id": billing_lobby_id,
+                                        "bot_namespace": robot_id,
+                                    },
+                                )
+                            raise HTTPException(
+                                status_code=402,
+                                detail={
+                                    "message": "Payment required to stream this bot",
+                                    "status": "payment_required",
+                                    "booking_mode": b_cfg.booking_mode or "hybrid",
+                                    "require_reservation_approval": bool(b_cfg.require_reservation_approval),
+                                    "lobby_id": billing_lobby_id,
+                                    "bot_namespace": robot_id,
+                                    "quote": sample_quote,
+                                },
+                            )
+                        if active_bs.started_at is None:
+                            active_bs.started_at = datetime.utcnow()
+                            await billing_db.commit()
+
+    # Track active viewers and trigger stream start if first viewer or no track yet
     was_empty = not active_robot_streams.get(robot_id)
     active_robot_streams[robot_id].add(current_user.email)
     asyncio.create_task(notify_streaming_started(robot_id, current_user.email))
-    if was_empty:
+    if was_empty or robot_id not in robot_incoming_tracks:
         await notify_bridge_stream(robot_id, True)
 
     # Internal virtual lobby: if this namespace is a virtual player and no real
-    # forwarder is producing, generate the first-person view server-side. This
-    # registers a camera track into robot_incoming_tracks so the relay path below
-    # streams it exactly like a forwarder track.
+    # forwarder/desktop host is producing, generate the first-person view server-side.
     await ensure_virtual_source(robot_id)
 
+    # Resolve lobby-private media graph video & audio overrides (e.g. internal compositor or bot audio/mic_2!)
+    lobby_routes = lobby_resolved_routes.get(billing_lobby_id) if billing_lobby_id is not None else None
+    routed_video_track: Optional[MediaStreamTrack] = None
+    if lobby_routes:
+        uvr = lobby_routes.get("user_video_route") or {}
+        if uvr.get("type") == "compositor" and uvr.get("output_namespace"):
+            routed_video_track = robot_incoming_tracks.get(uvr["output_namespace"])
+        elif (lobby_routes.get("bot_video_overrides") or {}).get(robot_id):
+            v_port = lobby_routes["bot_video_overrides"][robot_id]
+            routed_video_track = robot_named_video_tracks.get((robot_id, v_port))
+
     # Wait for forwarder track if not yet available
-    incoming_track = robot_incoming_tracks.get(robot_id)
+    incoming_track = routed_video_track or robot_incoming_tracks.get(robot_id)
     if not incoming_track:
         evt = robot_track_ready.setdefault(robot_id, asyncio.Event())
         evt.clear()
-        try:
-            await asyncio.wait_for(evt.wait(), timeout=10.0)
-        except asyncio.TimeoutError:
-            raise HTTPException(status_code=503, detail="Video stream not available yet")
+        # Re-check after clear in case track arrived right before clear()
         incoming_track = robot_incoming_tracks.get(robot_id)
         if not incoming_track:
-            raise HTTPException(status_code=503, detail="Video stream not available")
+            try:
+                await asyncio.wait_for(evt.wait(), timeout=10.0)
+            except asyncio.TimeoutError:
+                active_robot_streams[robot_id].discard(current_user.email)
+                raise HTTPException(status_code=503, detail="Video stream not available yet")
+            incoming_track = robot_incoming_tracks.get(robot_id)
+            if not incoming_track:
+                active_robot_streams[robot_id].discard(current_user.email)
+                raise HTTPException(status_code=503, detail="Video stream not available")
 
     # Create a relayed copy of the video track for this browser (no re-encoding)
     relayed_video_track = media_relay.subscribe(incoming_track)
 
-    # Use MediaRelay for audio (same as video)
-    incoming_audio_track = robot_incoming_audio_tracks.get(robot_id)
+    # Use MediaRelay for audio — honoring lobby-private audio mixer & multi-audio port routing!
+    incoming_audio_track = None
+    if lobby_routes:
+        uar = lobby_routes.get("user_audio_route") or {}
+        if uar.get("type") == "audio_mixer" and uar.get("output_namespace"):
+            incoming_audio_track = robot_incoming_audio_tracks.get(uar["output_namespace"])
+        if incoming_audio_track is None:
+            a_port = (lobby_routes.get("bot_audio_overrides") or {}).get(robot_id)
+            if a_port:
+                incoming_audio_track = robot_named_audio_tracks.get((robot_id, a_port))
+        if incoming_audio_track is None and uar.get("bot_namespace") and uar.get("port"):
+            incoming_audio_track = robot_named_audio_tracks.get((uar["bot_namespace"], uar["port"]))
+    if incoming_audio_track is None:
+        incoming_audio_track = robot_incoming_audio_tracks.get(robot_id)
     relayed_audio_track = None
     if incoming_audio_track:
         relayed_audio_track = media_relay.subscribe(incoming_audio_track)
@@ -4840,6 +8822,70 @@ async def _handle_browser_offer_inner(
     robot_browser_pcs[robot_id].append(pc)
     browser_user_pcs[user_pc_key] = pc  # Track PC by user for renegotiation
     logger.info("SFU Hop2: stored PC for key=%s, total_user_pcs=%d", user_pc_key, len(browser_user_pcs))
+
+    # Resolve lobby and attach this browser streamer to its `pilot` role instance
+    # with typed audio/produce & audio/consume endpoints and standard route bindings.
+    stream_lobby_id = await get_lobby_id_for_robot(robot_id) or 0
+    capability_broker.attach_role(stream_lobby_id, "pilot", user_pc_key, user_pc_key)
+    pilot_prod_path = capability_broker.declare_audio_endpoint(
+        stream_lobby_id,
+        "pilot",
+        user_pc_key,
+        "produce",
+        channels="mono",
+        active=False,
+        allow=[],
+        owner_conn=user_pc_key,
+    )
+    capability_broker.declare_audio_endpoint(
+        stream_lobby_id,
+        "pilot",
+        user_pc_key,
+        "consume",
+        channels="stereo",
+        active=True,
+        policy="allow_role:pilot",
+        owner_conn=user_pc_key,
+    )
+    # Ensure lobby group-voice consumer and robot speaker consumer endpoints exist
+    group_cons_path = role_audio_path(stream_lobby_id, "pilot", "group", "consume")
+    if group_cons_path not in capability_broker.facts:
+        capability_broker.declare_audio_endpoint(
+            stream_lobby_id,
+            "pilot",
+            "group",
+            "consume",
+            channels="stereo",
+            active=True,
+            policy="allow_role:pilot",
+        )
+    bot_cons_path = role_audio_path(stream_lobby_id, "bot", robot_id, "consume")
+    if bot_cons_path not in capability_broker.facts:
+        capability_broker.declare_audio_endpoint(
+            stream_lobby_id,
+            "bot",
+            robot_id,
+            "consume",
+            channels="mono",
+            active=True,
+            policy=f"unanimous_vote:{robot_id}",
+        )
+    capability_broker.set_audio_route(
+        stream_lobby_id,
+        f"group:{user_pc_key}",
+        pilot_prod_path,
+        group_cons_path,
+        channel_map="mono->stereo",
+        writer="server",
+    )
+    capability_broker.set_audio_route(
+        stream_lobby_id,
+        f"robot:{user_pc_key}",
+        pilot_prod_path,
+        bot_cons_path,
+        channel_map="mono->mono",
+        writer="server",
+    )
 
     @pc.on("track")
     def on_browser_track(track: MediaStreamTrack) -> None:
@@ -4870,7 +8916,13 @@ async def _handle_browser_offer_inner(
         logger.info("SFU Hop2: received data channel '%s' from browser for %s (user=%s, state=%s)",
                     channel.label, robot_id, current_user.email, channel.readyState)
         if channel.label == "cap":
-            capability_broker.browser_open(robot_id, user_pc_key, channel)
+            capability_broker.browser_open(
+                robot_id,
+                user_pc_key,
+                channel,
+                lobby_id=stream_lobby_id,
+                role_name="pilot",
+            )
         elif channel.label == "control":
             hop2_control_channels[robot_id].append(channel)
             # Store channel for this user (for server-initiated renegotiation)
@@ -4893,13 +8945,30 @@ async def _handle_browser_offer_inner(
                 try:
                     data = json.loads(message)
                     if data.get("type") == "audio_routing":
-                        # Update audio routing preferences for this user
-                        user_audio_routing[user_pc_key] = {
-                            "to_group": data.get("to_group", False),
-                            "to_robot": data.get("to_robot", False),
-                        }
-                        logger.info("Audio routing for %s: to_group=%s, to_robot=%s",
-                                   user_pc_key, data.get("to_group"), data.get("to_robot"))
+                        # Legacy compatibility: translate {to_group, to_robot} into a capability
+                        # update on this pilot's audio/produce endpoint so SFU routing goes through
+                        # the unified audio route resolver.
+                        to_group = bool(data.get("to_group", False))
+                        to_robot = bool(data.get("to_robot", False))
+                        allow_targets: list[str] = []
+                        if to_group:
+                            allow_targets.append(f"lobby:{stream_lobby_id}/role/pilot/*")
+                        if to_robot:
+                            allow_targets.append(f"lobby:{stream_lobby_id}/role/bot/{robot_id}/audio/consume")
+                        capability_broker.emit_proof(
+                            pilot_prod_path,
+                            {
+                                "value": {
+                                    "channels": "mono",
+                                    "sample_rate": 48000,
+                                    "active": bool(to_group or to_robot),
+                                    "allow": allow_targets,
+                                }
+                            },
+                        )
+                        capability_broker.resolve_audio_routes(stream_lobby_id)
+                        logger.info("Audio routing (via cap) for %s: to_group=%s, to_robot=%s",
+                                   user_pc_key, to_group, to_robot)
                         return
                     if data.get("type") == "renegotiation_answer":
                         # Handle renegotiation answer from browser
@@ -4913,18 +8982,9 @@ async def _handle_browser_offer_inner(
                         return
                 except json.JSONDecodeError:
                     pass
-                # Internal virtual lobby: drive the server-side sim directly
-                # instead of relaying the joystick to a (non-existent) robot.
-                world = virtual_ns_world.get(robot_id)
-                if world is not None:
-                    try:
-                        jd = json.loads(message)
-                        if jd.get("type") == "joy":
-                            world.set_command_from_joy(robot_id, jd.get("axes") or [])
-                    except json.JSONDecodeError:
-                        pass
-                    return
-                # Otherwise it's a joystick command
+                # Route joystick & control commands through ControlAggregator
+                # (handles multi-user averaging for both real/desktop hosts and server-side VirtualWorld)
+                record_live_billing_command(robot_id, current_user.email, 1.0)
                 aggregator.push_command(user_pc_key, message)
 
             @channel.on("open")
@@ -4975,9 +9035,12 @@ async def _handle_browser_offer_inner(
             if pc in pcs:
                 pcs.remove(pc)
                 logger.info("SFU Hop2: removed pc, remaining=%d", len(pcs))
-            # Clean up user PC tracking and audio forward task
+            # Clean up user PC tracking, audio forward task, and role/audio route attachments
             browser_user_pcs.pop(user_pc_key, None)
             user_control_channels.pop(user_pc_key, None)
+            capability_broker.remove_audio_route(stream_lobby_id, f"group:{user_pc_key}")
+            capability_broker.remove_audio_route(stream_lobby_id, f"robot:{user_pc_key}")
+            capability_broker.detach_conn(user_pc_key)
             old_task = browser_audio_forward_tasks.pop(user_pc_key, None)
             if old_task and not old_task.done():
                 old_task.cancel()
@@ -5105,11 +9168,15 @@ async def _handle_browser_offer_inner(
     answer = await pc.createAnswer()
     await pc.setLocalDescription(answer)
 
-    return {"sdp": pc.localDescription.sdp, "type": pc.localDescription.type}
+    resp_payload: dict[str, Any] = {"sdp": pc.localDescription.sdp, "type": pc.localDescription.type}
+    if active_billing_session_dict is not None:
+        resp_payload["billing_session"] = active_billing_session_dict
+    return resp_payload
 
 
 def _relay_telemetry_to_browsers(robot_id: str, message: str) -> None:
     """Relay telemetry from ros-bridge to all connected browsers via data channels."""
+    record_live_billing_telemetry(robot_id, message)
     channels = hop2_telemetry_channels.get(robot_id, [])
     if not channels:
         return

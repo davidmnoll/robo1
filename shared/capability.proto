@@ -1,22 +1,34 @@
 // Capability protocol — the single envelope for goals and proofs.
 //
 // This file is the normative schema. Phase 1 sends the protojson mapping of
-// these messages (human-readable JSON) over WebRTC data channels labeled
-// "cap"; the binary encoding is a later flip that requires no schema change.
-// Python/JS construct protojson-shaped objects by hand for now; codegen is a
-// follow-up (protoc --python_out / protobuf-es).
+// these messages (human-readable JSON) over any capability transport
+// (WebRTC data channels labeled "cap" or WebSocket {"type":"cap"} frames);
+// binary encoding is a later flip requiring no schema change.
 //
-// Semantics (see design notes):
+// Unified Path Hierarchy & Role Mediation:
+// - Agents (users, bots, desktop hosts) attach to lobbies through Role
+//   instances rather than exposing/accessing raw capabilities directly:
+//     lobby:<L>/role/<role>/<inst>/members/<conn>  (PEER attachment witness)
+//     lobby:<L>/role/<role>/<inst>/ready           (composed obligation readiness)
+//     lobby:<L>/role/<role>/<inst>/audio/produce   (typed audio producer endpoint)
+//     lobby:<L>/role/<role>/<inst>/audio/consume   (typed audio consumer endpoint)
+//     lobby:<L>/audio/route/<id>                   (composed audio route binding)
+//     lobby:<L>/world/element/create               (LINEAR+FRESH world add)
+//     lobby:<L>/world/elements/<id>                (PERSISTENT+CONST patch/tombstone)
+//     lobby:<L>/player/spawn                       (LINEAR+FRESH player spawn)
+//     lobby:<L>/players/<ns>                       (PERSISTENT+CONST player/tombstone)
+//     bot:<ns>/...                                 (robot/player capability projection)
+//
+// Semantics:
 // - A `goal` posts a constraint on a path. A `proof` carries evidence — the
 //   provider's attestable state (or a refutation citation). Whether a goal is
 //   satisfied/diverged/refuted is JUDGED BY THE RECEIVER by evaluating the
 //   evidence against its goal; it is never asserted as a status field.
 // - `prev` is the hash (sha256 hex of the wire bytes) of the sender's
 //   previous message on this path. Chains give supersession order,
-//   divergence detection (two messages sharing a prev = fork), and
-//   reconnect resync (walk back to the point of divergence). No counters.
-// - Writer identity is the connection (hop-local); durable authorship goes
-//   in witness provenance facts, not the envelope.
+//   divergence detection, and reconnect resync. No counters.
+// - Permissions are enforced centrally by the Broker based on the sender's
+//   attached Role(s) before admitting any `goal`.
 
 syntax = "proto3";
 
@@ -24,9 +36,9 @@ package capability;
 
 import "google/protobuf/struct.proto";
 
-// One message, two verbs. Everything on a "cap" channel is a CapMessage.
+// One message, two verbs. Everything on a capability transport is a CapMessage.
 message CapMessage {
-  string path = 1;                  // e.g. "bot:rosmaster_1/audio/gain"
+  string path = 1;                  // e.g. "lobby:1/role/pilot/alice/audio/produce"
   Verb verb = 2;
   google.protobuf.Value body = 3;   // goal: the constraint payload
                                     // proof: the evidence (see Evidence shapes)
@@ -40,27 +52,31 @@ enum Verb {
   PROOF = 2;  // provider -> subscribers: attestable state of this path
 }
 
-// Evidence shapes carried in CapMessage.body when verb == PROOF.
-// A declaration proof (first proof on a path, or replayed to new
-// subscribers) carries {"manifest": Manifest, "value": <current>}.
-// Subsequent proofs carry {"value": <current>} plus optional fields:
-//   {"citation": {...}}   checkable facts behind a derived value
-//                         (e.g. vote tally: {"votes": [...], "connected":
-//                          [...], "rule": "unanimous"})
-//   {"tombstone": true}   the fact at this path is retracted
+// Evidence shapes carried in CapMessage.body when verb == PROOF:
+//   {"manifest": Manifest, "value": <current>}
+//   {"value": <current>, "citation": {...}}
+//   {"tombstone": true}
 //   {"provenance": {"goal": "<msg hash>", "writer": "<conn key>"}}
-//                         for fresh witnesses (spawns)
 
 // Capability declaration. Presence of a manifest at a path is what makes
 // dashboards render a widget for it — widgets are chosen by TYPE SHAPE
 // (mode + key + schema), never by path name.
+//
+// Recursive composition: any capability (a lobby, a role, a multi-bot rig, or
+// a compound sensor) may declare `requires` (child capability suffixes needed
+// for this node to prove `ready = true`), `exports` (child suffix globs that
+// attached sub-handlers may advertise), and `grants` (target path globs that
+// attached members may constrain). Readiness propagates bottom-up whenever any
+// child is declared, updated, or tombstoned.
 message Manifest {
   Mode mode = 1;
   Key key = 2;
   Schema schema = 3;      // goal payload type
   bool read_only = 4;     // true: browsers may not author goals here
-                          // (e.g. speaker/enabled — resolver-written)
   string description = 5;
+  repeated string requires = 6;  // required child capability suffixes (recursive)
+  repeated string exports = 7;   // child suffix globs sub-handlers may advertise
+  repeated string grants = 8;    // target path globs granted to attached members
 }
 
 enum Mode {
@@ -69,20 +85,18 @@ enum Mode {
   LINEAR = 2;      // each goal discharged exactly once (queue); counted
 }
 
-// Identity discipline of the witness — this is what makes a capability
-// single-writer, per-peer voted, or freshly spawning:
 enum Key {
   KEY_UNSPECIFIED = 0;
   CONST = 1;  // witness is the path itself (one shared cell, e.g. gain)
-  PEER = 2;   // witness at <path>s/{writer} — per-connection fact (votes)
-  FRESH = 3;  // witness minted per goal (spawns); provenance links it back
+  PEER = 2;   // witness at <path>s/{writer} — per-connection fact (votes, role members)
+  FRESH = 3;  // witness minted per goal (spawns, element create); provenance links it back
 }
 
 message Schema {
   Type type = 1;
   double min = 2;         // meaningful for FLOAT
   double max = 3;
-  google.protobuf.Struct fields = 4;  // for STRUCT payloads (spawn args)
+  google.protobuf.Struct fields = 4;  // for STRUCT payloads
 }
 
 enum Type {
@@ -90,4 +104,31 @@ enum Type {
   BOOL = 1;
   FLOAT = 2;
   STRUCT = 3;
+}
+
+// Role definition: mediates what an attached agent must fulfill (obligations),
+// what it re-exports (exports), and what target paths it may constrain (grants).
+message RoleDef {
+  string name = 1;                  // e.g. "pilot", "viewer", "world_host", "bot", "binaural_scout"
+  repeated string obligations = 2;  // required capability suffixes fulfilled collectively by attached agents
+  repeated string exports = 3;      // outward capability suffixes exposed through this role
+  repeated string grants = 4;       // glob patterns of target capability paths this role may author goals on
+}
+
+// Typed audio endpoint attached to a role instance (audio/produce or audio/consume).
+message AudioEndpoint {
+  string channels = 1;              // "mono", "stereo", "left", "right"
+  uint32 sample_rate = 2;           // e.g. 48000
+  bool active = 3;                  // producer unmuted / consumer listening
+  repeated string allow = 4;        // producer: allowed consumer path globs (e.g. "lobby:1/role/pilot/*")
+  string policy = 5;                // consumer: "allow_all", "allow_role:<name>", "unanimous_vote:<scope>"
+}
+
+// Parameterized audio route binding between a producer endpoint and a consumer endpoint.
+message AudioRoute {
+  string producer = 1;              // path of .../audio/produce
+  string consumer = 2;              // path of .../audio/consume
+  string channel_map = 3;           // e.g. "mono->mono", "mono->left", "mono->right", "stereo->stereo", "stereo->mono"
+  double gain = 4;                  // route gain multiplier [0.0..2.0]
+  bool active = 5;                  // resolved state attested by the broker's route resolver
 }

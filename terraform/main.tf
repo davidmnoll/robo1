@@ -48,6 +48,7 @@ locals {
     { key = "SEED_BOTS_JSON", value = var.seed_bots_json },
   ] : item.key => item.value if length(trimspace(item.value)) > 0 }
   api_env = merge({
+    BILLING_MODE                = local.is_dev ? "test" : "production"
     DATABASE_URL                = "postgresql+asyncpg://${local.db_user}:${random_password.db_password.result}@${google_sql_database_instance.postgres.ip_address[0].ip_address}/${local.db_name}"
     SECRET_KEY                  = random_password.api_secret_key.result
     ACCESS_TOKEN_EXPIRE_MINUTES = tostring(var.access_token_expire_minutes)

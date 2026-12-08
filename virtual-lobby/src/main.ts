@@ -1,31 +1,47 @@
 /**
  * Virtual Lobby - Main Entry Point
  *
- * A Tauri desktop app that hosts a virtual 3D sandbox where browser users
- * can spawn "players" (cubes) and control them like robots.
+ * A Tauri desktop app (also runnable in a browser via Vite) that hosts a
+ * 3D virtual sandbox served as a lobby to the Robot Arena API server.
+ *
+ * - Edits world geometry in a 2D top-down canvas synced to the API DB
+ * - Renders a live Three.js 3D world (overview + per-player first-person)
+ * - Streams each active virtual player's first-person view over Hop 1 WebRTC
+ * - Receives joystick controls over the Hop 1 `control` DataChannel and steps
+ *   player physics with wall collision + state persistence
  */
 
+/// <reference types="vite/client" />
 import { Editor2D, ElementChangeCallback } from './editor/Editor2D';
 import { Scene3D } from './renderer/Scene3D';
 import { ApiClient } from './ApiClient';
 import { WorldState, VirtualElement } from './WorldState';
+import { Simulation } from './Simulation';
+import { VideoStream } from './webrtc/VideoStream';
+
+const STREAM_W = 320;
+const STREAM_H = 240;
+const STREAM_FPS = 20;
+const TELEMETRY_INTERVAL_MS = 200;
 
 // State management
 const worldState = new WorldState();
+const simulation = new Simulation(worldState);
 let apiClient: ApiClient | null = null;
+let cachedIceServers: RTCIceServer[] = [];
+
+// Active Hop 1 WebRTC streams keyed by player namespace
+const activeStreams: Map<string, VideoStream> = new Map();
+// Queue of locally-created negative element IDs awaiting server `ack` IDs
+const pendingAddLocalIds: number[] = [];
 
 // UI elements
+const apiUrlInput = document.getElementById('api-url') as HTMLInputElement;
 const lobbyKeyInput = document.getElementById('lobby-key') as HTMLInputElement;
 const connectBtn = document.getElementById('connect-btn') as HTMLButtonElement;
-
-// Persist lobby key in localStorage
-const LOBBY_KEY_STORAGE = 'virtual-lobby-key';
-const savedLobbyKey = localStorage.getItem(LOBBY_KEY_STORAGE);
-if (savedLobbyKey) {
-  lobbyKeyInput.value = savedLobbyKey;
-}
 const connectionStatus = document.getElementById('connection-status') as HTMLDivElement;
 const connectionLabel = document.getElementById('connection-label') as HTMLSpanElement;
+const streamCountEl = document.getElementById('stream-count') as HTMLSpanElement;
 const elementCount = document.getElementById('element-count') as HTMLSpanElement;
 const playerCount = document.getElementById('player-count') as HTMLSpanElement;
 const playersList = document.getElementById('players-list') as HTMLDivElement;
@@ -35,10 +51,102 @@ const toolButtons = document.querySelectorAll('[data-tool]') as NodeListOf<HTMLB
 const zoomSlider = document.getElementById('zoom-slider') as HTMLInputElement;
 const zoomLabel = document.getElementById('zoom-label') as HTMLSpanElement;
 const resetViewBtn = document.getElementById('reset-view') as HTMLButtonElement;
+const overviewBtn = document.getElementById('overview-btn') as HTMLButtonElement | null;
+
+// Persist API URL and lobby key in localStorage
+const API_URL_STORAGE = 'virtual-lobby-api-url';
+const LOBBY_KEY_STORAGE = 'virtual-lobby-key';
+const defaultApiUrl = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8080';
+apiUrlInput.value = localStorage.getItem(API_URL_STORAGE) || defaultApiUrl;
+const savedLobbyKey = localStorage.getItem(LOBBY_KEY_STORAGE);
+if (savedLobbyKey) {
+  lobbyKeyInput.value = savedLobbyKey;
+}
 
 // Initialize editor and renderer
 const editor = new Editor2D(editorCanvas, worldState);
 const scene = new Scene3D(rendererCanvas, worldState);
+
+// Persist player poses back to API while moving
+simulation.setPersistCallback((ns, x, y, z, yaw) => {
+  if (apiClient?.isConnected()) {
+    apiClient.updatePlayerState(ns, x, y, z, yaw);
+  }
+});
+
+// Gameplay capability manifests (matches shared/capability.proto & api/app/capabilities.py)
+const GAME_SCORE_MANIFEST = {
+  mode: 'PERSISTENT',
+  key: 'CONST',
+  schema: { type: 'FLOAT', min: 0, max: 9999 },
+  readOnly: true,
+  description: 'Score',
+};
+
+const GAME_NEARBY_NOTE_MANIFEST = {
+  mode: 'PERSISTENT',
+  key: 'CONST',
+  schema: { type: 'STRUCT', fields: { text: 'STRING' } },
+  readOnly: true,
+  description: 'Nearby note',
+};
+
+const GAME_COLLECT_MANIFEST = {
+  mode: 'LINEAR',
+  key: 'FRESH',
+  schema: { type: 'BOOL' },
+  readOnly: false,
+  description: 'Collect nearby fruit',
+};
+
+const GAME_DROP_NOTE_MANIFEST = {
+  mode: 'LINEAR',
+  key: 'FRESH',
+  schema: { type: 'STRUCT', fields: { text: 'STRING' } },
+  readOnly: false,
+  description: 'Drop a note here',
+};
+
+// Sync collected fruit removals & emit capability proofs + telemetry
+simulation.setFruitCollectedCallback((ns, elementId, newScore) => {
+  if (apiClient?.isConnected() && elementId > 0) {
+    apiClient.removeElement(elementId);
+  }
+  const stream = activeStreams.get(ns);
+  const p = worldState.getPlayer(ns);
+  if (stream) {
+    stream.sendCapProof('game/score', {
+      value: newScore,
+      citation: { collected_element_id: elementId, kind: 'fruit' },
+    });
+    if (p) {
+      const vel = simulation.getPlayerVelocity(ns);
+      stream.sendTelemetry({
+        type: 'telemetry',
+        linear_speed: vel.linear,
+        angular_speed: vel.angular,
+        x: Number(p.x.toFixed(2)),
+        y: Number(p.y.toFixed(2)),
+        yaw: Number(p.yaw.toFixed(2)),
+        score: newScore,
+        fruit_collected: true,
+        nearby_note: simulation.getNearbyNote(ns),
+      });
+    }
+  }
+  renderPlayersList();
+});
+
+// Emit game/nearby_note capability proof whenever player enters/leaves note proximity
+simulation.setNearbyNoteChangedCallback((ns, text, elementId) => {
+  const stream = activeStreams.get(ns);
+  if (!stream) return;
+  const body: Record<string, unknown> = { value: text ? { text } : null };
+  if (elementId !== null) {
+    body.citation = { element_id: elementId };
+  }
+  stream.sendCapProof('game/nearby_note', body);
+});
 
 // Element change callback - syncs with API when connected
 const elementChangeCallback: ElementChangeCallback = (action, element, id) => {
@@ -48,13 +156,15 @@ const elementChangeCallback: ElementChangeCallback = (action, element, id) => {
   }
 
   switch (action) {
-    case 'add':
-      // Send to server (server will assign real ID and broadcast back)
-      apiClient.addElement(element as Omit<VirtualElement, 'id'>);
+    case 'add': {
+      const fullEl = element as VirtualElement;
+      const localId = typeof fullEl.id === 'number' && fullEl.id < 0 ? fullEl.id : undefined;
+      const { id: _localId, ...rest } = fullEl;
+      apiClient.addElement(rest, localId);
       break;
+    }
     case 'update':
       if (id !== undefined && id > 0) {
-        // Only sync server-created elements (positive IDs)
         apiClient.updateElement(id, element as Partial<VirtualElement>);
       }
       break;
@@ -66,8 +176,152 @@ const elementChangeCallback: ElementChangeCallback = (action, element, id) => {
   }
 };
 
-// Wire up editor to sync changes
 editor.setOnElementChange(elementChangeCallback);
+
+// ---- Hop 1 WebRTC stream management per virtual player ----
+
+async function startPlayerStream(namespace: string) {
+  if (!apiClient?.isConnected()) return;
+  if (!worldState.getPlayer(namespace)) {
+    console.warn(`[stream] Ignoring start_stream for unknown player: ${namespace}`);
+    return;
+  }
+
+  // Close any stale stream for this player before starting a fresh one
+  stopPlayerStream(namespace, false);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = STREAM_W;
+  canvas.height = STREAM_H;
+
+  // Render an initial frame immediately so captureStream produces live video right away
+  scene.sync();
+  scene.renderPlayerView(namespace, canvas);
+
+  const stream = new VideoStream(
+    namespace,
+    canvas,
+    {
+      onControlInput: (data) => {
+        if (data?.type === 'joy' && Array.isArray(data.axes)) {
+          simulation.setCommandFromJoy(namespace, data.axes);
+        }
+      },
+      onCapOpen: () => {
+        const note = simulation.getNearbyNote(namespace);
+        stream.sendCapProof('game/score', {
+          manifest: GAME_SCORE_MANIFEST,
+          value: simulation.getPlayerScore(namespace),
+        });
+        stream.sendCapProof('game/nearby_note', {
+          manifest: GAME_NEARBY_NOTE_MANIFEST,
+          value: note ? { text: note } : null,
+        });
+        stream.sendCapProof('game/collect', {
+          manifest: GAME_COLLECT_MANIFEST,
+          value: null,
+        });
+        stream.sendCapProof('game/drop_note', {
+          manifest: GAME_DROP_NOTE_MANIFEST,
+          value: null,
+        });
+      },
+      onCapGoal: (_wire, msg, goalHash) => {
+        const path = String(msg?.path || '');
+        const prefix = `bot:${namespace}/`;
+        if (!path.startsWith(prefix)) return;
+        const suffix = path.slice(prefix.length);
+
+        if (suffix === 'game/collect') {
+          const collected = simulation.collectNearestFruit(namespace, 1.8);
+          const witnessId = collected ? String(collected.elementId) : goalHash.slice(0, 12);
+          stream.sendCapProof(`game/collects/${witnessId}`, {
+            value: collected
+              ? { collected: true, element_id: collected.elementId, score: collected.newScore }
+              : { collected: false, score: simulation.getPlayerScore(namespace) },
+            provenance: { goal: goalHash, writer: 'browser' },
+          });
+        } else if (suffix === 'game/drop_note') {
+          const player = worldState.getPlayer(namespace);
+          if (!player) return;
+          const rawBody = msg?.body;
+          const text = (typeof rawBody === 'string'
+            ? rawBody
+            : (typeof rawBody?.text === 'string' ? rawBody.text : '')
+          ).trim() || 'Note';
+          const localId = worldState.generateLocalId();
+          const newNote: VirtualElement = {
+            id: localId,
+            element_type: 'note',
+            x: player.x,
+            y: player.y,
+            z: 0.5,
+            width: 0.5,
+            height: 0.5,
+            rotation: 0,
+            data: JSON.stringify({ text }),
+          };
+          worldState.addElement(newNote);
+          if (apiClient?.isConnected()) {
+            const { id: _id, ...rest } = newNote;
+            apiClient.addElement(rest, localId);
+          }
+          stream.sendCapProof(`game/drop_notes/${goalHash.slice(0, 12)}`, {
+            value: { text, x: Number(player.x.toFixed(2)), y: Number(player.y.toFixed(2)) },
+            provenance: { goal: goalHash, writer: 'browser' },
+          });
+        }
+      },
+      onStateChange: (state) => {
+        if (state === 'failed' || state === 'closed' || state === 'disconnected') {
+          if (activeStreams.get(namespace) === stream) {
+            stopPlayerStream(namespace, true);
+          }
+        }
+      },
+    },
+    STREAM_FPS,
+  );
+
+  activeStreams.set(namespace, stream);
+  updateStreamStatusUI();
+
+  try {
+    const offer = await stream.createOffer(cachedIceServers);
+    if (activeStreams.get(namespace) !== stream || !apiClient?.isConnected()) {
+      stream.close();
+      return;
+    }
+    apiClient.sendWebRTCOffer(namespace, offer.sdp || '', offer.type || 'offer');
+    console.log(`[stream] Sent Hop 1 WebRTC offer for ${namespace}`);
+  } catch (err) {
+    console.error(`[stream] Failed to start stream for ${namespace}:`, err);
+    stopPlayerStream(namespace, true);
+  }
+}
+
+function stopPlayerStream(namespace: string, persistPose = true) {
+  const existing = activeStreams.get(namespace);
+  if (existing) {
+    activeStreams.delete(namespace);
+    existing.close();
+  }
+  simulation.stopPlayer(namespace, persistPose);
+  updateStreamStatusUI();
+}
+
+function stopAllStreams() {
+  for (const ns of Array.from(activeStreams.keys())) {
+    stopPlayerStream(ns, false);
+  }
+}
+
+function updateStreamStatusUI() {
+  if (streamCountEl) {
+    streamCountEl.textContent = String(activeStreams.size);
+  }
+  renderPlayersList();
+}
 
 // Tool selection
 let currentTool = 'select';
@@ -93,31 +347,86 @@ resetViewBtn.addEventListener('click', () => {
   editor.resetView();
 });
 
+overviewBtn?.addEventListener('click', () => {
+  scene.setActivePlayer(null);
+  renderPlayersList();
+});
+
 // Connection handling
 connectBtn.addEventListener('click', async () => {
+  if (apiClient?.isConnected()) {
+    stopAllStreams();
+    apiClient.disconnect();
+    apiClient = null;
+    updateConnectionUI(false);
+    return;
+  }
+
+  const apiUrl = apiUrlInput.value.trim() || defaultApiUrl;
   const lobbyKey = lobbyKeyInput.value.trim();
   if (!lobbyKey) {
     alert('Please enter a lobby key');
     return;
   }
 
-  if (apiClient?.isConnected()) {
-    apiClient.disconnect();
-    return;
-  }
-
   try {
     connectBtn.textContent = 'Connecting...';
     connectBtn.disabled = true;
+    pendingAddLocalIds.length = 0;
 
-    apiClient = new ApiClient(lobbyKey, worldState);
+    apiClient = new ApiClient(lobbyKey, worldState, apiUrl, {
+      onStartStream: (ns) => {
+        console.log('[main] start_stream requested for', ns);
+        startPlayerStream(ns);
+      },
+      onStopStream: (ns) => {
+        console.log('[main] stop_stream requested for', ns);
+        stopPlayerStream(ns, true);
+      },
+      onWebRTCAnswer: async (payload) => {
+        if (payload.error || !payload.sdp) {
+          console.error('[main] WebRTC answer error for', payload.robot, payload.error);
+          stopPlayerStream(payload.robot, false);
+          return;
+        }
+        const stream = activeStreams.get(payload.robot);
+        if (!stream) {
+          console.warn('[main] Received WebRTC answer for inactive stream:', payload.robot);
+          return;
+        }
+        try {
+          await stream.setAnswer({
+            type: payload.answer_type || 'answer',
+            sdp: payload.sdp,
+          });
+          console.log('[main] Applied Hop 1 WebRTC answer for', payload.robot);
+        } catch (err) {
+          console.error('[main] Failed to apply WebRTC answer:', err);
+          stopPlayerStream(payload.robot, false);
+        }
+      },
+      onElementAck: (msgType, elementId) => {
+        if (msgType === 'add_element' && pendingAddLocalIds.length > 0) {
+          const localId = pendingAddLocalIds.shift()!;
+          worldState.replaceElementId(localId, elementId);
+        }
+      },
+      onDisconnect: () => {
+        stopAllStreams();
+        updateConnectionUI(false);
+      },
+    });
+
     await apiClient.connect();
+    cachedIceServers = await apiClient.fetchIceServers();
 
-    // Save lobby key on successful connection
+    localStorage.setItem(API_URL_STORAGE, apiUrl);
     localStorage.setItem(LOBBY_KEY_STORAGE, lobbyKey);
     updateConnectionUI(true);
   } catch (error) {
     console.error('Connection failed:', error);
+    stopAllStreams();
+    apiClient = null;
     updateConnectionUI(false);
     alert(`Connection failed: ${error}`);
   } finally {
@@ -135,9 +444,17 @@ function updateConnectionUI(connected: boolean) {
 worldState.onUpdate(() => {
   elementCount.textContent = String(worldState.elements.length);
   playerCount.textContent = String(worldState.players.length);
+
+  // Clean up streams for any player that was deleted
+  for (const ns of Array.from(activeStreams.keys())) {
+    if (!worldState.getPlayer(ns)) {
+      stopPlayerStream(ns, false);
+      simulation.removePlayer(ns);
+    }
+  }
+
   renderPlayersList();
   editor.render();
-  scene.render();
 });
 
 function renderPlayersList() {
@@ -150,17 +467,81 @@ function renderPlayersList() {
     return;
   }
 
-  playersList.innerHTML = worldState.players.map(player => `
-    <div class="player-item">
+  const previewNs = scene.getActivePlayer();
+  playersList.innerHTML = '';
+
+  for (const player of worldState.players) {
+    const item = document.createElement('div');
+    item.className = 'player-item';
+    item.style.cursor = 'pointer';
+    if (previewNs === player.namespace) {
+      item.style.outline = '2px solid #60a5fa';
+    }
+    const isStreaming = activeStreams.has(player.namespace);
+    const score = simulation.getPlayerScore(player.namespace);
+    item.innerHTML = `
       <div class="player-color" style="background:${player.color}"></div>
       <span class="player-name">${player.name}</span>
-    </div>
-  `).join('');
+      ${score > 0 ? `<span style="font-size:0.75rem;color:#f59e0b;font-weight:600;">★ ${score}</span>` : ''}
+      ${isStreaming ? '<span style="font-size:0.7rem;color:#22c55e;font-weight:600;">LIVE</span>' : ''}
+    `;
+    item.title = 'Click to preview first-person view (click again for overview)';
+    item.addEventListener('click', () => {
+      if (scene.getActivePlayer() === player.namespace) {
+        scene.setActivePlayer(null);
+      } else {
+        scene.setActivePlayer(player.namespace);
+      }
+      renderPlayersList();
+    });
+    playersList.appendChild(item);
+  }
 }
 
-// Animation loop
-function animate() {
-  scene.update();
+// Main simulation + rendering loop
+let lastFrameTime = performance.now();
+let lastTelemetryTime = 0;
+
+function animate(now: number) {
+  const dt = Math.min((now - lastFrameTime) / 1000, 0.1);
+  lastFrameTime = now;
+
+  const moved = simulation.step(dt);
+  if (moved) {
+    editor.render();
+  }
+
+  // Sync Three.js scene once per frame
+  scene.sync();
+
+  // Render each active streaming player's first-person view to its offscreen canvas
+  for (const [ns, stream] of activeStreams) {
+    scene.renderPlayerView(ns, stream.canvas);
+  }
+
+  // Periodically send telemetry for streaming players
+  if (activeStreams.size > 0 && now - lastTelemetryTime >= TELEMETRY_INTERVAL_MS) {
+    lastTelemetryTime = now;
+    for (const [ns, stream] of activeStreams) {
+      const p = worldState.getPlayer(ns);
+      if (!p) continue;
+      const vel = simulation.getPlayerVelocity(ns);
+      stream.sendTelemetry({
+        type: 'telemetry',
+        linear_speed: vel.linear,
+        angular_speed: vel.angular,
+        x: Number(p.x.toFixed(2)),
+        y: Number(p.y.toFixed(2)),
+        yaw: Number(p.yaw.toFixed(2)),
+        score: simulation.getPlayerScore(ns),
+        nearby_note: simulation.getNearbyNote(ns),
+      });
+    }
+  }
+
+  // Render preview window (overview or selected player first-person)
+  scene.renderPreview();
+
   requestAnimationFrame(animate);
 }
 
@@ -173,6 +554,6 @@ window.addEventListener('resize', () => {
 // Initialize
 editor.resize();
 scene.resize();
-animate();
+requestAnimationFrame(animate);
 
 console.log('Virtual Lobby initialized');

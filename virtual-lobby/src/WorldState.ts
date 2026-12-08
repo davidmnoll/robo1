@@ -64,10 +64,21 @@ export class WorldState {
     this.notifyListeners();
   }
 
+  // Replace a locally-created negative ID with the server-assigned positive ID
+  replaceElementId(localId: number, serverId: number) {
+    const element = this.elements.find(e => e.id === localId);
+    if (element) {
+      element.id = serverId;
+      this.notifyListeners();
+    }
+  }
+
   // Element operations
   addElement(element: VirtualElement) {
-    this.elements.push(element);
-    this.notifyListeners();
+    if (!this.elements.some(e => e.id === element.id)) {
+      this.elements.push(element);
+      this.notifyListeners();
+    }
   }
 
   updateElement(id: number, updates: Partial<VirtualElement>) {

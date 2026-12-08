@@ -2,58 +2,75 @@
  * 3D Scene Renderer
  *
  * Three.js-based 3D renderer for the virtual world.
- * Renders elements and players, supports first-person views per player.
+ * Renders elements and players, supports overview preview AND simultaneous
+ * per-player first-person rendering onto offscreen canvases for WebRTC streaming.
+ *
+ * Coordinate convention (matches Editor2D and server-side VirtualWorld):
+ *   2D world (x, y) -> Three.js (x, elevation, -y)
+ *   yaw = 0 faces +X; +yaw rotates CCW (toward +Y in 2D / -Z in Three.js).
  */
 
 import * as THREE from 'three';
 import { WorldState, VirtualElement, VirtualPlayer } from '../WorldState';
+
+const PREVIEW_W = 320;
+const PREVIEW_H = 240;
+const EYE_HEIGHT = 0.65;
 
 export class Scene3D {
   private canvas: HTMLCanvasElement;
   private worldState: WorldState;
 
   private scene: THREE.Scene;
-  private camera: THREE.PerspectiveCamera;
+  private previewCamera: THREE.PerspectiveCamera;
+  private fpCamera: THREE.PerspectiveCamera;
   private renderer: THREE.WebGLRenderer;
 
   // Object maps for efficient updates
   private elementMeshes: Map<number, THREE.Mesh> = new Map();
   private playerMeshes: Map<string, THREE.Group> = new Map();
 
-  // Active player for first-person view (null = overview)
+  // Active player for preview window (null = overview)
   private activePlayer: string | null = null;
 
   constructor(canvas: HTMLCanvasElement, worldState: WorldState) {
     this.canvas = canvas;
     this.worldState = worldState;
 
-    // Initialize Three.js
+    // Initialize Three.js scene
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x1a1a2e);
+    this.scene.background = new THREE.Color(0x161b2e);
+    this.scene.fog = new THREE.Fog(0x161b2e, 18, 48);
 
-    // Camera
-    this.camera = new THREE.PerspectiveCamera(75, canvas.width / canvas.height, 0.1, 1000);
-    this.camera.position.set(0, 10, 10);
-    this.camera.lookAt(0, 0, 0);
+    // Cameras
+    this.previewCamera = new THREE.PerspectiveCamera(70, PREVIEW_W / PREVIEW_H, 0.1, 1000);
+    this.previewCamera.position.set(0, 14, 14);
+    this.previewCamera.lookAt(0, 0, 0);
 
-    // Renderer
+    this.fpCamera = new THREE.PerspectiveCamera(70, PREVIEW_W / PREVIEW_H, 0.05, 100);
+
+    // Renderer (preserveDrawingBuffer not needed because we blit immediately after render)
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-    this.renderer.setSize(canvas.width, canvas.height);
-    this.renderer.setPixelRatio(window.devicePixelRatio);
+    this.renderer.setSize(PREVIEW_W, PREVIEW_H, false);
+    this.renderer.setPixelRatio(1);
 
     // Lighting
-    const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
+    const ambientLight = new THREE.AmbientLight(0xdbeafe, 0.65);
     this.scene.add(ambientLight);
 
-    const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
-    directionalLight.position.set(5, 10, 5);
+    const directionalLight = new THREE.DirectionalLight(0xffffff, 0.9);
+    directionalLight.position.set(8, 16, 10);
     this.scene.add(directionalLight);
+
+    const fillLight = new THREE.DirectionalLight(0x93c5fd, 0.35);
+    fillLight.position.set(-10, 6, -8);
+    this.scene.add(fillLight);
 
     // Ground plane
     const groundGeometry = new THREE.PlaneGeometry(100, 100);
     const groundMaterial = new THREE.MeshStandardMaterial({
-      color: 0x334155,
-      roughness: 0.8,
+      color: 0x263144,
+      roughness: 0.85,
     });
     const ground = new THREE.Mesh(groundGeometry, groundMaterial);
     ground.rotation.x = -Math.PI / 2;
@@ -67,66 +84,115 @@ export class Scene3D {
   }
 
   resize() {
-    // Note: Using fixed size for preview window rather than parent size
-    // Use fixed size for preview window
-    const width = 320;
-    const height = 240;
-
-    this.canvas.width = width;
-    this.canvas.height = height;
-    this.camera.aspect = width / height;
-    this.camera.updateProjectionMatrix();
-    this.renderer.setSize(width, height);
+    this.canvas.width = PREVIEW_W;
+    this.canvas.height = PREVIEW_H;
+    this.previewCamera.aspect = PREVIEW_W / PREVIEW_H;
+    this.previewCamera.updateProjectionMatrix();
+    this.fpCamera.aspect = PREVIEW_W / PREVIEW_H;
+    this.fpCamera.updateProjectionMatrix();
+    this.renderer.setSize(PREVIEW_W, PREVIEW_H, false);
   }
 
   setActivePlayer(namespace: string | null) {
     this.activePlayer = namespace;
   }
 
-  update() {
-    // Update camera for first-person view
+  getActivePlayer(): string | null {
+    return this.activePlayer;
+  }
+
+  /** Sync Three.js meshes with the latest WorldState. */
+  sync() {
+    this.syncElements();
+    this.syncPlayers();
+  }
+
+  /**
+   * Render a first-person view for `namespace` and blit it onto `targetCanvas`.
+   * Uses the single shared WebGLRenderer so multiple players can stream at once
+   * without hitting browser WebGL context limits.
+   */
+  renderPlayerView(namespace: string, targetCanvas: HTMLCanvasElement) {
+    const player = this.worldState.getPlayer(namespace);
+    if (!player) return;
+
+    const ownMesh = this.playerMeshes.get(namespace);
+    if (ownMesh) ownMesh.visible = false;
+
+    const aspect = targetCanvas.width / targetCanvas.height;
+    if (Math.abs(this.fpCamera.aspect - aspect) > 1e-4) {
+      this.fpCamera.aspect = aspect;
+      this.fpCamera.updateProjectionMatrix();
+    }
+
+    this.positionFirstPersonCamera(this.fpCamera, player);
+    this.renderer.render(this.scene, this.fpCamera);
+
+    const ctx = targetCanvas.getContext('2d');
+    if (ctx) {
+      ctx.drawImage(this.renderer.domElement, 0, 0, targetCanvas.width, targetCanvas.height);
+    }
+
+    if (ownMesh) ownMesh.visible = true;
+  }
+
+  /** Render the preview canvas (overview or activePlayer first-person). */
+  renderPreview() {
+    let hiddenMesh: THREE.Group | undefined;
+
     if (this.activePlayer) {
       const player = this.worldState.getPlayer(this.activePlayer);
       if (player) {
-        // First-person camera position inside the player cube
-        this.camera.position.set(player.x, player.z + 0.4, player.y);
-        // Look forward based on yaw
-        const lookDir = new THREE.Vector3(
-          Math.sin(player.yaw),
-          0,
-          -Math.cos(player.yaw)
-        );
-        this.camera.lookAt(
-          player.x + lookDir.x,
-          player.z + 0.4,
-          player.y + lookDir.z
-        );
+        hiddenMesh = this.playerMeshes.get(this.activePlayer);
+        if (hiddenMesh) hiddenMesh.visible = false;
+        this.positionFirstPersonCamera(this.previewCamera, player);
+      } else {
+        this.activePlayer = null;
+        this.positionOverviewCamera();
       }
     } else {
-      // Overview camera
-      this.camera.position.set(0, 15, 15);
-      this.camera.lookAt(0, 0, 0);
+      this.positionOverviewCamera();
     }
+
+    this.renderer.render(this.scene, this.previewCamera);
+
+    if (hiddenMesh) hiddenMesh.visible = true;
   }
 
+  /** Convenience method: sync + render preview. */
   render() {
-    this.syncElements();
-    this.syncPlayers();
-    this.renderer.render(this.scene, this.camera);
+    this.sync();
+    this.renderPreview();
+  }
+
+  private positionOverviewCamera() {
+    this.previewCamera.position.set(0, 15, 15);
+    this.previewCamera.lookAt(0, 0, 0);
+  }
+
+  private positionFirstPersonCamera(cam: THREE.PerspectiveCamera, player: VirtualPlayer) {
+    // 2D (x, y) -> Three.js (x, EYE_HEIGHT, -y)
+    // Forward direction at yaw is (cos(yaw), 0, -sin(yaw))
+    const px = player.x;
+    const pz = -player.y;
+    const fx = Math.cos(player.yaw);
+    const fz = -Math.sin(player.yaw);
+    cam.position.set(px, EYE_HEIGHT, pz);
+    cam.lookAt(px + fx, EYE_HEIGHT, pz + fz);
   }
 
   private syncElements() {
     const currentIds = new Set(this.worldState.elements.map(e => e.id));
 
-    // Remove deleted elements
     for (const [id, mesh] of this.elementMeshes) {
       if (!currentIds.has(id)) {
         this.scene.remove(mesh);
+        mesh.geometry.dispose();
+        (mesh.material as THREE.Material).dispose();
         this.elementMeshes.delete(id);
       }
     }
 
-    // Add/update elements
     for (const element of this.worldState.elements) {
       let mesh = this.elementMeshes.get(element.id);
 
@@ -136,18 +202,19 @@ export class Scene3D {
         this.elementMeshes.set(element.id, mesh);
       }
 
-      // Update position/rotation
-      mesh.position.set(element.x, element.z || 0, element.y);
-      mesh.rotation.y = element.rotation;
+      // 2D (x, y) -> Three.js (x, elevation, -y)
+      mesh.rotation.y = element.rotation || 0;
 
-      // Update scale for walls
       if (element.element_type === 'wall') {
+        const wallH = element.depth || 2;
         mesh.scale.set(
-          element.width || 1,
-          element.depth || 2,
-          element.height || 1
+          Math.max(element.width || 1, 0.05),
+          wallH,
+          Math.max(element.height || 1, 0.05),
         );
-        mesh.position.y = (element.depth || 2) / 2;
+        mesh.position.set(element.x, wallH / 2, -element.y);
+      } else {
+        mesh.position.set(element.x, element.z || 0.45, -element.y);
       }
     }
   }
@@ -159,17 +226,17 @@ export class Scene3D {
     switch (element.element_type) {
       case 'wall':
         geometry = new THREE.BoxGeometry(1, 1, 1);
-        material = new THREE.MeshStandardMaterial({ color: 0x64748b });
+        material = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.7 });
         break;
 
       case 'fruit':
-        geometry = new THREE.SphereGeometry(0.3, 16, 16);
-        material = new THREE.MeshStandardMaterial({ color: 0xf59e0b });
+        geometry = new THREE.SphereGeometry(0.32, 16, 16);
+        material = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.4 });
         break;
 
       case 'note':
-        geometry = new THREE.BoxGeometry(0.5, 0.5, 0.1);
-        material = new THREE.MeshStandardMaterial({ color: 0x3b82f6 });
+        geometry = new THREE.BoxGeometry(0.5, 0.5, 0.12);
+        material = new THREE.MeshStandardMaterial({ color: 0x3b82f6, roughness: 0.5 });
         break;
 
       default:
@@ -183,7 +250,6 @@ export class Scene3D {
   private syncPlayers() {
     const currentNamespaces = new Set(this.worldState.players.map(p => p.namespace));
 
-    // Remove deleted players
     for (const [namespace, group] of this.playerMeshes) {
       if (!currentNamespaces.has(namespace)) {
         this.scene.remove(group);
@@ -191,11 +257,7 @@ export class Scene3D {
       }
     }
 
-    // Add/update players
     for (const player of this.worldState.players) {
-      // Skip active player in first-person mode (we're inside them)
-      if (this.activePlayer === player.namespace) continue;
-
       let group = this.playerMeshes.get(player.namespace);
 
       if (!group) {
@@ -204,11 +266,11 @@ export class Scene3D {
         this.playerMeshes.set(player.namespace, group);
       }
 
-      // Update position/rotation
-      group.position.set(player.x, player.z, player.y);
+      group.visible = true;
+      group.position.set(player.x, 0, -player.y);
+      // Rotating around +Y by +yaw maps local +X to (cos(yaw), 0, -sin(yaw))
       group.rotation.y = player.yaw;
 
-      // Update color if changed
       const bodyMesh = group.children[0] as THREE.Mesh;
       const material = bodyMesh.material as THREE.MeshStandardMaterial;
       const newColor = new THREE.Color(player.color);
@@ -222,25 +284,20 @@ export class Scene3D {
     const group = new THREE.Group();
 
     // Body (cube)
-    const bodyGeometry = new THREE.BoxGeometry(0.8, 0.8, 0.8);
-    const bodyMaterial = new THREE.MeshStandardMaterial({ color: player.color });
+    const bodyGeometry = new THREE.BoxGeometry(0.7, 0.9, 0.7);
+    const bodyMaterial = new THREE.MeshStandardMaterial({ color: player.color, roughness: 0.5 });
     const body = new THREE.Mesh(bodyGeometry, bodyMaterial);
-    body.position.y = 0.4;
+    body.position.y = 0.45;
     group.add(body);
 
-    // Direction indicator (cone)
-    const indicatorGeometry = new THREE.ConeGeometry(0.15, 0.3, 8);
-    const indicatorMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff });
+    // Direction indicator (cone pointing along +X)
+    const indicatorGeometry = new THREE.ConeGeometry(0.16, 0.34, 8);
+    const indicatorMaterial = new THREE.MeshStandardMaterial({ color: 0xf8fafc });
     const indicator = new THREE.Mesh(indicatorGeometry, indicatorMaterial);
     indicator.rotation.z = -Math.PI / 2;
-    indicator.position.set(0.55, 0.4, 0);
+    indicator.position.set(0.52, 0.55, 0);
     group.add(indicator);
 
     return group;
-  }
-
-  // Get the canvas stream for WebRTC
-  captureStream(fps = 30): MediaStream {
-    return this.canvas.captureStream(fps);
   }
 }

@@ -61,7 +61,7 @@ def find_webots() -> str | None:
 
 def find_python() -> str:
     """Find python from the ros venv or system."""
-    venv = Path(os.environ.get("ROS_VENV", ROOT_DIR / "ros" / ".venv"))
+    venv = Path(os.environ.get("ROS_VENV", ROOT_DIR / "ros-bridge" / ".venv"))
     if IS_WINDOWS:
         venv_py = venv / "Scripts" / "python.exe"
     else:
@@ -106,7 +106,7 @@ def main():
     # Remove venv from environment so rosbridge uses system Python (with ROS packages).
     # camera_forwarder runs via the venv python binary directly.
     env = os.environ.copy()
-    venv_path = str(Path(os.environ.get("ROS_VENV", ROOT_DIR / "ros" / ".venv")))
+    venv_path = str(Path(os.environ.get("ROS_VENV", ROOT_DIR / "ros-bridge" / ".venv")))
     if "VIRTUAL_ENV" in env:
         del env["VIRTUAL_ENV"]
     # Strip venv bin dirs from PATH so ros2 subprocess uses system Python
@@ -159,7 +159,7 @@ def main():
     # The forwarder needs both venv packages (aiortc etc.) and ROS system packages (rclpy).
     # On Linux, source ROS setup to get PYTHONPATH, then run with venv python.
     cam_env = env.copy()
-    cam_script = str(ROOT_DIR / "ros" / "camera_forwarder.py")
+    cam_script = str(ROOT_DIR / "ros-bridge" / "camera_forwarder.py")
     print("[sim-gui-bare] Starting camera_forwarder...")
     if IS_WINDOWS:
         ros_python_paths = [

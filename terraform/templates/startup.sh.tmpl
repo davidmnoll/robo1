@@ -38,6 +38,8 @@ mkdir -p /etc/robot-gateway /etc/caddy /var/lib/caddy /var/log/caddy
 cat >/etc/robot-gateway/env <<'EOF_ENV'
 ${env_content}
 EOF_ENV
+touch /etc/robot-gateway/secrets.env
+chmod 600 /etc/robot-gateway/env /etc/robot-gateway/secrets.env
 
 cat >/usr/local/bin/deploy_api.sh <<'EOF_SCRIPT'
 #!/usr/bin/env bash
@@ -49,11 +51,14 @@ if [[ -z "$${IMAGE}" ]]; then
   exit 1
 fi
 
+touch /etc/robot-gateway/secrets.env
+chmod 600 /etc/robot-gateway/secrets.env
 /usr/bin/docker pull "$${IMAGE}"
 /usr/bin/docker rm -f robot-gateway >/dev/null 2>&1 || true
 /usr/bin/docker run -d --name robot-gateway --network host --restart=always \
   --memory=2560m --memory-swap=2560m \
   --env-file /etc/robot-gateway/env \
+  --env-file /etc/robot-gateway/secrets.env \
   "$${IMAGE}"
 EOF_SCRIPT
 chmod +x /usr/local/bin/deploy_api.sh
