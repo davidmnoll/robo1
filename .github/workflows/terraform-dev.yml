@@ -230,21 +230,21 @@ jobs:
             [ -n "${TWITCH_CLIENT_SECRET:-}" ] && printf 'TWITCH_CLIENT_SECRET=%s\n' "${TWITCH_CLIENT_SECRET}"
             [ -n "${TWITCH_CLIENT_ID:-}" ] && printf 'TWITCH_REDIRECT_URI=%s\n' "${TWITCH_CB}"
           } > "${SECRETS_FILE}"
-          # Retry loop to handle IAM propagation delays
-          for i in $(seq 1 5); do
+          # A fresh VM installs Docker and starts its initial API container before writing the Caddyfile.
+          for i in $(seq 1 15); do
             if gcloud compute ssh "${API_VM_NAME}" \
                 --project="${PROJECT_ID}" \
                 --zone="${API_VM_ZONE}" \
                 --tunnel-through-iap --ssh-key-expire-after=20m \
                 --ssh-flag="-T" \
-                --command="sudo install -m 600 /dev/stdin /etc/robot-gateway/secrets.env && sudo docker pull ${IMAGE} && (sudo docker rm -f robot-gateway 2>/dev/null || true) && sudo docker run -d --name robot-gateway --network host --restart=always --memory=2560m --memory-swap=2560m --env-file /etc/robot-gateway/env --env-file /etc/robot-gateway/secrets.env ${IMAGE}" < "${SECRETS_FILE}"; then
+                --command="sudo test -s /etc/caddy/Caddyfile && sudo test -s /etc/robot-gateway/env && sudo install -m 600 /dev/stdin /etc/robot-gateway/secrets.env && sudo docker pull ${IMAGE} && (sudo docker rm -f robot-gateway 2>/dev/null || true) && sudo docker run -d --name robot-gateway --network host --restart=always --memory=2560m --memory-swap=2560m --env-file /etc/robot-gateway/env --env-file /etc/robot-gateway/secrets.env ${IMAGE}" < "${SECRETS_FILE}"; then
               echo "Deploy succeeded on attempt ${i}"
               exit 0
             fi
-            echo "Attempt ${i}/5 failed, waiting 30s..."
+            echo "Attempt ${i}/15 failed, waiting 30s..."
             sleep 30
           done
-          echo "Deploy failed after 5 attempts" >&2
+          echo "Deploy failed after 15 attempts" >&2
           exit 1
 
       - name: Verify API health
