@@ -254,18 +254,27 @@ def create_table_router(gw, rooms):
             if pc.connectionState in ("failed", "closed"):
                 await rooms.close(peer)
 
+        async def refresh_car():
+            async with gw.AsyncSessionLocal() as session:
+                current = await station_car(session, account, lid)
+            if not current or current["id"] != peer.car["id"]:
+                return False
+            if current != peer.car:
+                if not await gw.visible_lobby(lid, account):
+                    return False
+                peer.car = current
+                await rooms.host_event(peer, "roster")
+            return True
+
         queue = asyncio.Queue(maxsize=32)
         async def process():
             last_chat = 0.0
             while True:
                 msg = await queue.get()
                 kind = msg.get("type")
-                if not guest:
-                    async with gw.AsyncSessionLocal() as session:
-                        current = await station_car(session, account, lid)
-                    if current != peer.car:
-                        await rooms.close(peer)
-                        return
+                if not guest and not await refresh_car():
+                    await rooms.close(peer)
+                    return
                 if kind == "sync":
                     if lid in rooms.hosts:
                         await rooms.host_event(peer, "sync")
@@ -327,9 +336,7 @@ def create_table_router(gw, rooms):
                             current_invite = await session.get(LobbyInvite, lid)
                             allowed = current_invite and current_invite.code == claims["invite"] and not (rule and rule.requirements)
                     else:
-                        async with gw.AsyncSessionLocal() as session:
-                            allowed = await station_car(session, account, lid) == peer.car
-                        allowed = allowed and await gw.visible_lobby(lid, account)
+                        allowed = await refresh_car() and await gw.visible_lobby(lid, account)
                     if not allowed:
                         await rooms.close(peer)
                         return

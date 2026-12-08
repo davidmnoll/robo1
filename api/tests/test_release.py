@@ -167,7 +167,24 @@ class ReleaseChecks(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await db.get(CarNavigation,driver)).station_id,alt.id)
             self.assertEqual(await station_car(db,third.id,alt.id),await station_car(db,driver,alt.id))
             await routes["/api/car/leave"](third,db)
-            self.assertIsNone(await station_car(db,driver,alt.id))
+            self.assertIsNone(await station_car(db,third.id,alt.id))
+            remaining = await station_car(db,driver,alt.id)
+            self.assertEqual([m["name"] for m in remaining["members"]],[self.owner.email,self.other.email])
+
+    async def test_departing_rider_removes_required_station_role(self):
+        from app.models import CarPassenger, CarNavigation, StationEntryRule
+        from app.routers.car_routes import car_router
+        async with self.sessions() as db:
+            station = await db.get(gw.Lobby,self.lobby.id)
+            station.is_public = True
+            db.add_all([CarPassenger(driver_id=self.owner.id,user_id=self.other.id),
+                        CarNavigation(driver_id=self.owner.id,station_id=station.id),
+                        StationEntryRule(station_id=station.id,requirements=["pilot"]),
+                        gw.LobbyMembership(lobby_id=station.id,user_id=self.other.id,role="pilot")])
+            await db.commit()
+            leave = next(r.endpoint for r in car_router(gw).routes if r.path=="/api/car/leave")
+            await leave(self.other,db)
+            self.assertIsNone(await db.get(CarNavigation,self.owner.id))
 
     async def test_lobby_scope(self):
         self.assertIsNone(await gw.visible_lobby(self.lobby.id, self.other.id))

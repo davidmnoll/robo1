@@ -88,6 +88,16 @@ async def reset_trip(db, drivers):
     await db.execute(delete(CarNavigation).where(CarNavigation.driver_id.in_(drivers)))
 
 
+async def passenger_departed(db, driver):
+    await db.execute(delete(CarProposal).where(CarProposal.driver_id == driver))
+    nav = await db.get(CarNavigation, driver)
+    if nav and nav.station_id:
+        station = await db.get(Lobby, nav.station_id)
+        _, remaining = await occupants(db, driver)
+        if not station or not (await station_access(db, remaining, [station]))[station.id]["allowed"]:
+            await db.delete(nav)
+
+
 def pair(a,b):
     return tuple(sorted((a,b)))
 
@@ -146,7 +156,9 @@ def car_router(gw):
         for driver,rider in [(user.id,other),(other,user.id)]:
             await db.execute(delete(CarInvitation).where(CarInvitation.driver_id==driver,CarInvitation.user_id==rider))
             removed = await db.execute(delete(CarPassenger).where(CarPassenger.driver_id==driver,CarPassenger.user_id==rider))
-            if removed.rowcount: await reset_trip(db,[driver,rider])
+            if removed.rowcount:
+                await reset_trip(db,[rider])
+                await passenger_departed(db,driver)
         await db.commit()
         return {"ok":True}
 
@@ -173,9 +185,13 @@ def car_router(gw):
         if await db.scalar(select(CarPassenger.user_id).where(CarPassenger.driver_id==user.id).limit(1)):
             raise HTTPException(409,"End your current car ride before joining.")
         seat=await db.get(CarPassenger,user.id)
-        await reset_trip(db,[driver,user.id,seat.driver_id if seat else user.id])
+        previous_driver = seat.driver_id if seat else None
+        await reset_trip(db,[driver,user.id])
         if seat: seat.driver_id=driver
         else: db.add(CarPassenger(user_id=user.id,driver_id=driver))
+        if previous_driver:
+            await db.flush()
+            await passenger_departed(db,previous_driver)
         await db.delete(invitation)
         await db.execute(delete(CarInvitation).where(CarInvitation.driver_id==user.id))
         await db.commit()
@@ -191,10 +207,11 @@ def car_router(gw):
     async def leave(user=Depends(gw.get_current_user),db=Depends(gw.get_session)):
         await serialize(db)
         old_driver,_ = await occupants(db,user.id)
-        await reset_trip(db,[old_driver,user.id])
+        await reset_trip(db,[user.id])
         await db.execute(delete(CarPassenger).where(or_(CarPassenger.driver_id==user.id,CarPassenger.user_id==user.id)))
         await db.execute(delete(CarInvitation).where(CarInvitation.driver_id==user.id))
-        await db.execute(delete(CarNavigation).where(CarNavigation.driver_id==user.id))
+        if old_driver != user.id:
+            await passenger_departed(db,old_driver)
         await db.commit()
         return {"ok":True}
 

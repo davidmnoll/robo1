@@ -1,10 +1,10 @@
-import {act, newGame, render, type Tile, type Game} from './Yahtzee';
+import {act, newGame, render, skipSeat, type Tile, type Game} from './Yahtzee';
 
 type GuestView = {player:string; previous:Tile[]; revision:number};
 export class TableHost {
   private game:Game;
   private views=new Map<string,GuestView>();
-  constructor(private storageKey:string, private send:(msg:Record<string,unknown>)=>void, private status:(text:string, tiles:Tile[])=>void) {
+  constructor(private storageKey:string, private send:(msg:Record<string,unknown>)=>void, private status:(text:string, tiles:Tile[], absent?:{id:string; name:string})=>void) {
     this.game=newGame();
     try { const saved=JSON.parse(localStorage.getItem(storageKey)||'null'); if(saved?.version===1) this.game=saved.game; } catch {}
     this.updateStatus();
@@ -14,13 +14,27 @@ export class TableHost {
     this.game=newGame();this.game.revision=revision;
     this.changed();
   }
+  skipAbsent(id:string) {
+    if([...this.views.values()].some(view=>view.player===id))return;
+    if(skipSeat(this.game,id))this.changed();
+  }
   event(msg:Record<string,unknown>) {
     const car=msg.car as {id:string;members:{player:string;name:string}[]}|undefined;
     const peer=String(msg.peer), player=car?.id ?? String(msg.player);
     const name=car && car.members.length>1 ? car.members.map(rider=>rider.name).join(' + ') : String(msg.name);
     if (msg.event==='leave') {this.views.delete(peer);this.updateStatus();return;}
+    const seat=this.game.seats.find(s=>s.id===player);
+    if (msg.event==='roster'){
+      if(seat && seat.name!==name){seat.name=name;this.changed();}
+      return;
+    }
     if (msg.event==='sync') {
-      this.views.set(peer,{player,previous:[],revision:-1});this.push(peer,true);this.updateStatus();return;
+      this.views.set(peer,{player,previous:[],revision:-1});
+      this.push(peer,true);
+      if(seat && this.game.phase!=='finished' && (seat.skipped || seat.name!==name)){
+        seat.skipped=false;seat.name=name;this.game.revision++;this.changed();
+      }else this.updateStatus();
+      return;
     }
     const view=this.views.get(peer);
     if (!view || view.player!==player) return;
@@ -33,7 +47,10 @@ export class TableHost {
     this.updateStatus();
   }
   private updateStatus() {
-    this.status('Yahtzee · '+this.game.seats.length+' seated · '+this.views.size+' connected',render(this.game,''));
+    const current=this.game.seats[this.game.turn];
+    const absent=this.game.phase==='playing' && current && ![...this.views.values()].some(v=>v.player===current.id)
+      && this.game.seats.some(s=>s!==current && !s.skipped) ? current : undefined;
+    this.status('Yahtzee · '+this.game.seats.length+' seated · '+this.views.size+' connected',render(this.game,''),absent);
   }
   private push(peer:string,snapshot:boolean) {
     const view=this.views.get(peer)!;

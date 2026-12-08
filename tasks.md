@@ -57,3 +57,9 @@
 - [x] Let riders invite friends, browse independently, and suggest replacement destinations. Count each rider once and require unanimous approval before the car travels. Reset the vote when its membership changes.
 - [x] Attach the car and authenticated rider identities to station sessions through WebRTC. Deliver car arrival and departure to the host and let station logic send views to an individual rider or an entire car.
 - [x] Verify two concurrent hosts, solo self-play, counterproposals, stale and duplicate approvals, and two riders sharing one Yahtzee seat.
+
+## Mid-game departures and reconnects
+
+- [x] Keep eligible riders at their approved station after a passenger leaves. Recheck station requirements and cancel pending votes when the roster changes.
+- [x] Restore the car’s Yahtzee seat, scorecard, dice, and holds on refresh. Let the desktop host skip an absent car and let it resume before the match finishes.
+- [x] Play a two-car game through thirteen categories in Chrome with a mid-turn refresh, passenger departure, and disconnected opponent.

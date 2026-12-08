@@ -359,7 +359,7 @@ const ros=setupRos(()=>{for(const id of viewers)frame(id,ros.frame());});
 function stopHosting(){
   const socket=studioSocket;studioSocket=undefined;socket?.close();table=undefined;viewers.clear();screen.clear();
   stopAllStreams();apiClient?.disconnect();apiClient=null;
-  by('table-reset').hidden=true;by('table-status').textContent='Connect a Yahtzee station to host a game.';
+  by('table-skip').hidden=true;by('table-reset').hidden=true;by('table-status').textContent='Connect a Yahtzee station to host a game.';
   by('table-preview').replaceChildren();by('account-status').textContent='';updateConnectionUI(false);
 }
 function changeMode(){
@@ -385,7 +385,9 @@ async function connectStudio(key:string,account:ReturnType<typeof login>){
       if(msg.type==='studio_error'){reject(Error(msg.detail));ws.close();return;}
       if(msg.type==='studio_ready'){
         if(mode()==='dom'){
-          table=new TableHost('yahtzee-v1:'+origin+':'+msg.lobby_id,m=>ws.send(JSON.stringify(m)),(text,tiles)=>{
+          table=new TableHost('yahtzee-v1:'+origin+':'+msg.lobby_id,m=>ws.send(JSON.stringify(m)),(text,tiles,absent)=>{
+            const skip=by('table-skip');skip.hidden=!absent;
+            if(absent){skip.textContent='Skip '+absent.name+' until they return';skip.onclick=()=>table?.skipAbsent(absent.id);}
             by('table-status').textContent=text;
             by('table-preview').replaceChildren(...tiles.map(tile=>{const el=document.createElement(tile.kind==='heading'?'h2':'p');el.textContent=tile.text;return el;}));
           });

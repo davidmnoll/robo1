@@ -1,5 +1,5 @@
 export type Tile = { id: string; text: string; kind: 'heading'|'text'|'button'; group: string; disabled?: boolean; pressed?: boolean };
-type Seat = {id: string; name: string; scores: Record<string, number>; bonus: number};
+type Seat = {id: string; name: string; scores: Record<string, number>; bonus: number; skipped?: boolean};
 export const categories = ['Aces','Twos','Threes','Fours','Fives','Sixes','Three of a kind','Four of a kind','Full house','Small straight','Large straight','Yahtzee','Chance'];
 export type Game = {seats: Seat[]; phase: 'seating'|'playing'|'finished'; turn: number; rolls: number; dice: number[]; held: boolean[]; revision: number};
 export const newGame = (): Game => ({seats:[], phase:'seating', turn:0, rolls:0, dice:[1,1,1,1,1], held:Array(5).fill(false), revision:0});
@@ -21,6 +21,24 @@ export function scoreOptions(dice: number[], seat: Seat): (number|null)[] {
     (forcedUpper && i!==dice[0]-1) || (joker && !forcedUpper && lowerOpen && i<6) ? null : value);
 }
 
+function advanceTurn(g:Game) {
+  g.rolls=0;g.held.fill(false);
+  for(let offset=1;offset<=g.seats.length;offset++){
+    const i=(g.turn+offset)%g.seats.length, candidate=g.seats[i];
+    if(!candidate.skipped && Object.keys(candidate.scores).length<categories.length){g.turn=i;return;}
+  }
+  g.phase='finished';
+}
+
+// Presence is checked by the desktop host immediately before this operation.
+export function skipSeat(g:Game, id:string) {
+  const current=g.seats[g.turn];
+  if(g.phase!=='playing' || current?.id!==id || !g.seats.some(s=>s!==current && !s.skipped))return false;
+  current.skipped=true;
+  advanceTurn(g);g.revision++;
+  return true;
+}
+
 // Only this desktop reducer rolls dice, accepts turns, and changes scores.
 export function act(g: Game, id: string, name: string, action: string, roll=()=>1+Math.floor(Math.random()*6)): boolean {
   const seat = g.seats.find(s=>s.id===id);
@@ -38,8 +56,7 @@ export function act(g: Game, id: string, name: string, action: string, roll=()=>
       if (points===null) return false;
       if (seat.scores.Yahtzee===50 && g.dice.every(n=>n===g.dice[0])) seat.bonus+=100;
       seat.scores[categories[i]]=points;
-      g.turn=(g.turn+1)%g.seats.length; g.rolls=0; g.held.fill(false);
-      if (g.seats.every(s=>Object.keys(s.scores).length===13)) g.phase='finished';
+      advanceTurn(g);
     } else return false;
   } else return false;
   g.revision++;
@@ -55,8 +72,9 @@ export function render(g: Game, id: string): Tile[] {
   if (g.phase==='seating' && seat) status='Waiting for the first player to start.';
   if (g.phase==='playing') status=(myTurn?'Your turn':turn.name+'’s turn')+' · '+(3-g.rolls)+' rolls left';
   if (g.phase==='finished') {
-    const high=Math.max(...g.seats.map(total));
-    status=g.seats.filter(s=>total(s)===high).map(s=>s.name).join(' & ')+' won with '+high+' points';
+    const finishers=g.seats.filter(s=>!s.skipped);
+    const high=Math.max(...finishers.map(total));
+    status=finishers.filter(s=>total(s)===high).map(s=>s.name).join(' & ')+' won with '+high+' points';
   }
   tiles.push({id:'status',text:status,kind:'text',group:'header'});
   if (g.phase==='seating') {
@@ -66,7 +84,7 @@ export function render(g: Game, id: string): Tile[] {
     g.dice.forEach((n,i)=>button('hold-'+i,g.rolls?String(n):'–','dice',!myTurn || !g.rolls || g.rolls===3,g.held[i]));
     button('roll',g.rolls?'Roll again':'Roll dice','actions',!myTurn || g.rolls===3);
   }
-  for (const s of g.seats) tiles.push({id:'seat-'+s.id,text:s.name+' · '+total(s)+' pts',kind:'text',group:'players'});
+  for (const s of g.seats) tiles.push({id:'seat-'+s.id,text:s.name+' · '+total(s)+' pts'+(s.skipped?' · skipped':''),kind:'text',group:'players'});
   if (turn && g.phase!=='seating') {
     const sheet=g.phase==='finished' && seat?seat:turn, choices=scoreOptions(g.dice,sheet);
     categories.forEach((key,i)=>button('score-'+i,key+' · '+(sheet.scores[key] ?? (g.rolls && choices[i]!==null?choices[i]:'—')),

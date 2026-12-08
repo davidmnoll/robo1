@@ -31,3 +31,20 @@ test('straights, full house, and the forced upper joker rule',()=>{
   assert(!act(g,'a','A','score-8'));assert(act(g,'a','A','score-5'));assert.equal(s.bonus,100);
   assert.equal(scoreOptions(g.dice,s)[categories.indexOf('Full house')],25);
 });
+
+test('remaining car can finish when the other seat is skipped mid-turn',async()=>{
+  const {skipSeat,render}=await import('../src/games/Yahtzee.ts');
+  const g=newGame();
+  for(const id of ['A','B'])act(g,id,id,'sit');
+  act(g,'A','A','start');
+  act(g,'A','A','roll',()=>5);
+  assert(skipSeat(g,'A'));
+  assert.equal(g.rolls,0);
+  assert(!skipSeat(g,'B'));
+  for(let i=0;i<13;i++){
+    assert(act(g,'B','B','roll',()=>3));
+    assert(act(g,'B','B','score-'+i));
+  }
+  assert.equal(g.phase,'finished');
+  assert.match(render(g,'B').find(n=>n.id==='status').text,/^B won/);
+});
