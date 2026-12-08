@@ -1184,6 +1184,9 @@ input, textarea, select {
 .lobby-card > div:first-child { flex-wrap: wrap; }
 #detail-header { padding: 1rem 0 1.25rem; }
 [data-panel="lobby"].active { display: grid; gap: 1rem; align-items: start; }
+#lobby-billing-editor { grid-template-columns: minmax(0, 1fr); }
+.booking-mode-field { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; max-width: 100%; }
+#billing-booking-mode-select { min-width: 0; max-width: 100%; }
 .lobby-content { min-width: 0; display: grid; gap: 1rem; }
 .robot-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); }
 .chat-panel, .manage-columns .telemetry-panel { margin: 0; }
