@@ -8,7 +8,7 @@ Owners and editors can list game roles under station entry requirements, one per
 
 ## Sign in with Robo1
 
-A cooperating website can register an exact same-origin HTTPS callback in **Game sign-in**. Its client ID is `station-<numeric station ID>`. Implement OAuth 2.0 authorization code with S256 PKCE as a public client. API paths below are relative to the station's gateway origin.
+The station owner can register an exact same-origin HTTPS callback in **Game sign-in**. Its client ID is `station-<numeric station ID>`. Implement OAuth 2.0 authorization code with S256 PKCE as a public client. API paths below are relative to the station's gateway origin. Exchange the code and read the profile from the game's backend. A browser-only integration also needs its origin allowed by the gateway's CORS configuration.
 
 1. On the game site, generate and retain a random state and PKCE verifier in the user's login session. Compute the base64url-encoded SHA-256 challenge without padding.
 2. Navigate the browser to `/api/station-sso/authorize` with `client_id`, `redirect_uri`, `response_type=code`, `scope=profile`, `state`, `code_challenge_method=S256`, and `code_challenge`. Use a top-level browser window for consent.
