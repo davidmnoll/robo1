@@ -171,6 +171,36 @@ class ReleaseChecks(unittest.IsolatedAsyncioTestCase):
             remaining = await station_car(db,driver,alt.id)
             self.assertEqual([m["name"] for m in remaining["members"]],[self.owner.email,self.other.email])
 
+    async def test_station_roles_claimed_once_per_visit(self):
+        from app.models import CarPassenger, StationVisit
+        from app.routers.car_routes import car_router, Navigation, Requirements, RoleChoice
+        routes = {r.path:r.endpoint for r in car_router(gw).routes}
+        sid, driver = self.lobby.id, self.owner.id
+        async with self.sessions() as db:
+            db.add(CarPassenger(driver_id=driver,user_id=self.other.id))
+            await db.commit()
+            await routes["/api/stations/{sid}/entry"](sid,Requirements(requirements=[],roles=["Pilot","Navigator"]),self.owner,db)
+            for rider in (self.owner,self.other):
+                await routes["/api/car/navigation"](Navigation(driver_id=driver,station_id=sid),rider,db)
+            visit = (await db.get(StationVisit,driver)).visit_id
+        async def claim(rider,role):
+            async with self.sessions() as db:
+                await routes["/api/stations/{sid}/my-role"](sid,RoleChoice(visit=visit,role=role),rider,db)
+        riders = [self.owner,self.other]
+        results = await asyncio.gather(*(claim(r,"Pilot") for r in riders),return_exceptions=True)
+        self.assertEqual(results.count(None),1)
+        loser = 1-results.index(None)
+        self.assertEqual(results[loser].status_code,409)
+        await claim(riders[loser],"Navigator")
+        async with self.sessions() as db:
+            car = await routes["/api/car"](self.owner,db)
+            self.assertTrue(car["station_roles"]["ready"])
+            self.assertEqual(car["visit"],visit)
+        await claim(riders[loser],None)
+        async with self.sessions() as db:
+            car = await routes["/api/car"](self.owner,db)
+            self.assertFalse(car["station_roles"]["ready"])
+
     async def test_departing_rider_removes_required_station_role(self):
         from app.models import CarPassenger, CarNavigation, StationEntryRule
         from app.routers.car_routes import car_router

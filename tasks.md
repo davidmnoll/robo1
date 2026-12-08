@@ -70,3 +70,10 @@
 - [x] Keep queued players off the active board, show the completed scorecard after promotion, and allow a disconnected car 30 seconds to return before handing its table to a waiting car.
 - [x] Let a car discover and enter a private station when a rider owns it or is its signed-in desktop host. Keep station editing and keys scoped to the individual account.
 - [x] Verify a private three-car playtest with the owner as a passenger, two riders completing 26 turns, and two solo cars advancing in order.
+
+## Website stations and rider roles
+
+- [x] Create a website station from its URL, open it in the rider's browser or embed it, and support a shared room URL for each car visit.
+- [x] Let owners and editors define required play roles and riders claim, switch, or release a slot. Wait for all required roles before admitting the car.
+- [x] Support consent-based Robo1 game sign-in with PKCE, scoped game identities, car visits, and role lookup.
+- [x] Verify two-rider contention, browser session reuse, shared room launch, one-time code exchange, and role release in Chrome.

@@ -174,6 +174,7 @@ class Settings(BaseSettings):
     stripe_test_publishable_key: str = Field("", alias="STRIPE_TEST_PUBLISHABLE_KEY")
     stripe_test_webhook_secret: str = Field("", alias="STRIPE_TEST_WEBHOOK_SECRET")
     stripe_platform_fee_percent: float = Field(10.0, alias="STRIPE_PLATFORM_FEE_PERCENT")
+    station_login_page: str = Field("",alias="STATION_LOGIN_PAGE")
     stripe_public_base_url: str = Field("http://localhost:3000", alias="STRIPE_PUBLIC_BASE_URL")
     billing_approval_unlock_threshold: int = Field(5, alias="BILLING_APPROVAL_UNLOCK_THRESHOLD")
     billing_pending_approval_ttl_minutes: int = Field(30, alias="BILLING_PENDING_APPROVAL_TTL_MINUTES")
@@ -2238,8 +2239,14 @@ class LobbyOnlineRequest(BaseModel):
 SERVER_MAP = "server_raycast"
 
 
+from urllib.parse import urlsplit
+from app.station_options import Website, save_website, role_state
+from app.models import StationOptions
+
+
 class LobbyCreate(BaseModel):
-    name: constr(min_length=1, strip_whitespace=True)
+    website: Optional[Website] = None
+    name: Optional[constr(min_length=1, strip_whitespace=True)] = None
     description: Optional[str] = None
     is_public: bool = False
     game_style: str = "remote"
@@ -2247,6 +2254,7 @@ class LobbyCreate(BaseModel):
 
 
 class LobbyUpdate(BaseModel):
+    website: Optional[Website] = None
     name: Optional[constr(min_length=1, strip_whitespace=True)] = None
     description: Optional[str] = None
     is_public: Optional[bool] = None
@@ -2339,6 +2347,7 @@ class BotOut(BaseModel):
 
 
 class LobbyDetailOut(LobbyOut):
+    website: Optional[Website] = None
     studio_presentation: Optional[str] = None
     can_edit_settings: bool = False
     guest_room_enabled: bool = False
@@ -2814,11 +2823,13 @@ async def create_lobby(
 ) -> LobbyOut:
     access_key = secrets.token_urlsafe(16)
     style = await hosting_style(session, current_user.id, payload.game_style)
+    name=payload.name or (urlsplit(payload.website.url).hostname if style=="website" and payload.website else None)
+    if not name: raise HTTPException(422,"Enter a station name or website URL.")
     is_virtual = style == SERVER_MAP
     # Seed the hardcoded spawn_player listener for virtual games when allowed.
     listeners = ["spawn_player"] if (is_virtual and payload.allow_spawn_players) else []
     lobby = Lobby(
-        name=payload.name.strip(),
+        name=name,
         ros_host="internal",
         ros_port=0,
         description=payload.description,
@@ -2830,8 +2841,9 @@ async def create_lobby(
         game_listeners=listeners,
     )
     session.add(lobby)
+    await session.flush()
+    await save_website(session,lobby,payload.website)
     if lobby.is_public:
-        await session.flush()
         session.add(LobbyInvite(lobby_id=lobby.id, code=secrets.token_urlsafe(24)))
     await session.commit()
     await session.refresh(lobby)
@@ -2960,6 +2972,8 @@ async def get_lobby_detail(
             lobby_resolved_routes[lobby.id] = dict(rec.resolved_routes_json)
     detail = lobby_detail_to_out(lobby, current_user)
     _, riders = await occupants(session,current_user.id)
+    options=await session.get(StationOptions,lobby_id)
+    detail.website = Website(**options.website) if options and options.website and lobby.game_style=="website" else None
     detail.studio_presentation = table_rooms.presentations.get(lobby_id)
     detail.car_access = (await station_access(session,riders,[lobby]))[lobby.id]
     role = await lobby_role(session, lobby, current_user.id)
@@ -2991,6 +3005,8 @@ async def update_lobby(
         if payload.game_style != lobby.game_style:
             lobby.game_style = await hosting_style(session, current_user.id, payload.game_style)
         lobby.is_virtual = lobby.game_style == SERVER_MAP
+    if payload.game_style is not None or payload.website is not None:
+        await save_website(session,lobby,payload.website)
     if payload.allow_spawn_players is not None:
         listeners = list(lobby.game_listeners or [])
         if payload.allow_spawn_players and "spawn_player" not in listeners:
@@ -5478,6 +5494,8 @@ async def _settle_media_pipe(
 
 from app.routers.car_routes import car_router, occupants, station_access, admit, desktop_host_users, host_rides_here
 from app.models import StationEntryRule
+from app.routers.station_sso import station_sso_router
+app.include_router(station_sso_router(sys.modules[__name__]))
 app.include_router(car_router(sys.modules[__name__]))
 from app.routers.table_routes import TableRooms, create_table_router
 table_rooms = TableRooms()
@@ -6357,6 +6375,7 @@ async def owner_render_membership(session: AsyncSession, owner_id: int) -> bool:
 
 
 async def hosting_style(session, owner_id, value):
+    if value=="website": return value
     if value in ("remote", "dom", "screen", "ros", "raycast"):
         return "remote"  # Also accept payloads from earlier dashboard versions.
     if value != SERVER_MAP:
@@ -8306,6 +8325,17 @@ async def notify_streaming_stopped(robot_namespace: str, user_email: str) -> Non
         await create_system_message(lobby_id, f"{user_email} stopped streaming {bot_name}")
 
 
+async def station_stream_access(lid,uid):
+    if not await visible_lobby(lid,uid):
+        return False
+    async with AsyncSessionLocal() as db:
+        options=await db.get(StationOptions,lid)
+        if not options or not options.roles:
+            return True
+        driver,ids=await occupants(db,uid)
+        return bool((await role_state(db,driver,ids,lid))["ready"])
+
+
 async def visible_lobby(lobby_id: int, user_id: int) -> Optional[Lobby]:
     async with AsyncSessionLocal() as session:
         lobby = await session.get(Lobby, lobby_id)
@@ -8522,7 +8552,7 @@ async def websocket_proxy(websocket: WebSocket, robot_id: str) -> None:
         return
     user_id, expires = identity
     lobby_id = await get_lobby_id_for_robot(robot_id)
-    if lobby_id is None or not await visible_lobby(lobby_id, user_id):
+    if lobby_id is None or not await station_stream_access(lobby_id, user_id):
         await websocket.close(code=1008)
         return
     # Subscribe to telemetry for this robot
@@ -8881,7 +8911,7 @@ async def start_webrtc(
     """
     if not robot_id.startswith("pipe:"):
         lobby_id = await get_lobby_id_for_robot(robot_id)
-        if lobby_id is None or not await visible_lobby(lobby_id, current_user.id):
+        if lobby_id is None or not await station_stream_access(lobby_id, current_user.id):
             raise HTTPException(status_code=403, detail="Robot access denied")
     # Check if this is a renegotiation (user already has a PC for this robot)
     # Include client_id to allow same user on multiple devices
@@ -9343,7 +9373,7 @@ async def _handle_browser_offer_inner(
     async def review_stream_entry():
         while pc.connectionState == "connected":
             await asyncio.sleep(10)
-            if pc.connectionState == "connected" and not await visible_lobby(stream_lobby_id, current_user.id):
+            if pc.connectionState == "connected" and not await station_stream_access(stream_lobby_id, current_user.id):
                 await pc.close()
                 return
 

@@ -17,6 +17,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from app.models import Lobby, LobbyInvite, User, ChatMessage, CarNavigation
+from app.station_options import role_state
+from app.models import StationOptions
 from app.routers.car_routes import occupants, desktop_host_users
 
 
@@ -39,8 +41,11 @@ async def station_car(db, uid, lid):
     nav = await db.get(CarNavigation, driver)
     if not nav or nav.station_id != lid:
         return None
+    state=await role_state(db,driver,ids,lid)
+    if not state["ready"]: return None
+    assigned={uid:role for role,uid in state["claims"].items()}
     names = dict((await db.execute(select(User.id, User.email).where(User.id.in_(ids)))).all())
-    return {"id": f"user-{driver}", "members": [{"player": f"user-{i}", "name": names[i]} for i in ids]}
+    return {"id": f"user-{driver}", "members": [{"player": f"user-{i}", "name": names[i], **({"role":assigned[i]} if i in assigned else {})} for i in ids]}
 
 
 class TableRooms:
@@ -176,7 +181,8 @@ def create_table_router(gw, rooms):
     async def join(code: str, body: Guest, request: Request, db: AsyncSession = Depends(gw.get_session)):
         invite, lobby = await find_invite(db, code)
         rule = await db.get(gw.StationEntryRule, lobby.id)
-        if rule and rule.requirements:
+        options=await db.get(StationOptions,lobby.id)
+        if (rule and rule.requirements) or (options and options.roles):
             raise HTTPException(403, "Sign in with an eligible car to enter this station.")
         name = body.name.strip()
         if not name:
@@ -217,7 +223,8 @@ def create_table_router(gw, rooms):
             if not invite or claims.get("lid") != lid or claims.get("invite") != invite.code:
                 raise HTTPException(403, "Invitation expired")
             rule = await db.get(gw.StationEntryRule,lid)
-            if rule and rule.requirements:
+            options=await db.get(StationOptions,lid)
+            if (rule and rule.requirements) or (options and options.roles):
                 raise HTTPException(403,"This station requires an eligible car.")
             player, name = claims["player"], claims["name"]
             car = {"id":player, "members":[{"player":player,"name":name}]}
@@ -337,7 +344,8 @@ def create_table_router(gw, rooms):
                         async with gw.AsyncSessionLocal() as session:
                             rule = await session.get(gw.StationEntryRule, lid)
                             current_invite = await session.get(LobbyInvite, lid)
-                            allowed = current_invite and current_invite.code == claims["invite"] and not (rule and rule.requirements)
+                            options=await session.get(StationOptions,lid)
+                            allowed = not (options and options.roles) and current_invite and current_invite.code == claims["invite"] and not (rule and rule.requirements)
                     else:
                         allowed = await refresh_car() and await gw.visible_lobby(lid, account)
                     if not allowed:

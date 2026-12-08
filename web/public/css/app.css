@@ -1253,3 +1253,6 @@ input, textarea, select {
 #desktop-host {margin:.75rem 0}
 #desktop-host iframe {display:block;width:100%;height:min(65vh,680px);margin-top:.75rem;border:1px solid #42566d;border-radius:8px}
 #desktop-host[hidden],#desktop-host iframe[hidden],#desktop-environment[hidden],#car-open[hidden],#station-rules[hidden] {display:none}
+
+#station-website-frame {width:100%;height:65vh;border:0;margin-top:.75rem}
+#station-role-buttons {display:flex;gap:.5rem;flex-wrap:wrap}

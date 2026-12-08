@@ -43,6 +43,8 @@
         </div>
       </header>
 
+      <dialog id="station-signin"><h2>Sign in with Robo1</h2><p>Share your game identity, car and station role with <strong id="station-signin-origin"></strong>?</p>
+        <button id="station-approve" type="button">Continue</button> <button id="station-decline" type="button" class="secondary">Cancel</button><p id="station-signin-status" role="status"></p></dialog>
       <dialog id="car-dialog" aria-labelledby="car-title">
         <header><h2 id="car-title">My car</h2><button id="car-close" class="ghost" type="button" aria-label="Close">×</button></header>
         <div id="car-riders"></div><button id="car-leave" type="button" class="secondary" hidden>Leave car</button>
@@ -254,6 +256,9 @@
 
           <div data-panel="lobby" class="view active">
             <div class="lobby-content">
+            <section id="station-role-choices" hidden><h3>Choose a station role</h3><div id="station-role-buttons"></div><p id="station-role-status" role="status"></p></section>
+            <section id="station-website" hidden><a id="station-website-open" target="_blank" rel="noopener noreferrer"></a><span id="website-launch-status" role="status"></span>
+              <iframe id="station-website-frame" title="Station website" sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer" hidden></iframe></section>
             <button id="enter-table" type="button" hidden>Play Yahtzee</button>
             <div id="detail-capabilities" hidden></div>
             <div id="detail-robots" class="robot-grid"></div>
@@ -422,8 +427,13 @@
             <label for="lobby-style">Hosting</label>
             <select id="lobby-style">
               <option value="remote">Remote host</option>
+              <option value="website">Website</option>
               <option value="server_raycast">Server-rendered map · Membership</option>
             </select>
+            <div id="website-fields" hidden><label for="website-url">Website URL</label><input id="website-url" placeholder="https://example.com/game" autocomplete="off">
+              <label><input type="checkbox" id="website-embed"> Show inside station</label>
+              <details><summary>Game sign-in</summary><label for="website-callback">OAuth callback URL</label><input id="website-callback" type="url"><small id="website-client-id"></small></details>
+            </div>
             <label id="spawn-toggle-row" style="display:none;align-items:center;gap:0.5rem;margin-top:0.5rem;">
               <input type="checkbox" id="lobby-allow-spawn">
               Allow players to spawn (enables the "Add Player" request)
@@ -489,7 +499,7 @@
             <button>Save access</button><button id="guest-invite-copy" type="button" class="secondary" hidden>Copy guest invite</button>
             <span id="guest-access-msg" role="status"></span>
           </form>
-          <form id="station-rules" hidden><fieldset><legend>Required across the car</legend></fieldset><button type="submit" class="secondary">Save entry requirements</button><span id="rule-status" role="status"></span></form>
+          <form id="station-rules" hidden><label>Game roles to fill (one per line)<textarea id="station-play-roles" rows="2"></textarea></label><fieldset><legend>Required across the car</legend></fieldset><button type="submit" class="secondary">Save entry requirements</button><span id="rule-status" role="status"></span></form>
           <div id="lobby-management-settings" hidden>
             <!-- Published Lobby Capabilities (delivery, inspection, fpv_exploration, etc.) -->
             <div id="lobby-services-panel">
@@ -917,6 +927,7 @@
     </div>
 
       <script type="module" src="./js/desktopHost.js"></script>
+      <script type="module" src="./js/websiteStation.js"></script>
       <script type="module" src="./js/cars.js"></script>
       <script type="module" src="./js/tableRoom.js"></script>
       <script type="module" src="./js/mediaGraphEditor.js"></script>
@@ -996,6 +1007,10 @@
         const VIRTUAL_GAME_STYLES = ['server_raycast'];
         function isVirtualStyle(style) { return VIRTUAL_GAME_STYLES.includes(style); }
         function updateSpawnToggleVisibility() {
+          const site=lobbyStyleInput.value==='website';
+          document.getElementById('website-fields').hidden=!site;
+          document.getElementById('website-url').required=site;
+          lobbyNameInput.required=!site;
           spawnToggleRow.style.display = isVirtualStyle(lobbyStyleInput.value) ? 'flex' : 'none';
         }
         const lobbyMessage = document.getElementById('lobby-message');
@@ -1329,10 +1344,11 @@
         }
 
         function isLobbyAvailable(lobby) {
-          return Boolean(lobby && (lobby.ros_connected || lobby.is_virtual));
+          return Boolean(lobby && (lobby.game_style==='website' || lobby.ros_connected || lobby.is_virtual));
         }
 
         function lobbyStatusBadge(lobby) {
+          if(lobby.game_style==='website')return {cls:'connected',label:'Website'};
           const rootFact = state.caps[`lobby:${lobby.id}`];
           const rendererFact = state.caps[`lobby:${lobby.id}/sim/renderer`];
           const rendererProv = rendererFact && rendererFact.value && rendererFact.value.provider;
@@ -1450,7 +1466,7 @@
           }
           if(state.authToken && state.authToken!==token){desktopHost?.logout();tableRoom?.leave();}
           state.authToken = token || '';
-          cars?.sync(true);
+          cars?.sync(true);websites?.signin();
           connectLobbyStatusWs();
           state.userEmail = email || '';
           if (!state.authToken) {
@@ -1567,6 +1583,7 @@
           detailView.hidden = view !== 'detail';
           manageView.hidden = view !== 'manage';
           const owner = editingLobby();
+          if(view!=='detail')websites?.clear();
           desktopHost?.update();
           if(view==='manage'){tableRoom?.settings(owner).catch(console.warn);cars?.settings(owner).catch(console.warn);}
           lobbyVisibilityInput.closest('form').querySelector('label[for=lobby-visibility]').hidden=!!owner;
@@ -1600,16 +1617,17 @@
           }
         }
 
-        let tableRoom, cars, desktopHost;
+        let tableRoom, cars, desktopHost, websites;
         window.addEventListener('DOMContentLoaded', () => {
+          websites=window.installWebsites({request:(path,opts)=>authFetch(apiBase()+path,opts),token:()=>state.authToken});websites.signin();
           desktopHost=window.installDesktopHost({editing:editingLobby,token:()=>state.authToken});
           desktopHost.update();
           cars=window.installCars({request:(path,opts)=>authFetch(apiBase()+path,opts),token:()=>state.authToken,
-            async go(id){const station=await openLobbyDetail(id);if(station?.studio_presentation)tableRoom.play(station,station.studio_presentation==='map');else tableRoom?.leave();}, editing:editingLobby,refreshStations:()=>{if(!document.getElementById('lobby-search-input').closest('[hidden]'))fetchLobbies();},
+            async go(id){const station=await openLobbyDetail(id);if(cars.ready(id) && station?.studio_presentation)tableRoom.play(station,station.studio_presentation==='map');else tableRoom?.leave();}, editing:editingLobby,refreshStations:()=>{if(!document.getElementById('lobby-search-input').closest('[hidden]'))fetchLobbies();},
             search(route){tableRoom?.leave();history.replaceState(null,"","#"+route);window.applyRouteFromHash();}});
           tableRoom=window.installTableRoom({api:apiBase, token:()=>state.authToken, editing:editingLobby, copy:copyText, ice:fetchIceServers});
           document.getElementById('enter-table').onclick=()=>{
-            if(cars.at(state.currentLobby.id))tableRoom.play(state.currentLobby);
+            if(cars.at(state.currentLobby.id)){if(cars.ready(state.currentLobby.id))tableRoom.play(state.currentLobby);}
             else cars.choose(state.currentLobby.id).catch(e=>alert(e.message));
           };
           document.getElementById('table-car').onclick=()=>document.getElementById('car-open').click();
@@ -1938,7 +1956,10 @@
           detailRosStatus.className = `status ${statusInfo.cls}`;
           detailEditBtn.style.display = lobby.can_edit_settings ? 'inline-flex' : 'none';
           const roomButton = document.getElementById('enter-table');
-          roomButton.hidden = lobby.game_style !== 'remote' && !lobby.guest_room_enabled;
+          const ready=cars?.ready(lobby.id);
+          websites?.show(lobby,cars?.visit(),ready);
+          cars?.renderRoles(lobby.id);
+          roomButton.hidden = lobby.game_style==='website' || (cars?.at(lobby.id) && !ready) || (lobby.game_style !== 'remote' && !lobby.guest_room_enabled);
           roomButton.textContent = lobby.game_style === 'remote' ? 'Open station room' : 'Join station voice & chat';
           renderVisibleServices(lobby);
           billingState.config = { ...lobby.billing_summary, summary: lobby.billing_summary };
@@ -7105,6 +7126,10 @@
           lobbyDescInput.value = lobby?.description || '';
           lobbyVisibilityInput.value = lobby?.is_public ? 'public' : 'private';
           lobbyStyleInput.value = lobby?.game_style || 'remote';
+          document.getElementById('website-url').value=lobby?.website?.url || '';
+          document.getElementById('website-embed').checked=!!lobby?.website?.embed;
+          document.getElementById('website-callback').value=lobby?.website?.callback || '';
+          document.getElementById('website-client-id').textContent=lobby?'Client ID: station-'+lobby.id:'';
           lobbyAllowSpawnInput.checked = lobby ? (lobby.game_listeners || []).includes('spawn_player') : true;
           updateSpawnToggleVisibility();
 
@@ -7192,6 +7217,10 @@
         }
 
         // Auto-save lobby fields on change (supports offline mode)
+        function websiteConfig(){
+          if(lobbyStyleInput.value!=='website')return null;
+          return {url:document.getElementById('website-url').value.trim(),embed:document.getElementById('website-embed').checked,callback:document.getElementById('website-callback').value.trim()};
+        }
         async function autoSaveLobby() {
           if (!state.manageLobby) return;
           const lobbyId = state.manageLobby.id;
@@ -7201,6 +7230,7 @@
             name: lobbyNameInput.value,
             description: lobbyDescInput.value || null,
             game_style: style,
+            website: websiteConfig(),
             allow_spawn_players: allowSpawn,
           };
           // Mirror server-derived fields locally for immediate UI feedback
@@ -7230,13 +7260,13 @@
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(body),
             });
-            if (resp.status === 402) {
+            if (resp.status === 402 || resp.status===422) {
               const problem = await resp.json();
               const saved = await fetchLobbyDetail(lobbyId);
               state.manageLobby = saved;
               if (state.currentLobby?.id === lobbyId) { state.currentLobby = saved; renderLobbyDetail(); }
               populateLobbyForm(saved);
-              lobbyMessage.textContent = problem.detail;
+              lobbyMessage.textContent = typeof problem.detail==='string'?problem.detail:problem.detail[0]?.msg || 'Invalid settings.';
               return;
             }
             if (!resp.ok) throw new Error(await resp.text());
@@ -7272,7 +7302,8 @@
         lobbyNameInput.addEventListener('blur', () => { if (state.manageLobby) autoSaveLobby(); });
         lobbyDescInput.addEventListener('blur', () => { if (state.manageLobby) autoSaveLobby(); });
         lobbyVisibilityInput.addEventListener('change', () => { if (state.manageLobby) autoSaveLobby(); });
-        lobbyStyleInput.addEventListener('change', () => { updateSpawnToggleVisibility(); if (state.manageLobby) autoSaveLobby(); });
+        lobbyStyleInput.addEventListener('change', () => { updateSpawnToggleVisibility(); if (state.manageLobby && (lobbyStyleInput.value!=='website' || websiteConfig().url)) autoSaveLobby(); });
+        for(const id of ['website-url','website-embed','website-callback'])document.getElementById(id).addEventListener('change',()=>{if(state.manageLobby)autoSaveLobby();});
         lobbyAllowSpawnInput.addEventListener('change', () => { if (state.manageLobby) autoSaveLobby(); });
 
         // For new lobbies, create on first field blur if name is filled
@@ -7281,6 +7312,9 @@
           // Only used for creating new lobbies now
           if (state.manageLobby) return;  // Already exists, auto-save handles updates
           if (!state.authToken) return;
+          if(!lobbyNameInput.value.trim() && lobbyStyleInput.value==='website'){
+            try{lobbyNameInput.value=new URL(websiteConfig().url).hostname;}catch{}
+          }
           if (!lobbyNameInput.value.trim()) {
             lobbyMessage.textContent = 'Enter a station name';
             return;
@@ -7291,6 +7325,7 @@
             description: lobbyDescInput.value || null,
             is_public: lobbyVisibilityInput.value === 'public',
             game_style: lobbyStyleInput.value,
+            website: websiteConfig(),
             allow_spawn_players: lobbyAllowSpawnInput.checked,
           };
           try {
@@ -7302,7 +7337,7 @@
             if (!resp.ok) throw new Error(await resp.text());
             const created = await resp.json();
             lobbyMessage.textContent = 'Station created. Key copied to clipboard.';
-            copyText(created.access_key, 'Station key copied');
+            if(created.game_style==='website')lobbyMessage.textContent='Station created.';else copyText(created.access_key, 'Station key copied');
             const detail = await fetchLobbyDetail(created.id);
             state.manageLobby = detail;
             populateLobbyForm(detail);

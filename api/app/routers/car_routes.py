@@ -1,4 +1,6 @@
 """Social cars coordinate station selection without delegating account permissions."""
+from app.models import StationOptions, StationVisit
+from app.station_options import new_visit, role_state
 import secrets
 from datetime import datetime, timedelta
 from typing import Literal
@@ -24,7 +26,13 @@ class DeviceInput(BaseModel):
     capabilities: list[Literal["camera", "microphone", "gamepad"]] = Field(max_length=3)
 
 
+class RoleChoice(BaseModel):
+    role: str | None = Field(None,max_length=48)
+    visit: str = Field(max_length=64)
+
+
 class Requirements(BaseModel):
+    roles: list[str] | None = Field(None,max_length=16)
     requirements: list[str] = Field(max_length=7)
 
 
@@ -72,6 +80,8 @@ async def station_access(db, ids, stations):
         LobbyMembership.user_id.in_(ids), LobbyMembership.lobby_id.in_(station_ids))))}
     rules = dict((await db.execute(select(StationEntryRule.station_id, StationEntryRule.requirements)
                                   .where(StationEntryRule.station_id.in_(station_ids)))).all())
+    seats = dict((await db.execute(select(StationOptions.station_id,StationOptions.roles)
+                      .where(StationOptions.station_id.in_(station_ids)))).all())
     devices = set()
     if any(rules.values()):
         reports = await db.scalars(select(DeviceReport.capabilities).where(DeviceReport.user_id.in_(ids),
@@ -85,9 +95,10 @@ async def station_access(db, ids, stations):
         sponsored = station.owner_id in ids or roles.get((station.id,host)) == "editor"
         private = not station.is_public and not sponsored and "joiner" in member_roles
         missing = sorted(set(rules.get(station.id, [])) - member_roles - devices)
-        result[station.id] = {"allowed": not (private or missing or station.is_deleted),
+        short = len(seats.get(station.id,[]) or [])-len(ids)
+        result[station.id] = {"allowed": not (private or missing or short>0 or station.is_deleted),
                               "reason": "A rider needs access to this private station." if private else
-                              ("Car needs " + ", ".join(missing) if missing else "")}
+                              ("Car needs " + ", ".join(missing) if missing else f"Car needs {short} more rider(s) to fill the station roles." if short>0 else "")}
     return result
 
 
@@ -99,6 +110,7 @@ async def admit(db, uid, station):
 
 
 async def reset_trip(db, drivers):
+    await db.execute(delete(StationVisit).where(StationVisit.driver_id.in_(drivers)))
     await db.execute(delete(CarProposal).where(CarProposal.driver_id.in_(drivers)))
     await db.execute(delete(CarNavigation).where(CarNavigation.driver_id.in_(drivers)))
 
@@ -111,6 +123,10 @@ async def passenger_departed(db, driver):
         _, remaining = await occupants(db, driver)
         if not station or not (await station_access(db, remaining, [station]))[station.id]["allowed"]:
             await db.delete(nav)
+            await db.execute(delete(StationVisit).where(StationVisit.driver_id==driver))
+        else:
+            visit=await db.get(StationVisit,driver)
+            if visit: visit.claims={r:u for r,u in visit.claims.items() if u in remaining}
 
 
 def pair(a,b):
@@ -146,7 +162,9 @@ def car_router(gw):
             if candidate and not candidate.is_deleted:
                 pending = {"ballot":proposal.ballot, "station":candidate.id, "name":candidate.name,
                            "by":proposal.proposed_by, "approvals":proposal.approvals}
-        return {"proposal":pending,"me":user.id,"driver":driver,"members":[{"id":i,"name":names[i]} for i in ids],
+        roles=await role_state(db,driver,ids,destination) if destination else None
+        visit=await db.get(StationVisit,driver) if destination else None
+        return {"station_roles":roles,"visit":visit.visit_id if visit and visit.station_id==destination else None,"proposal":pending,"me":user.id,"driver":driver,"members":[{"id":i,"name":names[i]} for i in ids],
                 "friends":[{**f,"name":names[f["id"]]} for f in friends],
                 "invites":[{"id":i,"name":names[i]} for i in invites],"invited":invited,
                 "station":destination,"browse":nav.browse if nav else "", "revision":nav.revision if nav else 0}
@@ -260,6 +278,8 @@ def car_router(gw):
             row=await db.get(CarNavigation,driver)
             if row is None:
                 row=CarNavigation(driver_id=driver,revision=0);db.add(row)
+            await db.execute(delete(StationVisit).where(StationVisit.driver_id==driver))
+            db.add(new_visit(driver,station.id))
             row.station_id=station.id;row.browse="";row.revision+=1
             await db.flush()
             await db.delete(proposal)
@@ -276,19 +296,54 @@ def car_router(gw):
         await db.commit()
         return {"ok":True}
 
+    @router.put("/stations/{sid}/my-role")
+    async def claim(sid:int, body:RoleChoice, user=Depends(gw.get_current_user), db=Depends(gw.get_session)):
+        await serialize(db)
+        driver,ids=await occupants(db,user.id)
+        visit=await db.get(StationVisit,driver)
+        nav=await db.get(CarNavigation,driver)
+        if not nav or nav.station_id!=sid or not visit or visit.station_id!=sid or visit.visit_id!=body.visit:
+            raise HTTPException(409,"Your station visit changed.")
+        station=await db.get(Lobby,sid)
+        await admit(db,user.id,station)
+        current=await role_state(db,driver,ids,sid)
+        if body.role is not None:
+            if body.role not in current["roles"]: raise HTTPException(422,"Unknown station role.")
+            if current["claims"].get(body.role,user.id)!=user.id: raise HTTPException(409,"Another rider claimed this role.")
+        claims={r:u for r,u in current["claims"].items() if u!=user.id}
+        if body.role: claims[body.role]=user.id
+        visit.claims=claims
+        await db.commit()
+        return {"ok":True}
+
     @router.get("/stations/{sid}/entry")
     async def get_rule(sid:int,user=Depends(gw.get_current_user),db=Depends(gw.get_session)):
         await gw.settings_lobby(db,sid,user.id)
         row=await db.get(StationEntryRule,sid)
-        return {"requirements":row.requirements if row else []}
+        options=await db.get(StationOptions,sid)
+        return {"requirements":row.requirements if row else [],"roles":options.roles if options else []}
 
     @router.put("/stations/{sid}/entry")
     async def set_rule(sid:int,body:Requirements,user=Depends(gw.get_current_user),db=Depends(gw.get_session)):
         await gw.settings_lobby(db,sid,user.id)
+        await serialize(db)
         if set(body.requirements)-REQUIREMENTS: raise HTTPException(422,"Unknown station requirement.")
         row=await db.get(StationEntryRule,sid)
         if row is None:
-            row=StationEntryRule(station_id=sid);db.add(row)
+            row=StationEntryRule(station_id=sid,requirements=[]);db.add(row)
+        if body.roles is not None:
+            roles=[r.strip() for r in body.roles]
+            if any(not r or len(r)>48 for r in roles) or len({r.casefold() for r in roles})!=len(roles):
+                raise HTTPException(422,"Use unique role names of 1 to 48 characters.")
+            options=await db.get(StationOptions,sid)
+            if not options:
+                options=StationOptions(station_id=sid);db.add(options)
+            options.roles=roles
+            # Existing destinations from before visit tracking need a claimable visit.
+            for driver in await db.scalars(select(CarNavigation.driver_id).where(CarNavigation.station_id==sid)):
+                visit=await db.get(StationVisit,driver)
+                if not visit: db.add(new_visit(driver,sid))
+                else: visit.claims={r:u for r,u in visit.claims.items() if r in roles}
         row.requirements=sorted(set(body.requirements))
         await db.commit()
         return {"requirements":row.requirements}

@@ -61,6 +61,21 @@ export function installCars({request,token,go,search,refreshStations,editing}){
     });
     el('car-friends').replaceChildren(...rows);
   }
+  function renderRoles(station){
+    const box=el('station-role-choices'),data=car?.station_roles;
+    box.hidden=car?.station!==station || !data?.roles.length;
+    if(box.hidden)return;
+    const choose=async role=>{
+      try{await api('/stations/'+station+'/my-role','PUT',{role,visit:car.visit});el('station-role-status').textContent='';}
+      catch(e){el('station-role-status').textContent=e.message;}
+      await sync(true);
+    };
+    el('station-role-buttons').replaceChildren(...data.roles.map(role=>{
+      const uid=data.claims[role],mine=uid===car.me;
+      const b=button(mine?role+' · Release':uid?role+' · '+car.members.find(m=>m.id===uid)?.name:'Claim '+role,()=>choose(mine?null:role));
+      b.disabled=!!uid&&!mine;return b;
+    }));
+  }
   async function sync(force=false){
     const t=token();
     el('car-open').hidden=!t;
@@ -71,8 +86,8 @@ export function installCars({request,token,go,search,refreshStations,editing}){
     try{
       await report();const next=await api('/car');if(token()!==t || version!==syncVersion)return;
       const prior=car;car=next;const sig=JSON.stringify(next);
-      if(sig!==signature){signature=sig;render();}
-      const view=[next.driver,next.revision,next.station,next.browse].join('/');
+      if(sig!==signature){signature=sig;render();if(next.station)renderRoles(next.station);}
+      const view=[next.driver,next.revision,next.station,next.visit,next.station_roles?.ready,next.browse].join('/');
       if(lastView!==view){
         lastView=view;
         if(next.station){panel.close();await go(next.station);}
@@ -106,18 +121,19 @@ export function installCars({request,token,go,search,refreshStations,editing}){
     const data=await api('/stations/'+station.id+'/entry');
     if(editing()?.id!==station.id)return;
     choices.forEach(box=>box.checked=data.requirements.includes(box.value));
+    el('station-play-roles').value=(data.roles||[]).join('\n');
     rules.dataset.sid=station.id;rules.hidden=false;el('rule-status').textContent='';
   }
   rules.onsubmit=async e=>{
     e.preventDefault();const id=Number(rules.dataset.sid);if(!id||editing()?.id!==id)return;
-    try{await api('/stations/'+id+'/entry','PUT',{requirements:choices.filter(c=>c.checked).map(c=>c.value)});el('rule-status').textContent='Saved';refreshStations();await sync(true);}
+    try{await api('/stations/'+id+'/entry','PUT',{requirements:choices.filter(c=>c.checked).map(c=>c.value),roles:el('station-play-roles').value.split(/\r?\n/).map(r=>r.trim()).filter(Boolean)});el('rule-status').textContent='Saved';refreshStations();await sync(true);}
     catch(e){el('rule-status').textContent=e.message;}
   };
   const updateDevices=()=>{lastDevice=0;sync();};
   navigator.mediaDevices?.addEventListener('devicechange',updateDevices);
   window.addEventListener('gamepadconnected',updateDevices);window.addEventListener('gamepaddisconnected',updateDevices);
   setInterval(()=>sync(),4000);sync();
-  return {sync,settings,group:()=>car?.members.length>1,at:id=>car?.station===id,
+  return {sync,settings,renderRoles,visit:()=>car?.visit,ready:id=>car?.station===id && car?.station_roles?.ready!==false,group:()=>car?.members.length>1,at:id=>car?.station===id,
     async choose(id){
       if(car?.station===id && !car.proposal){await go(id);return;}
       await navigate({station_id:id});

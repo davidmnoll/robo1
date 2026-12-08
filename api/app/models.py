@@ -471,3 +471,31 @@ class StationEntryRule(Base):
     __tablename__ = "station_entry_rules"
     station_id = Column(Integer, ForeignKey("lobbies.id"), primary_key=True)
     requirements = Column(JSON, nullable=False)
+
+class StationOptions(Base):
+    __tablename__ = "station_options"
+    station_id = Column(Integer, ForeignKey("lobbies.id"), primary_key=True)
+    website = Column(JSON, nullable=True)
+    roles = Column(JSON, nullable=False, default=list)
+
+
+class StationVisit(Base):
+    __tablename__ = "station_visits"
+    driver_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    station_id = Column(Integer, ForeignKey("lobbies.id"), nullable=False)
+    visit_id = Column(String(64), nullable=False)
+    claims = Column(JSON, nullable=False, default=dict)
+
+
+class StationAuthorization(Base):
+    __tablename__ = "station_authorizations"
+    request_id = Column(String(64), primary_key=True)
+    station_id = Column(Integer, ForeignKey("lobbies.id"), nullable=False)
+    callback = Column(String(2048), nullable=False)
+    challenge = Column(String(43), nullable=False)
+    state = Column(String(512), nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    visit_id = Column(String(64), nullable=True)
+    code_hash = Column(String(64), nullable=True, unique=True)
+    token_hash = Column(String(64), nullable=True, unique=True)
+    expires = Column(DateTime, nullable=False,index=True)
