@@ -1,0 +1,15 @@
+# Desktop DOM games
+
+Yahtzee is the first desktop-hosted game. Choose **DOM game (Yahtzee)** when creating the lobby, then connect Virtual Lobby with its lobby key. Open **Play Yahtzee** in the web dashboard. Under **Edit Lobby → Lobby access**, save a public or password-protected invitation and copy its link. Guests enter a display name. They can use voice and lobby chat without an account.
+
+## Game logic
+
+`Yahtzee.ts` defines a serializable game state, an action reducer, and a view for each participant. The reducer verifies whose turn it is and what moves are legal before updating state. The view returns keyed text and button nodes with stable IDs. Each participant receives their own view, so a spectator can see the dice without receiving enabled scoring buttons.
+
+`TableHost.ts` owns the state and revision counter. It persists accepted moves on the desktop, compares each participant's new view with their previous view, and sends changed nodes, removed IDs, and ordering changes. For another game, start with its state, reducer, and per-player render function. Keep dice rolls, scoring, and turn validation on the host.
+
+## Transport
+
+The browser uses an ordered, reliable WebRTC data channel to the gateway. The gateway attaches the authenticated participant identity and relays events to the desktop over its existing lobby WebSocket. Desktop updates return along the same path. The browser renders a small set of supported elements using text content. Game scripts and HTML never cross the connection.
+
+A click carries the button ID and last displayed revision. The host sends a snapshot on join, reconnect, or revision mismatch. Lobby audio is mixed at the gateway with each listener's own voice excluded. Voice and chat continue if the game host disconnects. The scorecard resumes when the same desktop profile reconnects. **New game** on the host clears the scorecard and seats.

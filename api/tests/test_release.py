@@ -125,6 +125,32 @@ class ReleaseChecks(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(denied.exception.status_code, 403)
             await gw.delete_lobby_capability_endpoint(lid, svc["service_id"], self.owner, db)
 
+    async def test_editor_guest_access_and_revocation(self):
+        from app.routers.table_routes import Access, Guest, Offer, TableRooms, create_table_router
+        from starlette.requests import Request
+        routes = {r.name: r.endpoint for r in create_table_router(gw, TableRooms()).routes}
+        request = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 1234)})
+        async with self.sessions() as db:
+            lid = self.lobby.id
+            with self.assertRaises(HTTPException) as denied:
+                await routes["save_access"](lid, Access(mode="public"), self.other, db)
+            self.assertEqual(denied.exception.status_code, 403)
+            await gw.assign_lobby_role(lid, gw.LobbyMemberIn(email=self.other.email, role="editor"), self.owner, db)
+            invitation = await routes["save_access"](lid, Access(mode="password", password="join-test"), self.other, db)
+            code = invitation["code"]
+            with self.assertRaises(HTTPException) as denied:
+                await routes["join"](code, Guest(name="Guest", password="wrong"), request, db)
+            self.assertEqual(denied.exception.status_code, 403)
+            joined = await routes["join"](code, Guest(name="Guest", password="join-test"), request, db)
+            bearer = "Bearer " + joined["token"]
+            with self.assertRaises(HTTPException):
+                await gw.get_current_user(bearer, db)
+            self.assertFalse((await db.get(gw.Lobby, lid)).is_public)
+            await routes["save_access"](lid, Access(mode="private"), self.other, db)
+            with self.assertRaises(HTTPException) as denied:
+                await routes["offer"](lid, Offer(sdp="unused"), request, bearer, db)
+            self.assertEqual(denied.exception.status_code, 403)
+
     async def test_wallet_confirmation(self):
         async with self.sessions.begin() as db:
             db.add(gw.UserWallet(user_id=self.owner.id, stripe_customer_id="cus_fixture"))

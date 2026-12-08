@@ -412,3 +412,11 @@ class LobbyMediaGraph(Base):
     graph_json = Column(JSON, nullable=False, default=dict)
     resolved_routes_json = Column(JSON, nullable=False, default=dict)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
+class LobbyInvite(Base):
+    __tablename__ = "lobby_invites"
+
+    lobby_id = Column(Integer, ForeignKey("lobbies.id"), primary_key=True)
+    code = Column(String(64), nullable=False, unique=True)
+    password_hash = Column(String(255), nullable=True)

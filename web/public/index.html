@@ -244,6 +244,7 @@
 
           <div data-panel="lobby" class="view active">
             <div class="lobby-content">
+            <button id="enter-table" type="button" hidden>Play Yahtzee</button>
             <div id="detail-capabilities" hidden></div>
             <div id="detail-robots" class="robot-grid"></div>
             <!-- Stripe Session Checkout Modal -->
@@ -408,7 +409,7 @@
             <select id="lobby-style">
               <option value="remote">Remote (external robots)</option>
               <option value="raycast">Raycast (first-person world)</option>
-              <option value="dom" disabled>DOM (coming soon)</option>
+              <option value="dom">DOM game (Yahtzee)</option>
             </select>
             <label id="spawn-toggle-row" style="display:none;align-items:center;gap:0.5rem;margin-top:0.5rem;">
               <input type="checkbox" id="lobby-allow-spawn">
@@ -468,6 +469,13 @@
             </form>
             <div id="member-list"></div><p id="member-message" role="status"></p>
           </section>
+          <form id="guest-access-form" class="telemetry-panel" hidden>
+            <label for="guest-access-mode">Lobby access</label>
+            <select id="guest-access-mode"><option value="private">Private</option><option value="public">Public · guests welcome</option><option value="password">Public · password required</option></select>
+            <label id="guest-password-label" hidden>Guest password<input id="guest-access-password" type="password" autocomplete="new-password" maxlength="128" placeholder="Enter or replace password"></label>
+            <button>Save access</button><button id="guest-invite-copy" type="button" class="secondary" hidden>Copy guest invite</button>
+            <span id="guest-access-msg" role="status"></span>
+          </form>
           <div id="lobby-management-settings" hidden>
             <!-- Published Lobby Capabilities (delivery, inspection, fpv_exploration, etc.) -->
             <div id="lobby-services-panel">
@@ -666,6 +674,17 @@
       </section>
     </main>
 
+    <dialog id="table-room">
+      <header><button id="table-exit" type="button" aria-label="Leave lobby">←</button><strong id="table-title"></strong>
+        <button id="table-fullscreen" type="button" aria-label="Toggle fullscreen">⤢</button></header>
+      <p id="table-status" role="status"></p>
+      <form id="table-join" hidden><label>Your name<input id="table-guest-name" required maxlength="40" autocomplete="nickname"></label>
+        <label id="table-guest-password-label" hidden>Lobby password<input id="table-guest-password" type="password" autocomplete="current-password"></label><button>Join lobby</button></form>
+      <div id="table-play" hidden><div id="table-board"></div><footer><button id="table-mic" type="button" aria-pressed="false">Mic off</button>
+        <button id="table-rejoin" type="button" class="ghost">Reconnect</button><details><summary>Lobby chat</summary>
+          <div id="table-chat-log" role="log"></div><form id="table-chat-form"><input id="table-chat-input" aria-label="Chat message" maxlength="1000" placeholder="Message the lobby"><button>Send</button></form>
+        </details></footer><audio id="table-audio" autoplay></audio></div>
+    </dialog>
     <!-- Wallet, Test Faucet, Top-Up & Subscriptions Modal -->
     <div id="wallet-modal" hidden style="position:fixed;inset:0;z-index:1300;background:rgba(2,6,23,0.78);display:none;align-items:center;justify-content:center;padding:1rem;overflow-y:auto;">
       <div class="arena-dialog" style="width:100%;max-width:620px;max-height:90vh;overflow-y:auto;display:grid;gap:0.9rem;">
@@ -883,6 +902,7 @@
       </div>
     </div>
 
+      <script type="module" src="./js/tableRoom.js"></script>
       <script type="module" src="./js/mediaGraphEditor.js"></script>
       <script type="module" src="./js/streamingModal.js"></script>
       <script>
@@ -1524,6 +1544,9 @@
           detailView.hidden = view !== 'detail';
           manageView.hidden = view !== 'manage';
           const owner = editingLobby();
+          if(view==='manage') tableRoom?.settings(owner).catch(console.warn);
+          lobbyVisibilityInput.closest('form').querySelector('label[for=lobby-visibility]').hidden=!!owner;
+          lobbyVisibilityInput.hidden=!!owner;
           document.getElementById('lobby-management-settings').hidden = !owner;
           document.querySelector('.manage-columns').hidden = Boolean(owner && !owner.is_owner);
           document.getElementById('lobby-members').hidden = !owner?.is_owner;
@@ -1553,6 +1576,11 @@
           }
         }
 
+        let tableRoom;
+        window.addEventListener('DOMContentLoaded', () => {
+          tableRoom=window.installTableRoom({api:apiBase, token:()=>state.authToken, editing:editingLobby, copy:copyText, ice:fetchIceServers});
+          document.getElementById('enter-table').onclick=()=>tableRoom.play(state.currentLobby);
+        });
         const lobbyFilters = {
           q: '',
           serviceTypes: new Set(),
@@ -1865,6 +1893,9 @@
           detailRosStatus.textContent = statusInfo.label;
           detailRosStatus.className = `status ${statusInfo.cls}`;
           detailEditBtn.style.display = lobby.can_edit_settings ? 'inline-flex' : 'none';
+          const roomButton = document.getElementById('enter-table');
+          roomButton.hidden = lobby.game_style !== 'dom' && !lobby.guest_room_enabled;
+          roomButton.textContent = lobby.game_style === 'dom' ? 'Play Yahtzee' : 'Join lobby voice & chat';
           renderVisibleServices(lobby);
           billingState.config = { ...lobby.billing_summary, summary: lobby.billing_summary };
           if (billingState.lobbyId !== lobby.id) billingState.userSessions = [];
@@ -4189,6 +4220,7 @@
         function renderLobbyRobots() {
           const lobby = state.currentLobby;
           detailRobots.innerHTML = '';
+          if (lobby?.game_style === 'dom') return;
 
           const hasBots = lobby?.bots?.length > 0;
           const hasVirtualPlayers = lobby?.virtual_players?.length > 0;
@@ -7121,7 +7153,6 @@
           const body = {
             name: lobbyNameInput.value,
             description: lobbyDescInput.value || null,
-            is_public: lobbyVisibilityInput.value === 'public',
             game_style: style,
             allow_spawn_players: allowSpawn,
           };

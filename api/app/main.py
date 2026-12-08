@@ -11,6 +11,7 @@ import time as _time
 import urllib.parse
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
+from fractions import Fraction
 from enum import Enum
 from typing import Annotated, Any, Dict, Literal, Optional, Set, TypeVar
 
@@ -229,6 +230,7 @@ from app.models import (
     Lobby,
     LobbyBillingConfig,
     LobbyMembership,
+    LobbyInvite,
     RestrictedLobbyService,
     LobbyMediaGraph,
     MediaPipe,
@@ -1746,6 +1748,7 @@ class GroupAudioRelayTrack(AudioStreamTrack):
 
         frame = AudioFrame.from_ndarray(stereo.reshape(1, -1), format="s16", layout="stereo")
         frame.sample_rate = self.sample_rate
+        frame.time_base = Fraction(1, self.sample_rate)
         frame.pts = self._pts
         self._pts += self.SAMPLES_PER_FRAME
 
@@ -2336,6 +2339,7 @@ class BotOut(BaseModel):
 
 class LobbyDetailOut(LobbyOut):
     can_edit_settings: bool = False
+    guest_room_enabled: bool = False
     bots: list[BotOut]
     virtual_players: list["VirtualPlayerOut"] = []
     ui_controls: list[dict[str, Any]] = []
@@ -2808,6 +2812,9 @@ async def create_lobby(
         game_listeners=listeners,
     )
     session.add(lobby)
+    if lobby.is_public:
+        await session.flush()
+        session.add(LobbyInvite(lobby_id=lobby.id, code=secrets.token_urlsafe(24)))
     await session.commit()
     await session.refresh(lobby)
     lobby.owner = current_user
@@ -2925,6 +2932,7 @@ async def get_lobby_detail(
     detail = lobby_detail_to_out(lobby, current_user)
     role = await lobby_role(session, lobby, current_user.id)
     detail.can_edit_settings = role in ("owner", "editor")
+    detail.guest_room_enabled = await session.get(LobbyInvite, lobby_id) is not None
     detail.published_capabilities = await role_services(session, lobby_id, role)
     return detail
 
@@ -2945,7 +2953,7 @@ async def update_lobby(
         lobby.name = payload.name.strip()
     if payload.description is not None:
         lobby.description = payload.description
-    if payload.is_public is not None:
+    if payload.is_public is not None and not await session.get(LobbyInvite, lobby_id):
         lobby.is_public = payload.is_public
     if payload.game_style is not None:
         lobby.game_style = payload.game_style
@@ -5434,6 +5442,9 @@ async def _settle_media_pipe(
     )
 
 
+from app.routers.table_routes import TableRooms, create_table_router
+table_rooms = TableRooms()
+app.include_router(create_table_router(sys.modules[__name__], table_rooms))
 app.include_router(create_wallet_router(sys.modules[__name__]))
 app.include_router(create_streaming_router(sys.modules[__name__]))
 app.include_router(create_media_pipes_router(sys.modules[__name__]))
@@ -7307,6 +7318,8 @@ async def startup_event() -> None:
 
 @app.on_event("shutdown")
 async def shutdown_event() -> None:
+    for peer in list(table_rooms.peers.values()):
+        await table_rooms.close(peer)
     # Stop STUN server
     if hasattr(app.state, "stun_transport") and app.state.stun_transport:
         app.state.stun_transport.close()
@@ -7689,6 +7702,12 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                         await websocket.send_json({"type": "start_stream", "robot": robot})
                 await websocket.send_json({"type": "registered", "robots": robots})
                 logger.info("Bridge %s:%s registered robots: %s", peer[0], peer[1], robots)
+            elif msg_type == "table_update":
+                peer = table_rooms.peers.get(str(message.get("peer")))
+                frame = message.get("frame")
+                if (table_rooms.hosts.get(lobby_id) is websocket and peer and peer.lid == lobby_id and
+                        isinstance(frame, dict) and frame.get("type") in ("snapshot", "patch") and len(json.dumps(frame)) < 60000):
+                    table_rooms.send(peer, frame)
             elif msg_type == "register_virtual_host":
                 # Desktop virtual-lobby app registering as world_host role for this lobby
                 render_video = message.get("render_video", True) is not False
@@ -7747,7 +7766,13 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                 for vp in vps:
                     if render_video and active_robot_streams.get(vp.namespace):
                         await websocket.send_json({"type": "start_stream", "robot": vp.namespace})
-                await websocket.send_json({"type": "registered_virtual_host" if render_video else "registered_virtual_editor", "lobby_id": lobby_id})
+                is_table = bool(lobby_obj and lobby_obj.game_style == "dom" and message.get("dom_host"))
+                hosting = await table_rooms.attach(lobby_id, websocket) if is_table else False
+                await websocket.send_json({"type": "registered_virtual_host" if render_video else "registered_virtual_editor", "lobby_id": lobby_id, "dom_host": hosting})
+                if hosting:
+                    for peer in list(table_rooms.peers.values()):
+                        if peer.lid == lobby_id and peer.channel:
+                            await table_rooms.host_event(peer, "sync")
                 logger.info("Desktop virtual host connected for lobby %s", lobby_id)
             elif msg_type == "attach_role":
                 # Generic role attachment (supports multi-agent obligation fulfillment, e.g. binaural_bot)
@@ -7911,6 +7936,7 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
     finally:
         capability_broker.unsubscribe_prefix(f"{host_conn_id}:")
         capability_broker.detach_conn(host_conn_id)
+        table_rooms.detach(lobby_id, websocket)
         was_editor = websocket in world_editor_sockets
         await unregister_robot_ws(websocket)
         async with command_ws_lock:
@@ -8009,6 +8035,7 @@ async def broadcast_chat_message(lobby_id: int, message: "ChatMessage") -> None:
             "created_at": message.created_at.isoformat(),
         },
     }
+    table_rooms.chat(lobby_id, payload["message"])
     async with chat_lock:
         dead = []
         for ws in chat_subscribers.get(lobby_id, set()):

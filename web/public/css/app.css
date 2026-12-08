@@ -1218,3 +1218,23 @@ input, textarea, select {
 #lobby-management-settings fieldset label { display: inline-flex; align-items: center; gap: .3rem; margin: 0; }
 #lobby-management-settings fieldset input { width: auto; }
 #detail-capabilities:not([hidden]) { display: flex; gap: .4rem; flex-wrap: wrap; }
+
+#table-room { color:var(--text,#f4f4ec);background:#172923;border:1px solid #597465;border-radius:1rem;width:min(54rem,95vw);max-height:93dvh;overflow:auto;padding:clamp(.85rem,2.5vw,2rem); }
+#table-room::backdrop { background:rgb(7 17 15 / .9); }
+#table-room header,#table-room footer { display:flex;align-items:center;gap:.75rem;flex-wrap:wrap; }
+#table-room header strong { flex:1;font-size:1.1rem; }
+#table-room footer { margin-top:1.25rem;border-top:1px solid #52665a;padding-top:.8rem; }
+#table-room [hidden],#guest-access-form[hidden],#guest-access-form [hidden],#enter-table[hidden],#lobby-visibility[hidden] {display:none!important}
+#table-room p:empty {display:none}
+#table-board {margin:1rem auto;max-width:44rem}
+.board-header h2 {font-family:Georgia,serif;font-size:clamp(2rem,6vw,3.8rem);margin:.4rem 0}
+.board-dice,.board-actions,.board-players {display:flex;flex-wrap:wrap;gap:.5rem;margin:.75rem 0}
+.board-dice button {width:clamp(2.5rem,8vw,4rem);aspect-ratio:1;background:#faf1d9;color:#24342e;font-size:1.7rem;border-radius:.65rem}
+.board-dice button[aria-pressed=true] {outline:3px solid #f4aa51;background:#ffdf97}
+.board-dice button:disabled,.board-scores button:disabled {opacity:.85}
+.board-players p {margin:.15rem .5rem .15rem 0}
+.board-scores {display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:.35rem}
+.board-scores button {background:#253e34;color:#f8efdc;border:1px solid #607968;text-align:left}
+#table-chat-log {max-height:10rem;overflow:auto}
+#table-chat-form {display:flex;gap:.5rem}
+#guest-access-form {margin-block:1rem}

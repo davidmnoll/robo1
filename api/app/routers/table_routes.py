@@ -1,0 +1,280 @@
+"""Lobby-scoped invitations and the ordered WebRTC channel to desktop game hosts."""
+import asyncio
+import hashlib
+import json
+import secrets
+import time
+from collections import deque
+from types import SimpleNamespace
+from typing import Literal
+
+from aiortc import RTCPeerConnection, RTCSessionDescription
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from jose import JWTError, jwt
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
+
+from app.models import Lobby, LobbyInvite, User, ChatMessage
+
+
+class Access(BaseModel):
+    mode: Literal["private", "public", "password"]
+    password: str = Field(default="", max_length=128)
+
+
+class Guest(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+    password: str = Field(default="", max_length=128)
+
+
+class Offer(BaseModel):
+    sdp: str = Field(min_length=1, max_length=100000)
+
+
+class TableRooms:
+    def __init__(self):
+        self.hosts = {}
+        self.peers = {}
+        self.mixers = {}
+
+    def send(self, peer, message):
+        if peer.channel and peer.channel.readyState == "open":
+            peer.channel.send(json.dumps(message))
+
+    async def host_event(self, peer, event, **fields):
+        host = self.hosts.get(peer.lid)
+        if host and peer.dom:
+            try:
+                await host.send_json(dict(type="table_event", peer=peer.key, player=peer.player,
+                                          name=peer.name, event=event, **fields))
+            except (RuntimeError, OSError):
+                self.detach(peer.lid, host)
+
+    async def attach(self, lid, ws):
+        if lid in self.hosts and self.hosts[lid] is not ws:
+            return False
+        self.hosts[lid] = ws
+        return True
+
+    def detach(self, lid, ws):
+        if self.hosts.get(lid) is ws:
+            del self.hosts[lid]
+            for peer in self.peers.values():
+                if peer.lid == lid and peer.dom:
+                    self.send(peer, {"type": "waiting"})
+
+    async def close(self, peer):
+        if self.peers.pop(peer.key, None) is None:
+            return
+        if peer.expiry:
+            peer.expiry.cancel()
+        for task in peer.tasks:
+            task.cancel()
+        mixer = self.mixers.get(peer.lid)
+        if mixer:
+            mixer.remove_user(peer.key)
+            if not any(p.lid == peer.lid for p in self.peers.values()):
+                self.mixers.pop(peer.lid, None)
+        try:
+            await self.host_event(peer, "leave")
+        finally:
+            await peer.pc.close()
+
+    def chat(self, lid, payload):
+        for peer in self.peers.values():
+            if peer.lid == lid:
+                self.send(peer, {"type": "chat", "message": payload})
+
+
+def create_table_router(gw, rooms):
+    router = APIRouter()
+    attempts = {}
+
+    def settings(lobby, invite):
+        return {"mode": ("password" if invite.password_hash else "public") if invite else
+                ("public" if lobby.is_public else "private"), "code": invite.code if invite else None}
+
+    @router.get("/api/lobbies/{lid}/guest-access")
+    async def get_access(lid: int, user: User = Depends(gw.get_current_user), db: AsyncSession = Depends(gw.get_session)):
+        lobby = await gw.settings_lobby(db, lid, user.id)
+        return settings(lobby, await db.get(LobbyInvite, lid))
+
+    @router.put("/api/lobbies/{lid}/guest-access")
+    async def save_access(lid: int, body: Access, user: User = Depends(gw.get_current_user), db: AsyncSession = Depends(gw.get_session)):
+        lobby = await gw.settings_lobby(db, lid, user.id)
+        invite = await db.get(LobbyInvite, lid)
+        # Password-protected lobbies use private membership checks on all account APIs.
+        lobby.is_public = body.mode == "public"
+        if body.mode == "private":
+            if invite:
+                await db.delete(invite)
+            invite = None
+        else:
+            if body.mode == "password" and not body.password and not (invite and invite.password_hash):
+                raise HTTPException(422, "Enter a password")
+            if not invite:
+                invite = LobbyInvite(lobby_id=lid, code=secrets.token_urlsafe(24))
+                db.add(invite)
+            if body.mode == "password" and body.password:
+                digest = hashlib.sha256(body.password.encode()).hexdigest()
+                invite.password_hash = await run_in_threadpool(gw.pwd_context.hash, digest)
+                invite.code = secrets.token_urlsafe(24)
+            elif body.mode == "public":
+                invite.password_hash = None
+        await db.commit()
+        for peer in list(rooms.peers.values()):
+            if peer.lid == lid and (peer.guest or not await gw.visible_lobby(lid, peer.account)):
+                await rooms.close(peer)
+        return settings(lobby, invite)
+
+    async def find_invite(db, code):
+        row = (await db.execute(select(LobbyInvite, Lobby).join(Lobby, Lobby.id == LobbyInvite.lobby_id)
+                                .where(LobbyInvite.code == code, Lobby.is_deleted.is_(False)))).first()
+        if not row:
+            raise HTTPException(404, "This invitation is no longer available")
+        return row
+
+    @router.get("/api/invites/{code}")
+    async def describe(code: str, db: AsyncSession = Depends(gw.get_session)):
+        invite, lobby = await find_invite(db, code)
+        return {"name": lobby.name, "password_required": bool(invite.password_hash)}
+
+    @router.post("/api/invites/{code}/join")
+    async def join(code: str, body: Guest, request: Request, db: AsyncSession = Depends(gw.get_session)):
+        invite, lobby = await find_invite(db, code)
+        name = body.name.strip()
+        if not name:
+            raise HTTPException(422, "Enter a display name")
+        if invite.password_hash:
+            key = (code, request.client.host)
+            now = time.monotonic()
+            for old in [k for k,v in attempts.items() if v[-1] < now-60]:
+                del attempts[old]
+            recent = attempts.setdefault(key, deque(maxlen=10))
+            if len(recent) == 10 and recent[0] > now-60:
+                raise HTTPException(429, "Try again in a minute")
+            recent.append(now)
+            digest = hashlib.sha256(body.password.encode()).hexdigest()
+            if not await run_in_threadpool(gw.pwd_context.verify, digest, invite.password_hash):
+                raise HTTPException(403, "Incorrect lobby password")
+        gw.allow_stun_ip(gw._get_client_ip(request))
+        claims = {"kind":"lobby_guest", "invite":code, "lid":lobby.id, "player":"guest-"+secrets.token_hex(12),
+                  "name":name, "exp":int(time.time())+4*3600}
+        return {"token":jwt.encode(claims, gw.settings.secret_key, algorithm=gw.ALGORITHM),
+                "id":lobby.id, "name":lobby.name, "style":lobby.game_style, **gw._get_ice_servers()}
+
+    @router.post("/api/lobbies/{lid}/table/offer")
+    async def offer(lid: int, body: Offer, request: Request, authorization: str = Header(default=""),
+                    db: AsyncSession = Depends(gw.get_session)):
+        try:
+            token = authorization.split(" ", 1)[1]
+            claims = jwt.decode(token, gw.settings.secret_key, algorithms=[gw.ALGORITHM])
+        except (IndexError, JWTError):
+            raise HTTPException(401, "Sign in or rejoin the invitation")
+        lobby = await db.get(Lobby, lid)
+        if not lobby or lobby.is_deleted:
+            raise HTTPException(404, "Lobby unavailable")
+        guest = claims.get("kind") == "lobby_guest"
+        account = None
+        if guest:
+            invite = await db.get(LobbyInvite, lid)
+            if not invite or claims.get("lid") != lid or claims.get("invite") != invite.code:
+                raise HTTPException(403, "Invitation expired")
+            player, name = claims["player"], claims["name"]
+        else:
+            user = await gw.get_current_user(authorization, db)
+            if not await gw.visible_lobby(lid, user.id):
+                raise HTTPException(403, "Lobby is private")
+            account, player, name = user.id, f"user-{user.id}", user.email
+        if sum(p.lid == lid for p in rooms.peers.values()) >= 32:
+            raise HTTPException(429, "Lobby is full")
+        gw.allow_stun_ip(gw._get_client_ip(request))
+        pc = RTCPeerConnection()
+        key = secrets.token_urlsafe(12)
+        peer = SimpleNamespace(pc=pc, key=key, lid=lid, guest=guest, account=account, player=player, name=name,
+                               dom=lobby.game_style=="dom", channel=None, tasks=[], expiry=None)
+        rooms.peers[key] = peer
+        mixer = rooms.mixers.get(lid)
+        if mixer is None:
+            mixer = rooms.mixers[lid] = gw.GroupAudioMixer(f"table-{lid}")
+        pc.addTrack(gw.GroupAudioRelayTrack(mixer, key))
+
+        @pc.on("track")
+        def track_arrived(track):
+            if track.kind == "audio":
+                async def pump():
+                    try:
+                        while True:
+                            mixer.push_frame(key, await track.recv())
+                    finally:
+                        mixer.remove_user(key)
+                peer.tasks.append(asyncio.create_task(pump()))
+
+        @pc.on("connectionstatechange")
+        async def changed():
+            if pc.connectionState in ("failed", "closed"):
+                await rooms.close(peer)
+
+        queue = asyncio.Queue(maxsize=32)
+        async def process():
+            last_chat = 0.0
+            while True:
+                msg = await queue.get()
+                kind = msg.get("type")
+                if kind == "sync":
+                    if lid in rooms.hosts:
+                        await rooms.host_event(peer, "sync")
+                    elif peer.dom:
+                        rooms.send(peer, {"type":"waiting"})
+                elif kind == "action" and isinstance(msg.get("id"), str) and isinstance(msg.get("revision"), int):
+                    await rooms.host_event(peer, "action", action=msg["id"][:80], revision=msg["revision"])
+                elif kind == "chat" and isinstance(msg.get("text"), str) and msg["text"].strip():
+                    now = time.monotonic()
+                    if now - last_chat < 0.5:
+                        continue
+                    last_chat = now
+                    async with gw.AsyncSessionLocal() as session:
+                        line = ChatMessage(lobby_id=lid, user_id=player if guest else str(account),
+                                           user_name=name+" (guest)" if guest else name,
+                                           message_type="text", content=msg["text"].strip()[:1000])
+                        session.add(line)
+                        await session.commit()
+                        await session.refresh(line)
+                        await gw.broadcast_chat_message(lid, line)
+
+        @pc.on("datachannel")
+        def channel_arrived(channel):
+            if channel.label != "table" or peer.channel:
+                channel.close()
+                return
+            peer.channel = channel
+            peer.tasks.append(asyncio.create_task(process()))
+            @channel.on("message")
+            def received(raw):
+                if isinstance(raw, str) and len(raw) <= 4096 and not queue.full():
+                    try:
+                        msg = json.loads(raw)
+                    except ValueError:
+                        return
+                    if isinstance(msg, dict):
+                        queue.put_nowait(msg)
+            @channel.on("close")
+            def closed():
+                asyncio.create_task(rooms.close(peer))
+        try:
+            await pc.setRemoteDescription(RTCSessionDescription(sdp=body.sdp, type="offer"))
+            await pc.setLocalDescription(await pc.createAnswer())
+            peer.expiry = asyncio.get_running_loop().call_later(max(0,claims["exp"]-time.time()),
+                                                                 lambda: asyncio.create_task(rooms.close(peer)))
+            async def abandon_unconnected():
+                await asyncio.sleep(45)
+                if not peer.channel:
+                    asyncio.create_task(rooms.close(peer))
+            peer.tasks.append(asyncio.create_task(abandon_unconnected()))
+            return {"sdp":pc.localDescription.sdp, "type":"answer"}
+        except Exception:
+            await rooms.close(peer)
+            raise HTTPException(400, "Could not negotiate the lobby connection")
+    return router

@@ -1,3 +1,4 @@
+import {TableHost} from './games/TableHost';
 /**
  * API Client
  *
@@ -41,6 +42,7 @@ async function sha256Hex(str: string): Promise<string> {
 }
 
 export class ApiClient {
+  table?: TableHost;
   private apiOrigin: string;
   private lobbyKey: string;
   private worldState: WorldState;
@@ -96,7 +98,7 @@ export class ApiClient {
         settled = true;
 
         // Register as desktop virtual lobby host (attaches `world_host` role)
-        this.send({ type: 'register_virtual_host', render_video: renderVideo });
+        this.send({ type: 'register_virtual_host', dom_host: true, render_video: renderVideo });
 
         // Request full world state (elements + players)
         this.send({ type: 'get_world_state' });
@@ -126,6 +128,9 @@ export class ApiClient {
         const wasConnected = this.connected;
         this.connected = false;
         this.ws = null;
+        this.table=undefined;
+        document.body.classList.remove('hosting-table');
+        document.getElementById('table-host')!.hidden=true;
         this.capHeads.clear();
         this.pendingLocalCreates.clear();
         this.pendingStreams.clear();
@@ -244,6 +249,19 @@ export class ApiClient {
 
   private handleMessage(msg: Record<string, unknown>) {
     const msgType = msg.type as string;
+    if (msgType==='table_event') {this.table?.event(msg);return;}
+    if (msg.dom_host === true && typeof msg.lobby_id==='number') {
+      const panel=document.getElementById('table-host')!;
+      panel.hidden=false;
+      document.body.classList.add('hosting-table');
+      this.table=new TableHost('yahtzee-v1:'+this.apiOrigin+':'+msg.lobby_id, m=>this.send(m),
+        (text,tiles)=>{
+          document.getElementById('table-status')!.textContent=text;
+          const preview=document.getElementById('table-preview')!;
+          preview.replaceChildren(...tiles.map(tile=>{const el=document.createElement(tile.kind==='heading'?'h2':'span');el.textContent=tile.text;el.className='tile-'+tile.group;return el;}));
+        });
+      document.getElementById('table-reset')!.onclick=()=>{if(confirm('Start a new Yahtzee game and clear this scorecard?')) this.table?.reset();};
+    }
     if (msgType !== 'player_state' && msgType !== 'cap') {
       console.log('[ApiClient] Received:', msgType, msg);
     }
