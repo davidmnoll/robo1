@@ -1,3 +1,4 @@
+import {sharedScreen} from './sharedScreen.js';
 // Game rules run on the desktop. The web client understands only keyed text and buttons.
 const groups = ['header','players','dice','actions','scores'];
 class Board {
@@ -75,15 +76,17 @@ export function installTableRoom({api, token, editing, copy, ice}) {
     const sender=pc.addTransceiver('audio',{direction:'sendrecv'}).sender;
     active={pc,dc,sender,mic:null};
     const board=new Board(by('table-board'),send);
-    by('table-board').hidden=room.style!=='dom';
+    const screen=room.style==='screen'?sharedScreen(by('table-board'),send):null;
+    by('table-board').hidden=!['dom','ros','screen'].includes(room.style);
     pc.ontrack=e=>{by('table-audio').srcObject=new MediaStream([e.track]);by('table-audio').play().catch(()=>{});};
     dc.onopen=()=>{status.textContent=room.style==='dom'?'Waiting for the desktop host…':'';send({type:'sync'});};
     dc.onmessage=e=>{if(gen!==generation)return;const msg=JSON.parse(e.data);
       if(msg.type==='snapshot'||msg.type==='patch'){board.frame(msg);status.textContent='';}
+      if(screen && ['waiting','screen_frame','screen_access'].includes(msg.type)){screen(msg);if(msg.type==='screen_access')status.textContent=msg.sharing?(msg.allowed?'You can control this screen':'Viewing shared screen'):'Waiting for a shared screen…';}
       if(msg.type==='waiting'){status.textContent='Waiting for the desktop host…';for(const b of by('table-board').querySelectorAll('button'))b.disabled=true;}
       if(msg.type==='chat'){const line=document.createElement('p');line.textContent=msg.message.user_name+' · '+msg.message.content;const log=by('table-chat-log');log.append(line);if(log.childElementCount>100)log.firstChild.remove();log.scrollTop=log.scrollHeight;}
     };
-    dc.onclose=()=>{if(gen===generation)status.textContent='Disconnected. Rejoin to continue.';};
+    dc.onclose=()=>{if(gen===generation){screen?.({type:'waiting'});status.textContent='Disconnected. Rejoin to continue.';}};
     by('table-rejoin').onclick=()=>connect(room,credential);
     try{
       await pc.setLocalDescription(await pc.createOffer());

@@ -55,6 +55,23 @@ class ReleaseChecks(unittest.IsolatedAsyncioTestCase):
                 rate_card_json=[{"dimension":"time_minute", "unit_price_cents":100}]))
         self.hook = next(r.endpoint for r in create_wallet_router(gw).routes if r.path == "/api/stripe/webhook")
 
+    async def test_desktop_picker_requires_host_permission(self):
+        async with self.sessions.begin() as db:
+            lobby = await db.get(gw.Lobby, self.lobby.id)
+            lobby.game_style = "screen"
+            lobby.is_public = True
+            await db.flush()
+            expected = [{"id": lobby.id, "name": lobby.name, "game_style": "screen"}]
+            self.assertEqual(await gw.desktop_lobbies(self.owner, db), expected)
+            self.assertEqual(await gw.desktop_lobbies(self.other, db), [])
+            member = gw.LobbyMembership(lobby_id=lobby.id, user_id=self.other.id, role="editor")
+            db.add(member)
+            await db.flush()
+            self.assertEqual(await gw.desktop_lobbies(self.other, db), expected)
+            member.role = "pilot"
+            await db.flush()
+            self.assertEqual(await gw.desktop_lobbies(self.other, db), [])
+
     async def test_lobby_scope(self):
         self.assertIsNone(await gw.visible_lobby(self.lobby.id, self.other.id))
         self.assertIsNotNone(await gw.visible_lobby(self.lobby.id, self.owner.id))

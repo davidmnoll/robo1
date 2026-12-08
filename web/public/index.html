@@ -408,6 +408,8 @@
             <label for="lobby-style">Style</label>
             <select id="lobby-style">
               <option value="remote">Remote (external robots)</option>
+              <option value="screen">Screen or window sharing</option>
+              <option value="ros">ROS 2</option>
               <option value="raycast">Raycast (first-person world)</option>
               <option value="dom">DOM game (Yahtzee)</option>
             </select>
@@ -977,7 +979,7 @@
         const lobbyStyleInput = document.getElementById('lobby-style');
         const lobbyAllowSpawnInput = document.getElementById('lobby-allow-spawn');
         const spawnToggleRow = document.getElementById('spawn-toggle-row');
-        const VIRTUAL_GAME_STYLES = ['raycast', 'dom'];
+        const VIRTUAL_GAME_STYLES = ['raycast', 'dom', 'ros', 'screen'];
         function isVirtualStyle(style) { return VIRTUAL_GAME_STYLES.includes(style); }
         function updateSpawnToggleVisibility() {
           spawnToggleRow.style.display = isVirtualStyle(lobbyStyleInput.value) ? 'flex' : 'none';
@@ -1894,8 +1896,8 @@
           detailRosStatus.className = `status ${statusInfo.cls}`;
           detailEditBtn.style.display = lobby.can_edit_settings ? 'inline-flex' : 'none';
           const roomButton = document.getElementById('enter-table');
-          roomButton.hidden = lobby.game_style !== 'dom' && !lobby.guest_room_enabled;
-          roomButton.textContent = lobby.game_style === 'dom' ? 'Play Yahtzee' : 'Join lobby voice & chat';
+          roomButton.hidden = !['dom','ros','screen'].includes(lobby.game_style) && !lobby.guest_room_enabled;
+          roomButton.textContent = ({dom:'Play Yahtzee',ros:'View ROS topic',screen:'Open shared screen'})[lobby.game_style] || 'Join lobby voice & chat';
           renderVisibleServices(lobby);
           billingState.config = { ...lobby.billing_summary, summary: lobby.billing_summary };
           if (billingState.lobbyId !== lobby.id) billingState.userSessions = [];
@@ -4220,7 +4222,7 @@
         function renderLobbyRobots() {
           const lobby = state.currentLobby;
           detailRobots.innerHTML = '';
-          if (lobby?.game_style === 'dom') return;
+          if (['dom','ros','screen'].includes(lobby?.game_style)) return;
 
           const hasBots = lobby?.bots?.length > 0;
           const hasVirtualPlayers = lobby?.virtual_players?.length > 0;

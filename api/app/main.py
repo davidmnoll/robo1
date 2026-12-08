@@ -2235,7 +2235,7 @@ class LobbyOnlineRequest(BaseModel):
 
 # Game styles that are server-simulated "virtual" lobbies (is_virtual=True).
 # "remote" = robots/frames handled by an external machine (relay); not virtual.
-VIRTUAL_GAME_STYLES = {"raycast", "dom"}
+VIRTUAL_GAME_STYLES = {"raycast", "dom", "ros", "screen"}
 
 
 class LobbyCreate(BaseModel):
@@ -2559,6 +2559,16 @@ def _lobby_matches_text(lobby_out: LobbyOut, needle: str) -> bool:
         if isinstance(geo, dict) and geo.get("region"):
             haystack_parts.append(str(geo["region"]))
     return needle in " ".join(haystack_parts).lower()
+
+
+@app.get("/api/desktop/lobbies")
+async def desktop_lobbies(current_user: User = Depends(get_current_user), session: AsyncSession = Depends(get_session)):
+    editable = select(LobbyMembership.lobby_id).where(
+        LobbyMembership.user_id == current_user.id, LobbyMembership.role == "editor")
+    rows = await session.execute(select(Lobby.id, Lobby.name, Lobby.game_style).where(
+        Lobby.is_deleted.is_(False), or_(Lobby.owner_id == current_user.id, Lobby.id.in_(editable)),
+        Lobby.game_style.in_(VIRTUAL_GAME_STYLES)).order_by(Lobby.name, Lobby.id))
+    return [dict(row._mapping) for row in rows]
 
 
 @app.get("/api/lobbies")
@@ -7618,9 +7628,29 @@ async def broadcast_telemetry(robot_id: str, data: Dict[str, Any]) -> None:
 @app.websocket("/api/internal/ws/lobbies")
 async def robot_command_bridge(websocket: WebSocket) -> None:
     api_key = websocket.query_params.get("api_key") or websocket.headers.get("x-api-key", "")
-    async with AsyncSessionLocal() as session:
-        lobby_id = await require_internal_api_key(api_key or "", session)
-    await websocket.accept()
+    account_id = None
+    if websocket.query_params.get("desktop") == "1":
+        await websocket.accept()
+        try:
+            auth = await asyncio.wait_for(websocket.receive_json(), timeout=8)
+            lobby_id = int(auth["lobby"])
+            async with AsyncSessionLocal() as session:
+                account = await get_current_user("Bearer " + auth["token"], session)
+                lobby = await settings_lobby(session, lobby_id, account.id)
+                if lobby.game_style != auth["style"] or lobby.game_style not in VIRTUAL_GAME_STYLES:
+                    raise ValueError("Lobby type changed")
+                account_id = account.id
+                expires = jwt.decode(auth["token"], settings.secret_key, algorithms=[ALGORITHM])["exp"]
+        except (HTTPException, ValueError, TypeError, KeyError, asyncio.TimeoutError, WebSocketDisconnect):
+            try:
+                await websocket.close(code=1008)
+            except RuntimeError:
+                pass
+            return
+    else:
+        async with AsyncSessionLocal() as session:
+            lobby_id = await require_internal_api_key(api_key or "", session)
+        await websocket.accept()
     peer = websocket.client or ("unknown", 0)
     # Use forwarded header if behind reverse proxy, else direct peer IP
     ws_forwarded = websocket.headers.get("x-forwarded-for")
@@ -7641,10 +7671,25 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
         lobby_bridge_websockets[lobby_id].add(websocket)
     connected_lobby_ids.add(lobby_id)
     await broadcast_lobby_connection(lobby_id, True)
+    async def monitor_editor():
+        while True:
+            await asyncio.sleep(5)
+            async with AsyncSessionLocal() as session:
+                current = await session.get(Lobby, lobby_id)
+                if (_time.time() >= expires or not current or current.is_deleted or current.game_style != auth["style"] or
+                        await lobby_role(session, current, account_id) not in ("owner", "editor")):
+                    await websocket.close(code=1008)
+                    return
+    monitor = asyncio.create_task(monitor_editor()) if account_id is not None else None
     try:
         while True:
             message = await websocket.receive_json()
             msg_type = message.get("type")
+            if account_id is not None:
+                allowed = ({"register_virtual_host", "get_world_state", "cap", "webrtc_offer", "player_state", "register_virtual_players", "add_element", "update_element", "remove_element"}
+                           if auth["style"] == "raycast" else {"register_studio", "table_update"})
+                if msg_type not in allowed:
+                    continue
             if msg_type == "register_robots":
                 robots = [value.strip() for value in message.get("robots", []) if value.strip()]
                 async with command_ws_lock:
@@ -7702,13 +7747,34 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                         await websocket.send_json({"type": "start_stream", "robot": robot})
                 await websocket.send_json({"type": "registered", "robots": robots})
                 logger.info("Bridge %s:%s registered robots: %s", peer[0], peer[1], robots)
+            elif msg_type == "register_studio":
+                style = message.get("style")
+                async with AsyncSessionLocal() as session:
+                    lobby = await session.get(Lobby, lobby_id)
+                    matches = lobby and not lobby.is_deleted and lobby.game_style == style
+                if style not in ("dom", "ros", "screen") or not matches:
+                    await websocket.send_json({"type": "studio_error", "detail": "Select the same lobby type in Edit Lobby and on this desktop."})
+                elif not await table_rooms.attach(lobby_id, websocket):
+                    await websocket.send_json({"type": "studio_error", "detail": "Another desktop is already hosting this lobby."})
+                else:
+                    await websocket.send_json({"type": "studio_ready", "lobby_id": lobby_id})
+                    for participant in list(table_rooms.peers.values()):
+                        if participant.lid == lobby_id and participant.channel:
+                            await table_rooms.host_event(participant, "sync")
             elif msg_type == "table_update":
                 peer = table_rooms.peers.get(str(message.get("peer")))
                 frame = message.get("frame")
                 if (table_rooms.hosts.get(lobby_id) is websocket and peer and peer.lid == lobby_id and
-                        isinstance(frame, dict) and frame.get("type") in ("snapshot", "patch") and len(json.dumps(frame)) < 60000):
-                    table_rooms.send(peer, frame)
+                        isinstance(frame, dict) and frame.get("type") in ("snapshot", "patch", "screen_frame", "screen_access") and len(json.dumps(frame)) < 60000):
+                    if frame["type"] != "screen_frame" or (peer.channel and peer.channel.bufferedAmount < 100000):
+                        table_rooms.send(peer, frame)
             elif msg_type == "register_virtual_host":
+                if message.get("style") == "raycast":
+                    async with AsyncSessionLocal() as session:
+                        map_lobby = await session.get(Lobby, lobby_id)
+                        if not map_lobby or map_lobby.game_style != "raycast":
+                            await websocket.send_json({"type":"studio_error","detail":"Select the lobby type configured in Edit Lobby."})
+                            continue
                 # Desktop virtual-lobby app registering as world_host role for this lobby
                 render_video = message.get("render_video", True) is not False
                 async with command_ws_lock:
@@ -7934,6 +8000,8 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
     except WebSocketDisconnect:
         pass
     finally:
+        if monitor:
+            monitor.cancel()
         capability_broker.unsubscribe_prefix(f"{host_conn_id}:")
         capability_broker.detach_conn(host_conn_id)
         table_rooms.detach(lobby_id, websocket)

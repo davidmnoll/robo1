@@ -1,4 +1,4 @@
-import {TableHost} from './games/TableHost';
+import {openHost,type Login} from './DesktopAccount';
 /**
  * API Client
  *
@@ -42,7 +42,7 @@ async function sha256Hex(str: string): Promise<string> {
 }
 
 export class ApiClient {
-  table?: TableHost;
+
   private apiOrigin: string;
   private lobbyKey: string;
   private worldState: WorldState;
@@ -62,6 +62,7 @@ export class ApiClient {
     worldState: WorldState,
     apiBase: string = DEFAULT_API_BASE,
     callbacks: ApiClientCallbacks = {},
+    private account?: Login,
   ) {
     this.apiOrigin = normalizeApiOrigin(apiBase || DEFAULT_API_BASE);
     this.lobbyKey = lobbyKey;
@@ -71,8 +72,8 @@ export class ApiClient {
 
   async fetchIceServers(): Promise<RTCIceServer[]> {
     try {
-      const resp = await fetch(`${this.apiOrigin}/api/internal/ice-servers`, {
-        headers: { 'x-api-key': this.lobbyKey },
+      const resp = await fetch(this.apiOrigin+(this.account?"/api/ice-servers":"/api/internal/ice-servers"), {
+        headers: this.account?{Authorization:'Bearer '+this.account.token}:{ 'x-api-key': this.lobbyKey },
       });
       if (!resp.ok) return [];
       const data = await resp.json();
@@ -84,31 +85,30 @@ export class ApiClient {
 
   async connect(renderVideo = true): Promise<void> {
     return new Promise((resolve, reject) => {
-      const wsOrigin = this.apiOrigin.replace(/^http/, 'ws');
-      const url = `${wsOrigin}/api/internal/ws/lobbies?api_key=${encodeURIComponent(this.lobbyKey)}`;
-
-      console.log('[ApiClient] Connecting to:', wsOrigin);
-
-      this.ws = new WebSocket(url);
+      this.ws = openHost(this.lobbyKey,this.account);
       let settled = false;
 
       this.ws.onopen = () => {
         console.log('[ApiClient] Connected');
         this.connected = true;
-        settled = true;
 
         // Register as desktop virtual lobby host (attaches `world_host` role)
-        this.send({ type: 'register_virtual_host', dom_host: true, render_video: renderVideo });
+        this.send({ type: 'register_virtual_host', style: "raycast", dom_host: false, render_video: renderVideo });
 
         // Request full world state (elements + players)
         this.send({ type: 'get_world_state' });
 
-        resolve();
+
       };
 
       this.ws.onmessage = (event) => {
         try {
           const msg = JSON.parse(event.data);
+          if (!settled && (msg.type === 'registered_virtual_host' || msg.type === 'registered_virtual_editor')){
+            settled=true;resolve();
+          } else if (!settled && msg.type==='studio_error'){
+            settled=true;reject(Error(msg.detail));this.ws?.close();return;
+          }
           this.handleMessage(msg);
         } catch (e) {
           console.error('[ApiClient] Failed to parse message:', e);
@@ -128,9 +128,6 @@ export class ApiClient {
         const wasConnected = this.connected;
         this.connected = false;
         this.ws = null;
-        this.table=undefined;
-        document.body.classList.remove('hosting-table');
-        document.getElementById('table-host')!.hidden=true;
         this.capHeads.clear();
         this.pendingLocalCreates.clear();
         this.pendingStreams.clear();
@@ -249,19 +246,6 @@ export class ApiClient {
 
   private handleMessage(msg: Record<string, unknown>) {
     const msgType = msg.type as string;
-    if (msgType==='table_event') {this.table?.event(msg);return;}
-    if (msg.dom_host === true && typeof msg.lobby_id==='number') {
-      const panel=document.getElementById('table-host')!;
-      panel.hidden=false;
-      document.body.classList.add('hosting-table');
-      this.table=new TableHost('yahtzee-v1:'+this.apiOrigin+':'+msg.lobby_id, m=>this.send(m),
-        (text,tiles)=>{
-          document.getElementById('table-status')!.textContent=text;
-          const preview=document.getElementById('table-preview')!;
-          preview.replaceChildren(...tiles.map(tile=>{const el=document.createElement(tile.kind==='heading'?'h2':'span');el.textContent=tile.text;el.className='tile-'+tile.group;return el;}));
-        });
-      document.getElementById('table-reset')!.onclick=()=>{if(confirm('Start a new Yahtzee game and clear this scorecard?')) this.table?.reset();};
-    }
     if (msgType !== 'player_state' && msgType !== 'cap') {
       console.log('[ApiClient] Received:', msgType, msg);
     }

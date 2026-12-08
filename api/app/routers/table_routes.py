@@ -194,7 +194,7 @@ def create_table_router(gw, rooms):
         pc = RTCPeerConnection()
         key = secrets.token_urlsafe(12)
         peer = SimpleNamespace(pc=pc, key=key, lid=lid, guest=guest, account=account, player=player, name=name,
-                               dom=lobby.game_style=="dom", channel=None, tasks=[], expiry=None)
+                               screen=lobby.game_style=="screen", dom=lobby.game_style in ("dom", "ros", "screen"), channel=None, tasks=[], expiry=None)
         rooms.peers[key] = peer
         mixer = rooms.mixers.get(lid)
         if mixer is None:
@@ -228,6 +228,8 @@ def create_table_router(gw, rooms):
                         await rooms.host_event(peer, "sync")
                     elif peer.dom:
                         rooms.send(peer, {"type":"waiting"})
+                elif kind == "screen_input" and peer.screen and isinstance(msg.get("input"), dict):
+                    await rooms.host_event(peer, "screen_input", input=msg["input"])
                 elif kind == "action" and isinstance(msg.get("id"), str) and isinstance(msg.get("revision"), int):
                     await rooms.host_event(peer, "action", action=msg["id"][:80], revision=msg["revision"])
                 elif kind == "chat" and isinstance(msg.get("text"), str) and msg["text"].strip():
