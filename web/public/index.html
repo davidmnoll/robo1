@@ -3140,7 +3140,7 @@
           btn.style.display = 'inline-flex';
           if (balEl) balEl.textContent = formatMoneyCents(w.available_cents, w.currency);
           if (modeEl) {
-            const isTest = w.billing_mode === 'test';
+            const isTest = w.billing_mode === 'test' || w.billing_mode === 'sandbox';
             modeEl.hidden = !isTest;
             modeEl.textContent = 'TEST';
           }
@@ -3162,7 +3162,7 @@
           if (!w) return;
 
           const cur = w.currency || 'usd';
-          const isTest = w.billing_mode === 'test';
+          const isTest = w.billing_mode === 'test' || w.billing_mode === 'sandbox';
           if (availEl) availEl.textContent = formatMoneyCents(w.available_cents, cur);
           if (heldEl) heldEl.textContent = formatMoneyCents(w.held_cents, cur);
           if (modeBadge) {

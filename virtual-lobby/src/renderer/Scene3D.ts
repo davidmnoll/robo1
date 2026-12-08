@@ -31,6 +31,7 @@ export class Scene3D {
   private playerMeshes: Map<string, THREE.Group> = new Map();
 
   // Active player for preview window (null = overview)
+  private cameraAngles = new Map<string, { pan: number; tilt: number }>();
   private activePlayer: string | null = null;
 
   constructor(canvas: HTMLCanvasElement, worldState: WorldState) {
@@ -170,15 +171,27 @@ export class Scene3D {
     this.previewCamera.lookAt(0, 0, 0);
   }
 
+  moveCamera(namespace: string, panDelta: number, tiltDelta: number) {
+    if (!Number.isFinite(panDelta) || !Number.isFinite(tiltDelta)) return;
+    const current = this.cameraAngles.get(namespace) || { pan: 0, tilt: 0 };
+    this.cameraAngles.set(namespace, {
+      pan: THREE.MathUtils.clamp(current.pan + panDelta, -90, 90),
+      tilt: THREE.MathUtils.clamp(current.tilt + tiltDelta, -75, 75),
+    });
+  }
+
   private positionFirstPersonCamera(cam: THREE.PerspectiveCamera, player: VirtualPlayer) {
     // 2D (x, y) -> Three.js (x, EYE_HEIGHT, -y)
     // Forward direction at yaw is (cos(yaw), 0, -sin(yaw))
     const px = player.x;
     const pz = -player.y;
-    const fx = Math.cos(player.yaw);
-    const fz = -Math.sin(player.yaw);
+    const angles = this.cameraAngles.get(player.namespace);
+    const yaw = player.yaw + THREE.MathUtils.degToRad(angles?.pan || 0);
+    const pitch = THREE.MathUtils.degToRad(angles?.tilt || 0);
+    const fx = Math.cos(yaw);
+    const fz = -Math.sin(yaw);
     cam.position.set(px, EYE_HEIGHT, pz);
-    cam.lookAt(px + fx, EYE_HEIGHT, pz + fz);
+    cam.lookAt(px + fx, EYE_HEIGHT + Math.tan(pitch), pz + fz);
   }
 
   private syncElements() {

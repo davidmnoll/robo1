@@ -21,6 +21,7 @@ from app.models import (
     LobbyBillingConfig,
     User,
     UserSubscription,
+    UserWallet,
     WalletTransaction,
 )
 
@@ -299,11 +300,11 @@ def create_wallet_router(gw: Any) -> APIRouter:
                 if not cs_id or not uid or amt <= 0 or amt != int(meta.get("amount_cents") or 0):
                     raise HTTPException(status_code=400, detail="Unexpected wallet top-up amount")
                 if uid and amt > 0:
-                    wallet = await gw._get_or_create_wallet(session, uid)
+                    wallet = await session.scalar(select(UserWallet).where(UserWallet.user_id == uid))
+                    if not wallet or not wallet.stripe_customer_id or wallet.stripe_customer_id != obj.get("customer"):
+                        return {"received": True, "credited": False}
                     if obj.get("currency") != wallet.currency or meta.get("currency") != wallet.currency:
                         raise HTTPException(status_code=400, detail="Unexpected wallet top-up currency")
-                    if obj.get("customer") and not wallet.stripe_customer_id:
-                        wallet.stripe_customer_id = str(obj["customer"])
                     credited = await gw._credit_wallet(
                         session,
                         wallet,
@@ -321,6 +322,9 @@ def create_wallet_router(gw: Any) -> APIRouter:
                 )
                 sub = sub_res.scalar_one_or_none()
                 if sub is None and meta.get("user_id") and meta.get("plan_id") in SUBSCRIPTION_PLANS:
+                    wallet = await session.scalar(select(UserWallet).where(UserWallet.user_id == int(meta["user_id"])))
+                    if not wallet or not wallet.stripe_customer_id or wallet.stripe_customer_id != obj.get("customer"):
+                        return {"received": True, "credited": False}
                     plan = SUBSCRIPTION_PLANS[meta["plan_id"]]
                     sub = UserSubscription(
                         user_id=int(meta["user_id"]),

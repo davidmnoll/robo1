@@ -205,6 +205,8 @@ async function startPlayerStream(namespace: string) {
       onControlInput: (data) => {
         if (data?.type === 'joy' && Array.isArray(data.axes)) {
           simulation.setCommandFromJoy(namespace, data.axes);
+        } else if (data?.type === 'camera_ptz') {
+          scene.moveCamera(namespace, data.pan_delta, data.tilt_delta);
         }
       },
       onCapOpen: () => {

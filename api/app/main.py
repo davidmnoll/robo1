@@ -1921,6 +1921,10 @@ class ControlAggregator:
                     logger.debug("ControlAggregator: forwarded %s command for %s",
                                 cmd.get("type"), self.robot_id)
 
+                world = virtual_ns_world.get(self.robot_id)
+                if cmd.get("type") == "camera_ptz" and world is not None:
+                    world.move_camera(self.robot_id, cmd.get("pan_delta", 0), cmd.get("tilt_delta", 0))
+
                 # Broadcast camera_ptz to other users (for ghost joystick display)
                 if cmd.get("type") == "camera_ptz":
                     broadcast_msg = json.dumps({
@@ -6180,13 +6184,13 @@ async def _sync_active_virtual_world_elements(lobby_id: int) -> None:
         return
     async with AsyncSessionLocal() as session:
         elements = await _load_wall_dicts(session, lobby_id)
-    world.set_walls_from_elements(elements, use_default_if_empty=True)
+    world.set_walls_from_elements(elements, use_default_if_empty=False)
 
 
 async def _random_spawn_for_lobby(session: AsyncSession, lobby_id: int) -> tuple[float, float, float]:
     """Pick a random (x, y, yaw) that isn't inside a wall. Used on player create."""
     tmp = VirtualWorld(lobby_id)
-    tmp.set_walls_from_elements(await _load_wall_dicts(session, lobby_id), use_default_if_empty=True)
+    tmp.set_walls_from_elements(await _load_wall_dicts(session, lobby_id), use_default_if_empty=False)
     for _ in range(30):
         x = float(np.random.uniform(-VIRTUAL_SPAWN_HALF_EXTENT, VIRTUAL_SPAWN_HALF_EXTENT))
         y = float(np.random.uniform(-VIRTUAL_SPAWN_HALF_EXTENT, VIRTUAL_SPAWN_HALF_EXTENT))
@@ -6241,7 +6245,7 @@ async def ensure_virtual_source(robot_id: str) -> bool:
                 world = _make_virtual_world_for_lobby(lobby_id)
                 world.set_walls_from_elements(
                     await _load_wall_dicts(session, lobby_id),
-                    use_default_if_empty=True,
+                    use_default_if_empty=False,
                 )
                 # Load all active players in this lobby so players can see each other
                 all_players_res = await session.execute(
@@ -7077,7 +7081,7 @@ def _audit_runtime_configuration() -> list[str]:
 @app.on_event("startup")
 async def startup_event() -> None:
     if not stripe_gateway.is_test_mode and not stripe_gateway.production_ready:
-        raise RuntimeError("Production billing requires live Stripe keys and a webhook signing secret")
+        raise RuntimeError("Production billing requires Stripe keys matching the configured mode and a webhook signing secret")
     cfg_warnings = _audit_runtime_configuration()
     for w in cfg_warnings:
         logger.warning("Startup config check: %s", w)

@@ -194,6 +194,8 @@ class PlayerState:
     # commanded velocities, normalized to [-1, 1], set from joystick
     lin: float = 0.0
     ang: float = 0.0
+    camera_pan: float = 0.0
+    camera_tilt: float = 0.0
     score: int = 0
     nearby_note: Optional[str] = None
 
@@ -297,6 +299,13 @@ class VirtualWorld:
         p = PlayerState(ns=ns, x=x, y=y, yaw=yaw, color=color)
         self.players[ns] = p
         return p
+
+    def move_camera(self, namespace: str, pan: float, tilt: float) -> None:
+        player = self.players.get(namespace)
+        if player is None or not all(isinstance(v, (int, float)) and math.isfinite(v) for v in (pan, tilt)):
+            return
+        player.camera_pan = max(-90, min(90, player.camera_pan + pan))
+        player.camera_tilt = max(-75, min(75, player.camera_tilt + tilt))
 
     def remove_player(self, ns: str) -> None:
         self.players.pop(ns, None)
@@ -525,7 +534,7 @@ def render_view(world: VirtualWorld, ns: str) -> np.ndarray:
     if p is None:
         return buf
 
-    dists, sides = _cast_all_rays(world, p.x, p.y, p.yaw)
+    dists, sides = _cast_all_rays(world, p.x, p.y, p.yaw + math.radians(p.camera_pan))
     # Fisheye correction so flat walls appear straight
     corrected = np.maximum(dists * _COL_COS_REL, 0.05)
 
@@ -553,6 +562,10 @@ def render_view(world: VirtualWorld, ns: str) -> np.ndarray:
             buf[t:b, col, 2] = wall_b[col]
 
     _draw_billboards(world, ns, p, buf, corrected)
+    if p.camera_tilt:
+        offset = round(math.sin(math.radians(p.camera_tilt)) * FRAME_H / 2)
+        rows = np.clip(np.arange(FRAME_H) - offset, 0, FRAME_H - 1)
+        buf = buf[rows]
     return buf
 
 
@@ -591,7 +604,7 @@ def _draw_billboards(
     half_h = FRAME_H / 2.0
 
     for dist, dx, dy, rgb, scale in sprites:
-        rel = math.atan2(dy, dx) - me.yaw
+        rel = math.atan2(dy, dx) - me.yaw - math.radians(me.camera_pan)
         rel = (rel + math.pi) % (2 * math.pi) - math.pi
         if abs(rel) > FOV * 0.6:
             continue

@@ -51,6 +51,7 @@ export class ApiClient {
   // Unified capability goal chain heads & pending FRESH element create reconciliations
   private capHeads: Map<string, string> = new Map();
   private capSendQueue: Promise<void> = Promise.resolve();
+  private pendingStreams = new Set<string>();
   private pendingLocalCreates: Map<string, number> = new Map(); // goalHash -> localId
 
   constructor(
@@ -83,7 +84,7 @@ export class ApiClient {
       const wsOrigin = this.apiOrigin.replace(/^http/, 'ws');
       const url = `${wsOrigin}/api/internal/ws/lobbies?api_key=${encodeURIComponent(this.lobbyKey)}`;
 
-      console.log('[ApiClient] Connecting to:', url);
+      console.log('[ApiClient] Connecting to:', wsOrigin);
 
       this.ws = new WebSocket(url);
       let settled = false;
@@ -126,6 +127,7 @@ export class ApiClient {
         this.ws = null;
         this.capHeads.clear();
         this.pendingLocalCreates.clear();
+        this.pendingStreams.clear();
         if (!settled) {
           settled = true;
           reject(new Error(`WebSocket closed (${event.code}${event.reason ? ': ' + event.reason : ''})`));
@@ -277,6 +279,10 @@ export class ApiClient {
         const elements = (msg.elements || []) as VirtualElement[];
         const players = (msg.players || []) as VirtualPlayer[];
         this.worldState.setWorldState(elements, players);
+        for (const ns of this.pendingStreams) {
+          if (this.worldState.getPlayer(ns)) this.callbacks.onStartStream?.(ns);
+        }
+        this.pendingStreams.clear();
         break;
       }
 
@@ -326,12 +332,14 @@ export class ApiClient {
 
       case 'start_stream':
         if (typeof msg.robot === 'string') {
-          this.callbacks.onStartStream?.(msg.robot);
+          if (this.worldState.getPlayer(msg.robot)) this.callbacks.onStartStream?.(msg.robot);
+          else this.pendingStreams.add(msg.robot);
         }
         break;
 
       case 'stop_stream':
         if (typeof msg.robot === 'string') {
+          this.pendingStreams.delete(msg.robot);
           this.callbacks.onStopStream?.(msg.robot);
         }
         break;

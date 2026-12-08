@@ -15,6 +15,7 @@ on:
 env:
   PROJECT_ID: robo1-489405
   TF_WORKING_DIR: terraform
+  PRODUCTION_BILLING_MODE: ${{ vars.PRODUCTION_BILLING_MODE || 'production' }}
 
 permissions:
   contents: read
@@ -151,12 +152,18 @@ jobs:
       - name: Validate production payment configuration
         if: github.ref == 'refs/heads/main'
         env:
-          SECRET: ${{ secrets.STRIPE_SECRET_KEY }}
-          PUBLIC: ${{ secrets.STRIPE_PUBLISHABLE_KEY }}
-          SIGNING: ${{ secrets.STRIPE_WEBHOOK_SECRET }}
+          LIVE_SECRET: ${{ secrets.STRIPE_SECRET_KEY }}
+          LIVE_PUBLIC: ${{ secrets.STRIPE_PUBLISHABLE_KEY }}
+          LIVE_SIGNING: ${{ secrets.STRIPE_WEBHOOK_SECRET }}
+          TEST_SECRET: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
+          TEST_PUBLIC: ${{ secrets.STRIPE_TEST_PUBLISHABLE_KEY }}
+          TEST_SIGNING: ${{ secrets.PROD_SANDBOX_STRIPE_WEBHOOK_SECRET }}
         run: |
-          [[ "$SECRET" == sk_live_* || "$SECRET" == rk_live_* ]]
-          [[ "$PUBLIC" == pk_live_* && "$SIGNING" == whsec_* ]]
+          case "$PRODUCTION_BILLING_MODE" in
+            sandbox) [[ "$TEST_SECRET" == sk_test_* || "$TEST_SECRET" == rk_test_* ]] && [[ "$TEST_PUBLIC" == pk_test_* && "$TEST_SIGNING" == whsec_* ]] ;;
+            production) [[ "$LIVE_SECRET" == sk_live_* || "$LIVE_SECRET" == rk_live_* ]] && [[ "$LIVE_PUBLIC" == pk_live_* && "$LIVE_SIGNING" == whsec_* ]] ;;
+            *) exit 1 ;;
+          esac
 
       - name: Terraform Apply
         if: github.ref == 'refs/heads/main'
@@ -189,14 +196,14 @@ jobs:
           API_VM_NAME: ${{ steps.tf_outputs.outputs.api_vm_name }}
           API_VM_ZONE: ${{ steps.tf_outputs.outputs.api_vm_zone }}
           IMAGE: ${{ steps.ensure_image.outputs.api_image }}
-          BILLING_MODE: production
+          BILLING_MODE: ${{ env.PRODUCTION_BILLING_MODE }}
           STRIPE_PUBLIC_BASE_URL: ${{ secrets.STRIPE_PUBLIC_BASE_URL || 'https://davidmnoll.github.io/robo1' }}
           STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
           STRIPE_PUBLISHABLE_KEY: ${{ secrets.STRIPE_PUBLISHABLE_KEY }}
           STRIPE_WEBHOOK_SECRET: ${{ secrets.STRIPE_WEBHOOK_SECRET }}
           STRIPE_TEST_SECRET_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
           STRIPE_TEST_PUBLISHABLE_KEY: ${{ secrets.STRIPE_TEST_PUBLISHABLE_KEY }}
-          STRIPE_TEST_WEBHOOK_SECRET: ${{ secrets.STRIPE_TEST_WEBHOOK_SECRET }}
+          STRIPE_TEST_WEBHOOK_SECRET: ${{ secrets.PROD_SANDBOX_STRIPE_WEBHOOK_SECRET }}
           STRIPE_PRICE_ID_ON_DEMAND: ${{ secrets.STRIPE_PRICE_ID_ON_DEMAND }}
           STREAM_KEY_ENCRYPTION_KEY: ${{ secrets.STREAM_KEY_ENCRYPTION_KEY }}
           TWITCH_CLIENT_ID: ${{ secrets.TWITCH_CLIENT_ID }}
@@ -250,8 +257,8 @@ jobs:
           HEALTH_URL="${API_URL%/}/api/health/ready"
           echo "Waiting for API at ${HEALTH_URL}..."
           for i in $(seq 1 30); do
-            if curl -fsS --max-time 5 "${HEALTH_URL}" | jq -e '
-              .status == "ready" and .db_ok and .billing.mode == "production" and
+            if curl -fsS --max-time 5 "${HEALTH_URL}" | jq -e --arg mode "$PRODUCTION_BILLING_MODE" '
+              .status == "ready" and .db_ok and .billing.mode == $mode and
               .billing.stripe_configured and .billing.webhook_secret_configured and
               .billing.faucet_enabled == false' >/dev/null; then
               echo "API is healthy (attempt ${i})"

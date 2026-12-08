@@ -380,9 +380,9 @@ class StripeGateway:
         price_ids: Optional[Dict[str, str]] = None,
     ) -> None:
         raw_mode = (billing_mode or "test").strip().lower()
-        if raw_mode not in ("prod", "production", "live", "test"):
+        if raw_mode not in ("prod", "production", "live", "test", "sandbox"):
             raise ValueError("Unknown BILLING_MODE")
-        self.billing_mode = "test" if raw_mode == "test" else "production"
+        self.billing_mode = raw_mode if raw_mode in ("test", "sandbox") else "production"
         self.prod_secret_key = (secret_key or "").strip()
         self.prod_publishable_key = (publishable_key or "").strip()
         self.prod_webhook_secret = (webhook_secret or "").strip()
@@ -402,6 +402,10 @@ class StripeGateway:
             self.secret_key = self.test_secret_key or fallback_sk
             self.publishable_key = self.test_publishable_key or fallback_pk
             self.webhook_secret = self.test_webhook_secret or self.prod_webhook_secret
+        elif self.billing_mode == "sandbox":
+            self.secret_key = self.test_secret_key
+            self.publishable_key = self.test_publishable_key
+            self.webhook_secret = self.test_webhook_secret
         else:
             self.secret_key = self.prod_secret_key
             self.publishable_key = self.prod_publishable_key
@@ -417,6 +421,9 @@ class StripeGateway:
 
     @property
     def production_ready(self) -> bool:
+        if self.billing_mode == "sandbox":
+            return (self.is_live_configured and self.secret_key.startswith(("sk_test_", "rk_test_"))
+                    and self.publishable_key.startswith("pk_test_") and self.webhook_secret.startswith("whsec_"))
         return (
             not self.is_test_mode and self.is_live_configured
             and self.secret_key.startswith(("sk_live_", "rk_live_"))
@@ -442,7 +449,7 @@ class StripeGateway:
     def mode(self) -> str:
         if not self.is_live_configured:
             return "simulated"
-        if self.billing_mode == "test":
+        if self.billing_mode in ("sandbox", "test"):
             return "test"
         return "live" if self.secret_key.startswith("sk_live_") else "test"
 
@@ -747,7 +754,7 @@ class StripeGateway:
             if transfer_group:
                 params["transfer_group"] = transfer_group
             tr = sdk.Transfer.create(
-                idempotency_key=f"wallet_payout_session_{billing_session_id}",
+                idempotency_key=f"{self.billing_mode}_wallet_payout_session_{billing_session_id}" if self.billing_mode == "sandbox" else f"wallet_payout_session_{billing_session_id}",
                 **params,
             )
             return {

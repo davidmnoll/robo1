@@ -69,8 +69,10 @@ class ReleaseChecks(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await gw.get_lobby_id_for_robot("fixture"), self.lobby.id)
 
     async def test_wallet_confirmation(self):
+        async with self.sessions.begin() as db:
+            db.add(gw.UserWallet(user_id=self.owner.id, stripe_customer_id="cus_fixture"))
         async def deliver(**changes):
-            obj = {"id":"checkout-fixture","payment_status":"paid","currency":"usd","amount_total":800,
+            obj = {"id":"checkout-fixture","customer":"cus_fixture","payment_status":"paid","currency":"usd","amount_total":800,
                    "metadata":{"kind":"wallet_topup","user_id":str(self.owner.id),"currency":"usd","amount_cents":"800"}}
             obj.update(changes)
             with patch.object(gw.stripe_gateway,"verify_webhook_event",return_value={
@@ -82,6 +84,7 @@ class ReleaseChecks(unittest.IsolatedAsyncioTestCase):
         for mismatch in ({"amount_total":900},{"currency":"eur"}):
             with self.assertRaises(HTTPException):
                 await deliver(**mismatch)
+        self.assertFalse((await deliver(customer="cus_other_environment"))["credited"])
         self.assertTrue((await deliver())["credited"])
         self.assertFalse((await deliver())["credited"])
         async with self.sessions() as db:
