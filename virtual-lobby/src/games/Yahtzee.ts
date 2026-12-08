@@ -42,7 +42,7 @@ export function skipSeat(g:Game, id:string) {
 // Only this desktop reducer rolls dice, accepts turns, and changes scores.
 export function act(g: Game, id: string, name: string, action: string, roll=()=>1+Math.floor(Math.random()*6)): boolean {
   const seat = g.seats.find(s=>s.id===id);
-  if (action==='sit' && g.phase==='seating' && !seat && g.seats.length<8) {
+  if (action==='sit' && g.phase==='seating' && !seat) {
     g.seats.push({id,name,scores:{},bonus:0});
   } else if (action==='start' && g.phase==='seating' && seat && g.seats[0]===seat) {
     g.phase='playing';
@@ -78,7 +78,7 @@ export function render(g: Game, id: string): Tile[] {
   }
   tiles.push({id:'status',text:status,kind:'text',group:'header'});
   if (g.phase==='seating') {
-    if (!seat) button('sit','Take a seat','actions',g.seats.length>=8);
+    if (!seat) button('sit','Take a seat','actions',false);
     if (seat && seat===turn) button('start','Start game','actions');
   } else if (g.phase==='playing') {
     g.dice.forEach((n,i)=>button('hold-'+i,g.rolls?String(n):'–','dice',!myTurn || !g.rolls || g.rolls===3,g.held[i]));

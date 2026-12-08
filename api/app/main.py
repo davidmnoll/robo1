@@ -2598,16 +2598,16 @@ async def list_lobbies(
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
+    _, riders = await occupants(session,current_user.id)
     stmt = (
         select(Lobby)
             .options(selectinload(Lobby.owner), selectinload(Lobby.bots), selectinload(Lobby.virtual_players))
             .where(Lobby.is_deleted.is_(False))
-            .where(lobby_visibility(current_user.id))
+            .where(lobby_visibility(current_user.id,riders))
             .order_by(Lobby.created_at.desc())
     )
     result = await session.execute(stmt)
     lobbies = result.scalars().all()
-    _, riders = await occupants(session, current_user.id)
     access = await station_access(session, riders, lobbies)
     items = [lobby_to_out(lobby, current_user) for lobby in lobbies]
     editable_ids = set(await session.scalars(select(LobbyMembership.lobby_id).where(
@@ -2847,9 +2847,20 @@ async def create_lobby(
     return lobby_to_out(lobby, current_user)
 
 
-def lobby_visibility(user_id: int):
-    return or_(Lobby.is_public.is_(True), Lobby.owner_id == user_id,
+def lobby_visibility(user_id: int, riders=None):
+    riders = riders or [user_id]
+    hosted = [((LobbyMembership.lobby_id==sid) & (LobbyMembership.user_id==uid))
+              for sid,uid in desktop_host_users.items() if uid in riders]
+    editor_stations = select(LobbyMembership.lobby_id).where(LobbyMembership.role=="editor",or_(*hosted)) if hosted else None
+    return or_(Lobby.is_public.is_(True), Lobby.owner_id.in_(riders), Lobby.id.in_(editor_stations) if hosted else False,
                Lobby.id.in_(select(LobbyMembership.lobby_id).where(LobbyMembership.user_id == user_id)))
+
+
+async def can_view_station(db, station, uid):
+    if station.is_public or await lobby_role(db,station,uid) != "joiner":
+        return True
+    _, riders = await occupants(db,uid)
+    return await host_rides_here(db,station,riders)
 
 
 async def lobby_role(session: AsyncSession, lobby: Lobby, user_id: int) -> str:
@@ -2940,7 +2951,7 @@ async def get_lobby_detail(
     lobby = result.scalar_one_or_none()
     if not lobby or lobby.is_deleted:
         raise HTTPException(status_code=404, detail="Lobby not found")
-    if not lobby.is_public and await lobby_role(session, lobby, current_user.id) == "joiner":
+    if not await can_view_station(session,lobby,current_user.id):
         raise HTTPException(status_code=403, detail="Lobby is private")
     if lobby.id not in lobby_resolved_routes:
         gres = await session.execute(select(LobbyMediaGraph).where(LobbyMediaGraph.lobby_id == lobby.id))
@@ -3052,10 +3063,11 @@ async def discover_lobby_service_capabilities(
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
     """Discover parameterized capabilities published by accessible lobbies."""
+    _, riders = await occupants(session,current_user.id)
     stmt = (
         select(Lobby)
         .where(Lobby.is_deleted.is_(False))
-        .where(lobby_visibility(current_user.id))
+        .where(lobby_visibility(current_user.id,riders))
     )
     if lobby_id is not None:
         stmt = stmt.where(Lobby.id == lobby_id)
@@ -3115,7 +3127,7 @@ async def list_lobby_capabilities_endpoint(
     lobby = await session.get(Lobby, lobby_id)
     if not lobby or lobby.is_deleted:
         raise HTTPException(status_code=404, detail="Lobby not found")
-    if not lobby.is_public and await lobby_role(session, lobby, current_user.id) == "joiner":
+    if not await can_view_station(session,lobby,current_user.id):
         raise HTTPException(status_code=403, detail="Lobby is private")
     if management:
         await require_settings_editor(session, lobby, current_user.id)
@@ -3886,7 +3898,7 @@ async def get_lobby_billing_endpoint(
     lobby = await session.get(Lobby, lobby_id)
     if not lobby or lobby.is_deleted:
         raise HTTPException(status_code=404, detail="Lobby not found")
-    if not lobby.is_public and await lobby_role(session, lobby, current_user.id) == "joiner":
+    if not await can_view_station(session,lobby,current_user.id):
         raise HTTPException(status_code=403, detail="Lobby is private")
 
     if management:
@@ -4059,7 +4071,7 @@ async def get_bot_availability_endpoint(
     lobby = await session.get(Lobby, lobby_id)
     if not lobby or lobby.is_deleted:
         raise HTTPException(status_code=404, detail="Lobby not found")
-    if not lobby.is_public and await lobby_role(session, lobby, current_user.id) == "joiner":
+    if not await can_view_station(session,lobby,current_user.id):
         raise HTTPException(status_code=403, detail="Lobby is private")
 
     res = await session.execute(
@@ -4101,7 +4113,7 @@ async def get_shareable_bot_reserve_info_endpoint(
     lobby = (await session.execute(stmt)).scalar_one_or_none()
     if not lobby or lobby.is_deleted:
         raise HTTPException(status_code=404, detail="Lobby not found")
-    if not lobby.is_public and (not current_user or await lobby_role(session, lobby, current_user.id) == "joiner"):
+    if not lobby.is_public and (not current_user or not await can_view_station(session,lobby,current_user.id)):
         raise HTTPException(status_code=403, detail="This lobby is private; sign in as owner to access.")
 
     # Resolve physical bot, virtual player, or virtual spawn target
@@ -4215,7 +4227,7 @@ async def quote_lobby_billing_endpoint(
     lobby = await session.get(Lobby, lobby_id)
     if not lobby or lobby.is_deleted:
         raise HTTPException(status_code=404, detail="Lobby not found")
-    if not lobby.is_public and await lobby_role(session, lobby, current_user.id) == "joiner":
+    if not await can_view_station(session,lobby,current_user.id):
         raise HTTPException(status_code=403, detail="Lobby is private")
 
     res = await session.execute(
@@ -4263,7 +4275,7 @@ async def create_billing_checkout_endpoint(
     lobby = await session.get(Lobby, lobby_id)
     if not lobby or lobby.is_deleted:
         raise HTTPException(status_code=404, detail="Lobby not found")
-    if not lobby.is_public and await lobby_role(session, lobby, current_user.id) == "joiner":
+    if not await can_view_station(session,lobby,current_user.id):
         raise HTTPException(status_code=403, detail="Lobby is private")
 
     res = await session.execute(
@@ -5464,7 +5476,7 @@ async def _settle_media_pipe(
     )
 
 
-from app.routers.car_routes import car_router, occupants, station_access, admit
+from app.routers.car_routes import car_router, occupants, station_access, admit, desktop_host_users, host_rides_here
 from app.models import StationEntryRule
 app.include_router(car_router(sys.modules[__name__]))
 from app.routers.table_routes import TableRooms, create_table_router
@@ -5492,7 +5504,7 @@ async def get_lobby_messages(
     lobby = await session.get(Lobby, lobby_id)
     if not lobby or lobby.is_deleted:
         raise HTTPException(status_code=404, detail="Lobby not found")
-    if not lobby.is_public and await lobby_role(session, lobby, current_user.id) == "joiner":
+    if not await can_view_station(session,lobby,current_user.id):
         raise HTTPException(status_code=403, detail="Lobby is private")
     await admit(session,current_user.id,lobby)
 
@@ -5535,7 +5547,7 @@ async def create_lobby_message(
     lobby = await session.get(Lobby, lobby_id)
     if not lobby or lobby.is_deleted:
         raise HTTPException(status_code=404, detail="Lobby not found")
-    if not lobby.is_public and await lobby_role(session, lobby, current_user.id) == "joiner":
+    if not await can_view_station(session,lobby,current_user.id):
         raise HTTPException(status_code=403, detail="Lobby is private")
     await admit(session,current_user.id,lobby)
 
@@ -7831,7 +7843,7 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                     matches = lobby and not lobby.is_deleted and lobby.game_style == "remote"
                 if presentation not in ("board", "screen") or not matches:
                     await websocket.send_json({"type": "studio_error", "detail": "Choose a remote lobby for desktop hosting."})
-                elif not await table_rooms.attach(lobby_id, websocket, presentation):
+                elif not await table_rooms.attach(lobby_id, websocket, presentation, account_id):
                     await websocket.send_json({"type": "studio_error", "detail": "Another desktop is already hosting this lobby."})
                 else:
                     await websocket.send_json({"type": "studio_ready", "lobby_id": lobby_id})
@@ -7858,7 +7870,7 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                         continue
                 render_video = message.get("render_video", True) is not False
                 if render_video and message.get("car_host"):
-                    if not await table_rooms.attach(lobby_id, websocket, "map"):
+                    if not await table_rooms.attach(lobby_id, websocket, "map", account_id):
                         await websocket.send_json({"type":"studio_error", "detail":"Another desktop is hosting this station."})
                         continue
                     for participant in list(table_rooms.peers.values()):
@@ -8297,7 +8309,7 @@ async def notify_streaming_stopped(robot_namespace: str, user_email: str) -> Non
 async def visible_lobby(lobby_id: int, user_id: int) -> Optional[Lobby]:
     async with AsyncSessionLocal() as session:
         lobby = await session.get(Lobby, lobby_id)
-        if lobby and not lobby.is_deleted and (lobby.is_public or await lobby_role(session, lobby, user_id) != "joiner"):
+        if lobby and not lobby.is_deleted:
             try:
                 await admit(session, user_id, lobby)
             except HTTPException:
@@ -8317,7 +8329,7 @@ async def send_lobby_event(lobby_id: int, message: dict, *, owner_and_user: Opti
         for ws in tuple(lobby_status_subscribers):
             user_id = ws.state.user_id
             allowed = user_id == lobby.owner_id or (
-                user_id == owner_and_user if owner_and_user is not None else lobby.is_public or await lobby_role(session, lobby, user_id) != "joiner"
+                user_id == owner_and_user if owner_and_user is not None else await can_view_station(session,lobby,user_id)
             )
             if allowed and ws is not exclude_ws:
                 try:
@@ -8353,8 +8365,9 @@ async def lobby_status_ws(websocket: WebSocket) -> None:
         return
     user_id, expires = identity
     async with AsyncSessionLocal() as session:
+        _, riders = await occupants(session,user_id)
         visible_ids = set(await session.scalars(select(Lobby.id).where(
-            Lobby.is_deleted.is_(False), lobby_visibility(user_id)
+            Lobby.is_deleted.is_(False), lobby_visibility(user_id,riders)
         )))
     connected_robots = [r for r in tuple(robot_forwarder_pcs) if await get_lobby_id_for_robot(r) in visible_ids]
     await websocket.send_json({"type": "connected_lobbies", "lobby_ids": list(connected_lobby_ids & visible_ids)})

@@ -48,7 +48,7 @@
 - [x] Open the shared web dashboard and station editor by default in the desktop app. Allow signed-in owners and editors to start and stop a remote host from the editor and keep hosting while browsing.
 - [x] Offer Map Studio, Yahtzee, ROS 2, and screen or window sharing in the desktop editor. Keep the dev environment selector and generate shareable web invitations.
 - [x] Add mutual friends, car invitations, solo cars, and shared station search and selection.
-- [x] Evaluate station roles and reported cameras, microphones, and gamepads across the car. Preserve individual editing rights and require every rider to have access to a private station.
+- [x] Evaluate station roles and reported cameras, microphones, and gamepads across the car. Preserve individual editing rights and check private station admission (host sponsorship added below).
 - [x] Verify a web passenger can sit down, start Yahtzee, and roll dice while the desktop host browses. Recheck active room and robot stream access as the car changes.
 
 ## Station host windows and car voting
@@ -56,10 +56,17 @@
 - [x] Open each desktop host in a separate editor window, keep the main window available to play, and scope native ROS processes to their host windows.
 - [x] Let riders invite friends, browse independently, and suggest replacement destinations. Count each rider once and require unanimous approval before the car travels. Reset the vote when its membership changes.
 - [x] Attach the car and authenticated rider identities to station sessions through WebRTC. Deliver car arrival and departure to the host and let station logic send views to an individual rider or an entire car.
-- [x] Verify two concurrent hosts, solo self-play, counterproposals, stale and duplicate approvals, and two riders sharing one Yahtzee seat.
+- [x] Verify two concurrent hosts, solo self-play, counterproposals, stale and duplicate approvals, and the original shared-seat Yahtzee prototype (superseded below).
 
 ## Mid-game departures and reconnects
 
 - [x] Keep eligible riders at their approved station after a passenger leaves. Recheck station requirements and cancel pending votes when the roster changes.
 - [x] Restore the car’s Yahtzee seat, scorecard, dice, and holds on refresh. Let the desktop host skip an absent car and let it resume before the match finishes.
 - [x] Play a two-car game through thirteen categories in Chrome with a mid-turn refresh, passenger departure, and disconnected opponent.
+
+## One car per Yahtzee table
+
+- [x] Give each rider an individual scorecard and turn. Support a solo game and keep other cars in arrival order until the table is available.
+- [x] Keep queued players off the active board, show the completed scorecard after promotion, and allow a disconnected car 30 seconds to return before handing its table to a waiting car.
+- [x] Let a car discover and enter a private station when a rider owns it or is its signed-in desktop host. Keep station editing and keys scoped to the individual account.
+- [x] Verify a private three-car playtest with the owner as a passenger, two riders completing 26 turns, and two solo cars advancing in order.

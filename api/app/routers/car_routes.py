@@ -50,6 +50,19 @@ async def occupants(db, uid):
     return driver, [driver, *passengers]
 
 
+# Registered desktop hosts live on the same gateway as their WebRTC rooms.
+desktop_host_users: dict[int, int] = {}
+
+async def host_rides_here(db, station, ids):
+    if station.owner_id in ids:
+        return True
+    host = desktop_host_users.get(station.id)
+    if host not in ids:
+        return False
+    member = await db.get(LobbyMembership,(station.id,host))
+    return bool(member and member.role=="editor")
+
+
 async def station_access(db, ids, stations):
     if not stations:
         return {}
@@ -68,7 +81,9 @@ async def station_access(db, ids, stations):
     result = {}
     for station in stations:
         member_roles = {"owner" if uid == station.owner_id else roles.get((station.id, uid), "joiner") for uid in ids}
-        private = not station.is_public and "joiner" in member_roles
+        host = desktop_host_users.get(station.id)
+        sponsored = station.owner_id in ids or roles.get((station.id,host)) == "editor"
+        private = not station.is_public and not sponsored and "joiner" in member_roles
         missing = sorted(set(rules.get(station.id, [])) - member_roles - devices)
         result[station.id] = {"allowed": not (private or missing or station.is_deleted),
                               "reason": "A rider needs access to this private station." if private else
@@ -222,7 +237,7 @@ def car_router(gw):
         if body.driver_id!=driver: raise HTTPException(409,"Your car has changed.")
         if body.station_id is not None:
             station=await db.get(Lobby,body.station_id)
-            if not station or station.is_deleted or (not station.is_public and await gw.lobby_role(db,station,user.id)=="joiner"):
+            if not station or station.is_deleted or (not station.is_public and not await host_rides_here(db,station,ids) and await gw.lobby_role(db,station,user.id)=="joiner"):
                 raise HTTPException(404,"Station unavailable.")
             access=(await station_access(db,ids,[station]))[station.id]
             if not access["allowed"]: raise HTTPException(403,access["reason"])

@@ -1,66 +1,145 @@
-import {act, newGame, render, skipSeat, type Tile, type Game} from './Yahtzee';
+import {act, newGame, render, skipSeat, type Tile, type Game} from './Yahtzee.ts';
 
-type GuestView = {player:string; previous:Tile[]; revision:number};
+type Rider = {player:string; name:string};
+type Car = {id:string; members:Rider[]};
+type View = {player:string; car:string; previous:Tile[]; revision:number};
+type Saved = {version:2; game:Game; order:string[]; results:Record<string,Game>};
+const reconnectMs=30_000;
+
 export class TableHost {
-  private game:Game;
-  private views=new Map<string,GuestView>();
-  constructor(private storageKey:string, private send:(msg:Record<string,unknown>)=>void, private status:(text:string, tiles:Tile[], absent?:{id:string; name:string})=>void) {
-    this.game=newGame();
-    try { const saved=JSON.parse(localStorage.getItem(storageKey)||'null'); if(saved?.version===1) this.game=saved.game; } catch {}
+  private game=newGame();
+  // The first car owns the table. Every other car keeps its arrival position.
+  private order:string[]=[];
+  private results=new Map<string,Game>();
+  private views=new Map<string,View>();
+  private grace=new Map<string,ReturnType<typeof setTimeout>>();
+  private storageKey:string;
+  private send:(msg:Record<string,unknown>)=>void;
+  private status:(text:string,tiles:Tile[],absent?:{id:string;name:string})=>void;
+  constructor(storageKey:string, send:TableHost['send'], status:TableHost['status']){
+    this.storageKey=storageKey;this.send=send;this.status=status;
+    try {
+      const raw=localStorage.getItem(storageKey);
+      if(raw){
+        const saved=JSON.parse(raw);
+        if(saved.version===2){
+          const state=saved as Saved;
+          this.game=state.game;this.order=state.order;this.results=new Map(Object.entries(state.results));
+        }else if(saved.version===1 && saved.game.seats.length){
+          // Earlier scorecards had one seat per car. Keep the original intact.
+          localStorage.setItem(storageKey+':legacy',raw);
+          if(saved.game.seats.length===1){
+            this.game=saved.game;this.order=[this.game.seats[0].id];
+          }
+        }
+      }
+    }catch{}
+    for(const id of [...this.order,...this.results.keys()])this.waitForReconnect(id);
     this.updateStatus();
   }
-  reset() {
+  dispose(){
+    for(const timer of this.grace.values())clearTimeout(timer);
+    this.grace.clear();
+  }
+  private clearGrace(car:string){
+    clearTimeout(this.grace.get(car));this.grace.delete(car);
+  }
+  private waitForReconnect(car:string){
+    if(this.grace.has(car) || [...this.views.values()].some(v=>v.car===car))return;
+    this.grace.set(car,setTimeout(()=>{
+      this.grace.delete(car);
+      const wasActive=this.order[0]===car;
+      if(wasActive && this.order.length===1)return; // Keep the scorecard until another car needs the table.
+      this.order=this.order.filter(id=>id!==car);
+      this.results.delete(car);
+      if(wasActive)this.freshGame();
+      this.changed();
+    },reconnectMs));
+  }
+  private freshGame(){
     const revision=this.game.revision+1;
     this.game=newGame();this.game.revision=revision;
-    this.changed();
   }
-  skipAbsent(id:string) {
-    if([...this.views.values()].some(view=>view.player===id))return;
-    if(skipSeat(this.game,id))this.changed();
+  private advanceFinished(){
+    if(this.game.phase!=='finished' || this.order.length<2)return;
+    const finished=this.order.shift()!;
+    this.results.set(finished,this.game);this.freshGame();
   }
-  event(msg:Record<string,unknown>) {
-    const car=msg.car as {id:string;members:{player:string;name:string}[]}|undefined;
-    const peer=String(msg.peer), player=car?.id ?? String(msg.player);
-    const name=car && car.members.length>1 ? car.members.map(rider=>rider.name).join(' + ') : String(msg.name);
-    if (msg.event==='leave') {this.views.delete(peer);this.updateStatus();return;}
-    const seat=this.game.seats.find(s=>s.id===player);
-    if (msg.event==='roster'){
-      if(seat && seat.name!==name){seat.name=name;this.changed();}
-      return;
-    }
-    if (msg.event==='sync') {
-      this.views.set(peer,{player,previous:[],revision:-1});
-      this.push(peer,true);
-      if(seat && this.game.phase!=='finished' && (seat.skipped || seat.name!==name)){
-        seat.skipped=false;seat.name=name;this.game.revision++;this.changed();
-      }else this.updateStatus();
-      return;
-    }
+  reset(){
+    if(this.order.length>1)this.order.push(this.order.shift()!);
+    this.freshGame();this.changed();
+  }
+  skipAbsent(id:string){
+    if([...this.views.values()].some(v=>v.car===this.order[0] && v.player===id))return;
+    if(skipSeat(this.game,id)){this.advanceFinished();this.changed();}
+  }
+  event(msg:Record<string,unknown>){
+    const peer=String(msg.peer),player=String(msg.player);
+    const car=msg.car as Car ?? {id:player,members:[{player,name:String(msg.name)}]};
     const view=this.views.get(peer);
-    if (!view || view.player!==player) return;
-    if (msg.revision!==this.game.revision) {this.push(peer,true);return;}
-    if (msg.event==='action' && act(this.game,player,name,String(msg.action))) this.changed();
+    if(msg.event==='leave'){
+      if(view){this.views.delete(peer);this.waitForReconnect(view.car);this.updateStatus();}
+      return;
+    }
+    if(msg.event==='sync'){
+      this.clearGrace(car.id);
+      this.views.set(peer,{player,car:car.id,previous:[],revision:-1});
+      if(!this.order.includes(car.id) && !this.results.has(car.id))this.order.push(car.id);
+      const active=this.order[0];
+      if(this.order.length>1 && !this.grace.has(active) && ![...this.views.values()].some(v=>v.car===active)){
+        this.order.shift();this.freshGame();
+      }
+      this.advanceFinished();
+      const seat=this.game.seats.find(s=>s.id===player);
+      if(this.order[0]===car.id && seat?.skipped && this.game.phase==='playing'){
+        seat.skipped=false;this.game.revision++;
+      }
+      this.changed();return;
+    }
+    if(!view || view.player!==player || view.car!==car.id || msg.event!=='action')return;
+    if(this.results.has(car.id) && msg.action==='again'){
+      this.results.delete(car.id);this.order.push(car.id);this.advanceFinished();this.changed();return;
+    }
+    if(car.id!==this.order[0])return;
+    if(msg.revision!==this.game.revision){this.push(peer,view,true);return;}
+    if(msg.action==='again' && this.game.phase==='finished'){this.reset();return;}
+    if(!act(this.game,player,String(msg.name),String(msg.action)))return;
+    if(msg.action==='sit'){
+      for(const rider of car.members)act(this.game,rider.player,rider.name,'sit');
+    }
+    this.advanceFinished();this.changed();
   }
-  private changed() {
-    localStorage.setItem(this.storageKey,JSON.stringify({version:1,game:this.game}));
-    for (const peer of this.views.keys()) this.push(peer,false);
+  private changed(){
+    const state:Saved={version:2,game:this.game,order:this.order,results:Object.fromEntries(this.results)};
+    localStorage.setItem(this.storageKey,JSON.stringify(state));
+    for(const [peer,view] of this.views)this.push(peer,view,view.revision===-1);
     this.updateStatus();
   }
-  private updateStatus() {
+  private updateStatus(){
     const current=this.game.seats[this.game.turn];
-    const absent=this.game.phase==='playing' && current && ![...this.views.values()].some(v=>v.player===current.id)
+    const absent=this.game.phase==='playing' && current && ![...this.views.values()].some(v=>v.car===this.order[0] && v.player===current.id)
       && this.game.seats.some(s=>s!==current && !s.skipped) ? current : undefined;
-    this.status('Yahtzee · '+this.game.seats.length+' seated · '+this.views.size+' connected',render(this.game,''),absent);
+    const waiting=Math.max(0,this.order.length-1);
+    this.status('Yahtzee · '+this.game.seats.length+' seated'+(waiting?' · '+waiting+' car'+(waiting===1?'':'s')+' waiting':''),render(this.game,''),absent);
   }
-  private push(peer:string,snapshot:boolean) {
-    const view=this.views.get(peer)!;
-    const next=render(this.game,view.player);
+  private push(peer:string,view:View,snapshot:boolean){
+    const result=this.results.get(view.car);
+    let next:Tile[];
+    if(result || view.car===this.order[0]){
+      const game=result ?? this.game;
+      next=render(game,view.player);
+      if(game.phase==='finished')next.push({id:'again',kind:'button',group:'actions',text:'Play again'});
+    }else{
+      next=[{id:'title',kind:'heading',group:'header',text:'Waiting for Yahtzee'},
+        {id:'position',kind:'text',group:'header',text:'Your car is '+this.order.indexOf(view.car)+' in line.'}];
+    }
     const old=new Map(view.previous.map(tile=>[tile.id,JSON.stringify(tile)]));
     const order=next.map(tile=>tile.id);
-    this.send({type:'table_update',peer,frame:{type:snapshot?'snapshot':'patch',revision:this.game.revision,
-      base:view.revision, nodes:snapshot?next:next.filter(tile=>old.get(tile.id)!==JSON.stringify(tile)),
+    const revision=result?.revision ?? this.game.revision;
+    this.send({type:'table_update',peer,frame:{type:snapshot?'snapshot':'patch',revision,
+      base:view.revision,nodes:snapshot?next:next.filter(tile=>old.get(tile.id)!==JSON.stringify(tile)),
       remove:snapshot?[]:view.previous.filter(tile=>!order.includes(tile.id)).map(tile=>tile.id),
       ...(snapshot || order.join('|')!==view.previous.map(tile=>tile.id).join('|')?{order}:{})}});
-    view.previous=next;view.revision=this.game.revision;
+    view.previous=next;view.revision=revision;
   }
 }

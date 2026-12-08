@@ -357,7 +357,7 @@ function frame(peer:string,frame:Record<string,unknown>){
 const screen=setupScreen(frame);
 const ros=setupRos(()=>{for(const id of viewers)frame(id,ros.frame());});
 function stopHosting(){
-  const socket=studioSocket;studioSocket=undefined;socket?.close();table=undefined;viewers.clear();screen.clear();
+  const socket=studioSocket;studioSocket=undefined;socket?.close();table?.dispose();table=undefined;viewers.clear();screen.clear();
   stopAllStreams();apiClient?.disconnect();apiClient=null;
   by('table-skip').hidden=true;by('table-reset').hidden=true;by('table-status').textContent='Connect a Yahtzee station to host a game.';
   by('table-preview').replaceChildren();by('account-status').textContent='';updateConnectionUI(false);

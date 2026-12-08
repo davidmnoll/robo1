@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from app.models import Lobby, LobbyInvite, User, ChatMessage, CarNavigation
-from app.routers.car_routes import occupants
+from app.routers.car_routes import occupants, desktop_host_users
 
 
 class Access(BaseModel):
@@ -76,16 +76,19 @@ class TableRooms:
             except (RuntimeError, OSError):
                 self.detach(peer.lid, host)
 
-    async def attach(self, lid, ws, presentation="board"):
+    async def attach(self, lid, ws, presentation="board", account=None):
         if lid in self.hosts and self.hosts[lid] is not ws:
             return False
         self.hosts[lid] = ws
+        if account is not None:
+            desktop_host_users[lid] = account
         self.presentations[lid] = presentation
         return True
 
     def detach(self, lid, ws):
         if self.hosts.get(lid) is ws:
             del self.hosts[lid]
+            desktop_host_users.pop(lid,None)
             self.presentations.pop(lid,None)
             for peer in self.peers.values():
                 if peer.lid == lid and peer.dom:

@@ -48,3 +48,36 @@ test('remaining car can finish when the other seat is skipped mid-turn',async()=
   assert.equal(g.phase,'finished');
   assert.match(render(g,'B').find(n=>n.id==='status').text,/^B won/);
 });
+
+test('one car plays individual turns while other cars wait in order',async t=>{
+  const {TableHost}=await import('../src/games/TableHost.ts');
+  const saved=new Map(), frames=new Map();
+  const previous=Object.getOwnPropertyDescriptor(globalThis,'localStorage');
+  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{
+    getItem:key=>saved.get(key),setItem:(key,value)=>saved.set(key,value)
+  }});
+  t.after(()=>{if(previous)Object.defineProperty(globalThis,'localStorage',previous);else delete globalThis.localStorage;});
+  const host=new TableHost('table',msg=>frames.set(msg.peer,msg.frame),()=>{});
+  t.after(()=>host.dispose());
+  const group={id:'a',members:[{player:'a',name:'Amy'},{player:'b',name:'Bea'}]};
+  function event(player,car,action){
+    host.event({peer:player,player,name:car.members.find(m=>m.player===player).name,car,
+      event:action?'action':'sync',action,revision:frames.get(player)?.revision});
+  }
+  const solo=id=>({id,members:[{player:id,name:id}]});
+  event('a',group);event('b',group);event('c',solo('c'));event('d',solo('d'));
+  event('a',group,'sit');event('a',group,'start');
+  event('c',solo('c'),'roll');event('b',group,'roll');
+  let state=JSON.parse(saved.get('table'));
+  assert.equal(state.game.rolls,0);assert.deepEqual(state.game.seats.map(s=>s.id),['a','b']);
+  for(let round=0;round<13;round++)for(const player of ['a','b']){
+    event(player,group,'roll');
+    const g=JSON.parse(saved.get('table')).game;
+    const index=scoreOptions(g.dice,g.seats[g.turn]).findIndex(x=>x!==null);
+    event(player,group,'score-'+index);
+  }
+  state=JSON.parse(saved.get('table'));
+  assert.deepEqual(state.order,['c','d']);assert.equal(state.results.a.phase,'finished');
+  event('c',solo('c'),'sit');event('c',solo('c'),'start');event('c',solo('c'),'roll');
+  assert.equal(JSON.parse(saved.get('table')).game.rolls,1);
+});

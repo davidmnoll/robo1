@@ -186,6 +186,46 @@ class ReleaseChecks(unittest.IsolatedAsyncioTestCase):
             await leave(self.other,db)
             self.assertIsNone(await db.get(CarNavigation,self.owner.id))
 
+    async def test_host_as_passenger_sponsors_private_station_play_only(self):
+        from app.models import CarPassenger
+        from app.routers.car_routes import station_access
+        async with self.sessions() as db:
+            station = await db.get(gw.Lobby,self.lobby.id)
+            db.add(CarPassenger(driver_id=self.other.id,user_id=self.owner.id))
+            await db.commit()
+            self.assertTrue((await station_access(db,[self.other.id,self.owner.id],[station]))[station.id]["allowed"])
+            detail = await gw.get_lobby_detail(station.id,self.other,db)
+            self.assertTrue(detail.car_access["allowed"])
+            self.assertIsNone(detail.access_key)
+            self.assertFalse(detail.can_edit_settings)
+            self.assertIn(station.id,[s.id for s in (await gw.list_lobbies(current_user=self.other, session=db))["items"]])
+            with self.assertRaises(HTTPException):
+                await gw.settings_lobby(db,station.id,self.other.id)
+            await db.delete(await db.get(CarPassenger,self.owner.id))
+            await db.commit()
+            self.assertIsNone(await gw.visible_lobby(station.id,self.other.id))
+            with self.assertRaises(HTTPException):
+                await gw.get_lobby_detail(station.id,self.other,db)
+
+    async def test_authenticated_host_editor_sponsors_only_while_hosting(self):
+        from app.models import CarPassenger
+        from app.routers.car_routes import desktop_host_users
+        async with self.sessions() as db:
+            host = gw.User(email="hosting-editor",password_hash="unused")
+            db.add(host)
+            await db.flush()
+            role = gw.LobbyMembership(lobby_id=self.lobby.id,user_id=host.id,role="editor")
+            db.add_all([role,CarPassenger(user_id=host.id,driver_id=self.other.id)])
+            await db.commit()
+            self.assertIsNone(await gw.visible_lobby(self.lobby.id,self.other.id))
+            with patch.dict(desktop_host_users,{self.lobby.id:host.id}):
+                self.assertIsNotNone(await gw.visible_lobby(self.lobby.id,self.other.id))
+                self.assertTrue((await gw.list_lobbies(current_user=self.other,session=db))["items"])
+                role.role="viewer"
+                await db.commit()
+                self.assertIsNone(await gw.visible_lobby(self.lobby.id,self.other.id))
+                self.assertFalse((await gw.list_lobbies(current_user=self.other,session=db))["items"])
+
     async def test_lobby_scope(self):
         self.assertIsNone(await gw.visible_lobby(self.lobby.id, self.other.id))
         self.assertIsNotNone(await gw.visible_lobby(self.lobby.id, self.owner.id))
