@@ -46,6 +46,7 @@
       <dialog id="car-dialog" aria-labelledby="car-title">
         <header><h2 id="car-title">My car</h2><button id="car-close" class="ghost" type="button" aria-label="Close">×</button></header>
         <div id="car-riders"></div><button id="car-leave" type="button" class="secondary" hidden>Leave car</button>
+        <div id="car-proposal" aria-live="polite"></div><button id="car-pick" type="button" class="secondary">Pick a station</button>
         <div id="car-invites"></div><h3>Friends</h3>
         <form id="friend-form"><input id="friend-name" aria-label="Friend’s username" placeholder="Username" required><button>Add friend</button></form>
         <div id="car-friends"></div><p id="car-message" role="status"></p>
@@ -688,7 +689,7 @@
     </main>
 
     <dialog id="table-room">
-      <header><button id="table-exit" type="button" aria-label="Leave station">←</button><strong id="table-title"></strong>
+      <header><button id="table-exit" type="button" aria-label="Leave station">←</button><strong id="table-title"></strong><button id="table-car" type="button" hidden>My car</button>
         <button id="table-fullscreen" type="button" aria-label="Toggle fullscreen">⤢</button></header>
       <p id="table-status" role="status"></p>
       <form id="table-join" hidden><label>Your name<input id="table-guest-name" required maxlength="40" autocomplete="nickname"></label>
@@ -1447,7 +1448,7 @@
             state.lobbyStatusWs.close();
             state.lobbyStatusWs = null;
           }
-          if(state.authToken!==token)desktopHost?.logout();
+          if(state.authToken && state.authToken!==token){desktopHost?.logout();tableRoom?.leave();}
           state.authToken = token || '';
           cars?.sync(true);
           connectLobbyStatusWs();
@@ -1604,10 +1605,14 @@
           desktopHost=window.installDesktopHost({editing:editingLobby,token:()=>state.authToken});
           desktopHost.update();
           cars=window.installCars({request:(path,opts)=>authFetch(apiBase()+path,opts),token:()=>state.authToken,
-            go:openLobbyDetail, editing:editingLobby,refreshStations:()=>{if(!document.getElementById('lobby-search-input').closest('[hidden]'))fetchLobbies();},
-            search(route){history.replaceState(null,"","#"+route);window.applyRouteFromHash();}});
+            async go(id){const station=await openLobbyDetail(id);if(station?.studio_presentation)tableRoom.play(station,station.studio_presentation==='map');else tableRoom?.leave();}, editing:editingLobby,refreshStations:()=>{if(!document.getElementById('lobby-search-input').closest('[hidden]'))fetchLobbies();},
+            search(route){tableRoom?.leave();history.replaceState(null,"","#"+route);window.applyRouteFromHash();}});
           tableRoom=window.installTableRoom({api:apiBase, token:()=>state.authToken, editing:editingLobby, copy:copyText, ice:fetchIceServers});
-          document.getElementById('enter-table').onclick=()=>tableRoom.play(state.currentLobby);
+          document.getElementById('enter-table').onclick=()=>{
+            if(cars.at(state.currentLobby.id))tableRoom.play(state.currentLobby);
+            else cars.choose(state.currentLobby.id).catch(e=>alert(e.message));
+          };
+          document.getElementById('table-car').onclick=()=>document.getElementById('car-open').click();
         });
         const lobbyFilters = {
           q: '',
@@ -1848,7 +1853,7 @@
             const actions = document.createElement('div');
             actions.className = 'lobby-actions';
             const enterBtn = document.createElement('button');
-            enterBtn.textContent = options.offline ? 'Offline' : 'Enter';
+            enterBtn.textContent = options.offline ? 'Offline' : cars?.group() ? 'Suggest station' : 'Enter';
             if (options.offline) {
               enterBtn.disabled = true;
               enterBtn.title = 'Connect a host to open this station.';
@@ -1905,6 +1910,7 @@
             subscribeLobbyCaps(lobbyId);
             // Initialize chat for this lobby
             initLobbyChat(lobbyId);
+            return data;
           } catch (err) {
             console.error(err);
           }
@@ -2436,7 +2442,6 @@
 
           window.addEventListener('hashchange', () => {
             window.applyRouteFromHash();
-            const route=location.hash.slice(1)||'home';if(/^(home|search|explore|work|train|play)(\?|$)/.test(route))cars?.browse(route);
           });
 
           const prSel = document.getElementById('lobby-pricing-filter');
@@ -2489,7 +2494,6 @@
               if (searchTimer) clearTimeout(searchTimer);
               searchTimer = setTimeout(() => {
                 fetchLobbies();
-                cars?.browse('search?'+buildLobbyFilterQuery());
               }, 200);
             });
           }

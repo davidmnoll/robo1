@@ -36,7 +36,17 @@ export function installCars({request,token,go,search,refreshStations,editing}){
   }
   function render(){
     const group=car.members.length>1;
-    el('car-open').textContent='My car · '+car.members.length;
+    const proposal=car.proposal;
+    el('car-open').textContent=proposal?'Vote · '+proposal.name:'My car · '+car.members.length;
+    el('table-car').textContent=proposal?'Vote · '+proposal.name:'My car';
+    const votes=el('car-proposal');votes.replaceChildren();
+    if(proposal){
+      const approved=proposal.approvals.includes(car.me);
+      const proposer=car.members.find(m=>m.id===proposal.by)?.name || 'A rider';
+      const actions=approved?[]:[button('Approve',()=>act('/car/navigation','PUT',{driver_id:car.driver,station_id:proposal.station,ballot:proposal.ballot}))];
+      votes.append(line(proposer+' suggested '+proposal.name+' · '+proposal.approvals.length+' of '+car.members.length+' approved',...actions));
+    }
+    el('car-pick').textContent=proposal?'Suggest another station':'Pick a station';
     el('car-riders').replaceChildren(...car.members.map(m=>line(m.name+(group && m.id===car.driver?' · driver':''))));
     el('car-leave').hidden=!group;el('car-leave').textContent=car.driver===car.me?'End ride':'Leave car';
     const invitations=car.invites.map(p=>line(p.name+' invited you to ride',button('Join car',()=>act('/car/join/'+p.id)),button('Decline',()=>act('/car/invite/'+p.id,'DELETE'))));
@@ -44,7 +54,7 @@ export function installCars({request,token,go,search,refreshStations,editing}){
     const rows=car.friends.map(f=>{
       const actions=[];
       if(f.status==='received')actions.push(button('Accept',()=>act('/friends','POST',{username:f.name})));
-      if(f.status==='friend' && car.me===car.driver && !car.members.some(m=>m.id===f.id) && !car.invited.includes(f.id))
+      if(f.status==='friend' && !car.members.some(m=>m.id===f.id) && !car.invited.includes(f.id))
         actions.push(button('Invite to car',()=>act('/car/invite/'+f.id)));
       actions.push(button(f.status==='friend'?'Remove friend':f.status==='sent'?'Cancel':'Decline',()=>act('/friends/'+f.id,'DELETE')));
       return line(f.name+(f.status==='sent'?' · request sent':f.status==='received'?' · friend request':car.invited.includes(f.id)?' · invited':''),...actions);
@@ -65,10 +75,8 @@ export function installCars({request,token,go,search,refreshStations,editing}){
       const view=[next.driver,next.revision,next.station,next.browse].join('/');
       if(lastView!==view){
         lastView=view;
-        if(next.members.length>1 || prior?.members.length>1 || (prior?.station && !next.station)){
-          if(next.station)await go(next.station);
-          else if(next.browse || prior?.station || prior?.driver!==next.driver)search(next.browse || 'home');
-        }
+        if(next.station){panel.close();await go(next.station);}
+        else if(prior?.station)search('search');
       }
       if(prior && (Date.now()-lastListRefresh>15000 || prior.driver!==next.driver || JSON.stringify(prior.members)!==JSON.stringify(next.members))){lastListRefresh=Date.now();refreshStations();}
     }catch(e){if(panel.open)info.textContent=e.message;}
@@ -84,6 +92,7 @@ export function installCars({request,token,go,search,refreshStations,editing}){
     queued=queued.catch(()=>{}).then(run);return queued;
   }
   el('car-open').onclick=()=>{panel.showModal();sync(true);};
+  el('car-pick').onclick=()=>{panel.close();search('search');};
   el('car-close').onclick=()=>panel.close();
   el('car-leave').onclick=()=>act('/car/leave');
   el('friend-form').onsubmit=async e=>{e.preventDefault();const input=el('friend-name');await act('/friends','POST',{username:input.value.trim()});if(!info.textContent)input.value='';};
@@ -108,7 +117,12 @@ export function installCars({request,token,go,search,refreshStations,editing}){
   navigator.mediaDevices?.addEventListener('devicechange',updateDevices);
   window.addEventListener('gamepadconnected',updateDevices);window.addEventListener('gamepaddisconnected',updateDevices);
   setInterval(()=>sync(),4000);sync();
-  return {sync,settings,async choose(id){await navigate({station_id:id});if(car?.members.length===1)await go(id);},
-    browse(route){if(car?.members.length>1 && (car.station || route!==car.browse))navigate({browse:route}).catch(e=>info.textContent=e.message);}};
+  return {sync,settings,group:()=>car?.members.length>1,at:id=>car?.station===id,
+    async choose(id){
+      if(car?.station===id && !car.proposal){await go(id);return;}
+      await navigate({station_id:id});
+      if(car?.proposal && !panel.open)panel.showModal();
+    }};
+
 }
 window.installCars=installCars;

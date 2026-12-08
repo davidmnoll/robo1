@@ -1,5 +1,5 @@
 // WKWebView can expose its native bridge only on the top-level dashboard.
-type Command = 'local_vnc'|'start_ros'|'stop_ros';
+type Command = 'host_session'|'close_host'|'local_vnc'|'start_ros'|'stop_ros';
 type NativeWindow = Window & {__TAURI_INTERNALS__?:{invoke<T>(cmd:Command,args?:Record<string,unknown>):Promise<T>}};
 function bridge(){return (window.parent as NativeWindow).__TAURI_INTERNALS__;}
 export function isTauri(){return Boolean(bridge());}

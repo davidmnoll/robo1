@@ -2339,6 +2339,7 @@ class BotOut(BaseModel):
 
 
 class LobbyDetailOut(LobbyOut):
+    studio_presentation: Optional[str] = None
     can_edit_settings: bool = False
     guest_room_enabled: bool = False
     bots: list[BotOut]
@@ -2948,6 +2949,7 @@ async def get_lobby_detail(
             lobby_resolved_routes[lobby.id] = dict(rec.resolved_routes_json)
     detail = lobby_detail_to_out(lobby, current_user)
     _, riders = await occupants(session,current_user.id)
+    detail.studio_presentation = table_rooms.presentations.get(lobby_id)
     detail.car_access = (await station_access(session,riders,[lobby]))[lobby.id]
     role = await lobby_role(session, lobby, current_user.id)
     detail.can_edit_settings = role in ("owner", "editor")
@@ -7837,12 +7839,17 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                         if participant.lid == lobby_id and participant.channel:
                             await table_rooms.host_event(participant, "sync")
             elif msg_type == "table_update":
-                peer = table_rooms.peers.get(str(message.get("peer")))
+                if table_rooms.hosts.get(lobby_id) is not websocket:
+                    continue
                 frame = message.get("frame")
-                if (table_rooms.hosts.get(lobby_id) is websocket and peer and peer.lid == lobby_id and
-                        isinstance(frame, dict) and frame.get("type") in ("snapshot", "patch", "screen_frame", "screen_access") and len(json.dumps(frame)) < 60000):
-                    if frame["type"] != "screen_frame" or (peer.channel and peer.channel.bufferedAmount < 100000):
-                        table_rooms.send(peer, frame)
+                if not isinstance(frame, dict) or frame.get("type") not in ("snapshot", "patch", "screen_frame", "screen_access") or len(json.dumps(frame)) >= 60000:
+                    continue
+                for recipient in list(table_rooms.peers.values()):
+                    if recipient.lid != lobby_id or not recipient.attached:
+                        continue
+                    match = recipient.key == message.get("peer") if "peer" in message else recipient.car["id"] == message.get("car")
+                    if match and (frame["type"] != "screen_frame" or (recipient.channel and recipient.channel.bufferedAmount < 100000)):
+                        table_rooms.send(recipient, frame)
             elif msg_type == "register_virtual_host":
                 async with AsyncSessionLocal() as session:
                     map_lobby = await session.get(Lobby, lobby_id)
@@ -7850,6 +7857,13 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                         await websocket.send_json({"type":"studio_error","detail":"Choose a remote lobby for desktop hosting."})
                         continue
                 render_video = message.get("render_video", True) is not False
+                if render_video and message.get("car_host"):
+                    if not await table_rooms.attach(lobby_id, websocket, "map"):
+                        await websocket.send_json({"type":"studio_error", "detail":"Another desktop is hosting this station."})
+                        continue
+                    for participant in list(table_rooms.peers.values()):
+                        if participant.lid == lobby_id and participant.channel:
+                            await table_rooms.host_event(participant, "sync")
                 async with command_ws_lock:
                     if not render_video:
                         world_editor_sockets.add(websocket)

@@ -205,10 +205,12 @@
 
       .embedded-host .sidebar-header,.embedded-host .sidebar-content > .tool-section:first-child,
       .embedded-host:not([data-mode="raycast"]) .sidebar {display:none}
-      .embedded-host #app {min-height:100vh}
+      .embedded-host #app {height:calc(100vh - 42px)}
+      #host-window-bar:not([hidden]) {height:42px;display:flex;align-items:center;justify-content:flex-end;gap:1rem;padding:0 1rem;background:#172234;color:white}
     </style>
   </head>
   <body data-mode="raycast">
+    <header id="host-window-bar" hidden><span id="host-window-status" role="status"></span> <button id="end-host" type="button">Stop hosting</button></header>
     <div id="app">
       <div class="sidebar">
         <div class="sidebar-header">

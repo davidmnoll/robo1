@@ -93,7 +93,7 @@ export class ApiClient {
         this.connected = true;
 
         // Register as desktop virtual lobby host (attaches `world_host` role)
-        this.send({ type: 'register_virtual_host', style: "raycast", dom_host: false, render_video: renderVideo });
+        this.send({ type: 'register_virtual_host', style: "raycast", dom_host: false, car_host: true, render_video: renderVideo });
 
         // Request full world state (elements + players)
         this.send({ type: 'get_world_state' });
@@ -251,6 +251,11 @@ export class ApiClient {
     }
 
     switch (msgType) {
+      case 'car_attach':
+      case 'car_detach':
+      case 'table_event':
+        window.dispatchEvent(new CustomEvent('station-car-event',{detail:msg}));
+        break;
       case 'registered':
       case 'registered_virtual_editor':
       case 'registered_virtual_host':

@@ -1,41 +1,51 @@
 export function installDesktopHost({editing,token}){
   if(!window.stationDesktop)return {update(){},logout(){}};
   const by=id=>document.getElementById(id),panel=by('desktop-host'),toggle=by('host-toggle'),activity=by('host-activity'),status=by('host-status');
+  const native=window.__TAURI_INTERNALS__,windows=new Map();
   const env=by('desktop-environment');
   env.hidden=!window.stationDesktop.developer;env.value=window.stationEnvironment;
   env.onchange=()=>{localStorage.setItem('studio-environment',env.value);location.reload();};
-  let running=null,frame=null,starting=false;
-  function update(){
-    const station=editing();
+  // The browser preview also opens separate windows. Only the window we created can claim its session.
+  window.takeStationHost=child=>{
+    for(const item of windows.values())if(item.child===child)return item.session;
+  };
+  let revision=0;
+  async function update(){
+    const version=++revision,station=editing();
     panel.hidden=!station?.can_edit_settings || station.game_style!=='remote';
-    const here=!!running && station?.id===running.id;
-    activity.hidden=!!running;toggle.disabled=starting || (!!running && !here);
-    toggle.textContent=here?'Stop hosting':'Start hosting';
-    if(frame)frame.hidden=!here;
-    env.disabled=!!running;
-    if(running)status.textContent=here?'Hosting on this computer':'Hosting '+running.name;
-  }
-  function stop(){
-    const old=frame;frame=null;running=null;starting=false;
-    old?.contentWindow?.stopStationHost?.();old?.remove();
-    status.textContent='';update();
+    for(const [id,item] of windows)if(item.child.closed)windows.delete(id);
+    const ids=native?await native.invoke('host_stations'):[...windows.keys()];
+    if(version!==revision)return;
+    const open=ids.includes(station?.id);
+    env.disabled=ids.length>0;activity.hidden=open;
+    toggle.textContent=open?'Show host window':'Start hosting';
   }
   toggle.onclick=async()=>{
-    if(running){stop();return;}
-    const station=editing(),session=token();
-    if(!session || !station?.can_edit_settings || station.game_style!=='remote')return;
-    starting=true;running=station;update();status.textContent='Connecting…';
-    const child=document.createElement('iframe');frame=child;child.title='Station host controls';
-    child.allow='camera; microphone; display-capture; gamepad';child.src='./host/index.html';
-    const ready=new Promise((resolve,reject)=>{child.onload=resolve;child.onerror=()=>reject(Error('Host controls could not load.'));});
-    panel.append(child);
+    const station=editing(),sessionToken=token();
+    if(!sessionToken || !station?.can_edit_settings || station.game_style!=='remote')return;
+    toggle.disabled=true;status.textContent='';
     try{
-      await ready;if(child!==frame)return;
-      await child.contentWindow.startStationHost(session,station.id,activity.value);
-      if(child===frame){starting=false;update();}
-    }catch(e){if(child===frame){stop();status.textContent=e.message||String(e);}}
+      const session={token:sessionToken,station:station.id,activity:activity.value};
+      if(native)await native.invoke('open_host',{...session,name:station.name});
+      else{
+        const existing=windows.get(station.id)?.child;
+        if(existing && !existing.closed)existing.focus();
+        else{
+          const child=window.open('./host/index.html','station-'+station.id,'popup,width=1120,height=760');
+          if(!child)throw Error('Allow pop-up windows to open the station host.');
+          windows.set(station.id,{child,session});
+        }
+      }
+      await update();
+    }catch(e){status.textContent=String(e);}finally{toggle.disabled=false;}
   };
-  window.addEventListener('station-host-disconnected',()=>{if(running&&!starting){stop();status.textContent='Host disconnected.';}});
-  return {update,logout:stop};
+  function logout(){
+    if(native)native.invoke('close_hosts').catch(console.warn);
+    for(const {child} of windows.values())child.close();
+    windows.clear();
+  }
+  window.addEventListener('focus',update);
+  if(!native)window.addEventListener('pagehide',logout);
+  return {update,logout};
 }
 window.installDesktopHost=installDesktopHost;

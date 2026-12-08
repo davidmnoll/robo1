@@ -53,7 +53,7 @@ export function installTableRoom({api, token, editing, copy, ice}) {
     by('table-mic').setAttribute('aria-pressed','false');by('table-mic').textContent='Mic off';
   }
   function openModal(){if(!modal.open)modal.showModal();}
-  modal.addEventListener('close',stop);
+  modal.addEventListener('close',()=>{if(!modal.open && !active?.background)stop();});
   by('table-exit').onclick=()=>{modal.close();if(invitation){const url=new URL(location.href);url.searchParams.delete('invite');history.replaceState(null,'',url);invitation=null;}};
   by('table-fullscreen').onclick=()=>{(document.fullscreenElement?document.exitFullscreen():modal.requestFullscreen()).catch(()=>{});};
   by('table-mic').onclick=async()=>{
@@ -67,14 +67,14 @@ export function installTableRoom({api, token, editing, copy, ice}) {
     }catch(error){room.mic?.stop();room.mic=null;status.textContent='Microphone unavailable: '+error.message;}
   };
   by('table-chat-form').onsubmit=e=>{e.preventDefault();const input=by('table-chat-input');if(input.value.trim()&&active?.dc.readyState==='open'){send({type:'chat',text:input.value});input.value='';}};
-  async function connect(room,credential){
-    stop();const gen=generation;openModal();joinForm.hidden=true;by('table-play').hidden=false;
+  async function connect(room,credential,background=false){
+    stop();const gen=generation;by('table-car').hidden=!!invitation;if(!background)openModal();joinForm.hidden=true;by('table-play').hidden=false;
     by('table-title').textContent=room.name;status.textContent='Connecting…';
     const iceServers=room.iceServers ?? await ice();
     if(gen!==generation)return;
     const pc=new RTCPeerConnection({iceServers}), dc=pc.createDataChannel('table',{ordered:true});
     const sender=pc.addTransceiver('audio',{direction:'sendrecv'}).sender;
-    active={pc,dc,sender,mic:null};
+    active={pc,dc,sender,mic:null,id:room.id,background};
     const surface=by('table-board');
     let board=null, screen=null;
     function present(view){
@@ -106,7 +106,11 @@ export function installTableRoom({api, token, editing, copy, ice}) {
         if(invitation && (e.status===401 || e.status===403)){sessionStorage.removeItem('table-invite:'+invitation);joinForm.hidden=false;by('table-play').hidden=true;}
       }}
   }
-  function play(lobby){connect({id:lobby.id,name:lobby.name,style:lobby.game_style},token());}
+  function play(lobby,background=false){
+    if(active?.id===lobby.id && active.dc.readyState==='open'){if(!background)openModal();return;}
+    if(background && modal.open)modal.close();
+    connect({id:lobby.id,name:lobby.name,style:lobby.game_style},token(),background);
+  }
 
   function accessFields(data){
     by('guest-access-mode').value=data.mode;by('guest-access-password').value='';
@@ -146,6 +150,6 @@ export function installTableRoom({api, token, editing, copy, ice}) {
       }catch(err){status.textContent=err.message;}
     };
   }
-  return {play,settings};
+  return {play,settings,leave(){if(!invitation){stop();if(modal.open)modal.close();}}};
 }
 window.installTableRoom=installTableRoom;

@@ -1,6 +1,7 @@
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     env, fs, io,
     net::TcpListener,
     path::{Path, PathBuf},
@@ -17,7 +18,7 @@ struct Runtime {
     port: u16,
 }
 #[derive(Default)]
-pub struct Ros(Mutex<Option<Runtime>>);
+pub struct Ros(Mutex<HashMap<String, Runtime>>);
 
 #[derive(Serialize)]
 pub struct Status {
@@ -162,28 +163,32 @@ fn install(dir: &Path) -> Result<()> {
 }
 
 #[tauri::command]
-pub async fn ros_status(app: AppHandle, state: State<'_, Ros>) -> Result<Status> {
+pub async fn ros_status(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    state: State<'_, Ros>,
+) -> Result<Status> {
     let mut guard = state.0.lock().map_err(|_| "ROS runtime unavailable")?;
-    if let Some(r) = guard.as_mut() {
+    if let Some(r) = guard.get_mut(window.label()) {
         if r.child.try_wait().map_err(|e| e.to_string())?.is_some() {
-            *guard = None;
+            guard.remove(window.label());
         }
     }
     Ok(Status {
-        port: guard.as_ref().map(|r| r.port),
+        port: guard.get(window.label()).map(|r| r.port),
         installed: directory(&app)?.join("ready-v1").exists(),
     })
 }
 
 #[tauri::command]
-pub async fn start_ros(app: AppHandle, domain: u8) -> Result<u16> {
+pub async fn start_ros(app: AppHandle, window: tauri::WebviewWindow, domain: u8) -> Result<u16> {
     if domain > 101 {
         return Err("Choose a ROS domain from 0 to 101.".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Ros>();
         let mut guard = state.0.lock().map_err(|_| "ROS runtime unavailable")?;
-        if let Some(r) = guard.as_mut() {
+        if let Some(r) = guard.get_mut(window.label()) {
             if r.child.try_wait().map_err(|e| e.to_string())?.is_none() {
                 return Ok(r.port);
             }
@@ -204,7 +209,8 @@ pub async fn start_ros(app: AppHandle, domain: u8) -> Result<u16> {
             .and_then(|s| s.local_addr())
             .map_err(|e| e.to_string())?
             .port();
-        let log = fs::File::create(dir.join("rosbridge.log")).map_err(|e| e.to_string())?;
+        let log = fs::File::create(dir.join(format!("rosbridge-{}.log", window.label())))
+            .map_err(|e| e.to_string())?;
         cmd.args([
             "launch",
             "rosbridge_server",
@@ -223,18 +229,18 @@ pub async fn start_ros(app: AppHandle, domain: u8) -> Result<u16> {
             cmd.process_group(0);
         }
         let child = cmd.spawn().map_err(|e| e.to_string())?;
-        *guard = Some(Runtime { child, port });
+        guard.insert(window.label().into(), Runtime { child, port });
         Ok(port)
     })
     .await
     .map_err(|e| e.to_string())?
 }
-pub fn stop(state: &Ros) -> Result<()> {
+pub fn stop(state: &Ros, label: &str) -> Result<()> {
     if let Some(mut r) = state
         .0
         .lock()
         .map_err(|_| "ROS runtime unavailable")?
-        .take()
+        .remove(label)
     {
         if r.child.try_wait().map_err(|e| e.to_string())?.is_none() {
             #[cfg(unix)]
@@ -263,8 +269,15 @@ pub fn stop(state: &Ros) -> Result<()> {
     Ok(())
 }
 #[tauri::command]
-pub async fn stop_ros(app: AppHandle) -> Result<()> {
-    tauri::async_runtime::spawn_blocking(move || stop(&app.state::<Ros>()))
+pub async fn stop_ros(app: AppHandle, window: tauri::WebviewWindow) -> Result<()> {
+    tauri::async_runtime::spawn_blocking(move || stop(&app.state::<Ros>(), window.label()))
         .await
         .map_err(|e| e.to_string())?
+}
+
+pub fn stop_all(state: &Ros) {
+    let labels: Vec<String> = state.0.lock().unwrap().keys().cloned().collect();
+    for label in labels {
+        let _ = stop(state, &label);
+    }
 }

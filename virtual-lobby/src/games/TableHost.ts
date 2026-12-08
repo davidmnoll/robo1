@@ -15,7 +15,9 @@ export class TableHost {
     this.changed();
   }
   event(msg:Record<string,unknown>) {
-    const peer=String(msg.peer), player=String(msg.player);
+    const car=msg.car as {id:string;members:{player:string;name:string}[]}|undefined;
+    const peer=String(msg.peer), player=car?.id ?? String(msg.player);
+    const name=car && car.members.length>1 ? car.members.map(rider=>rider.name).join(' + ') : String(msg.name);
     if (msg.event==='leave') {this.views.delete(peer);this.updateStatus();return;}
     if (msg.event==='sync') {
       this.views.set(peer,{player,previous:[],revision:-1});this.push(peer,true);this.updateStatus();return;
@@ -23,7 +25,7 @@ export class TableHost {
     const view=this.views.get(peer);
     if (!view || view.player!==player) return;
     if (msg.revision!==this.game.revision) {this.push(peer,true);return;}
-    if (msg.event==='action' && act(this.game,player,String(msg.name),String(msg.action))) this.changed();
+    if (msg.event==='action' && act(this.game,player,name,String(msg.action))) this.changed();
   }
   private changed() {
     localStorage.setItem(this.storageKey,JSON.stringify({version:1,game:this.game}));

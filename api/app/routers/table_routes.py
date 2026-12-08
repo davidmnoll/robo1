@@ -16,7 +16,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
-from app.models import Lobby, LobbyInvite, User, ChatMessage
+from app.models import Lobby, LobbyInvite, User, ChatMessage, CarNavigation
+from app.routers.car_routes import occupants
 
 
 class Access(BaseModel):
@@ -31,6 +32,15 @@ class Guest(BaseModel):
 
 class Offer(BaseModel):
     sdp: str = Field(min_length=1, max_length=100000)
+
+
+async def station_car(db, uid, lid):
+    driver, ids = await occupants(db, uid)
+    nav = await db.get(CarNavigation, driver)
+    if not nav or nav.station_id != lid:
+        return None
+    names = dict((await db.execute(select(User.id, User.email).where(User.id.in_(ids)))).all())
+    return {"id": f"user-{driver}", "members": [{"player": f"user-{i}", "name": names[i]} for i in ids]}
 
 
 class TableRooms:
@@ -49,9 +59,20 @@ class TableRooms:
         if host and peer.dom:
             try:
                 if event == "sync":
+                    if not peer.attached:
+                        first = not any(p.attached and p.lid == peer.lid and p.car["id"] == peer.car["id"]
+                                        for p in self.peers.values())
+                        peer.attached = True
+                        if first:
+                            await host.send_json({"type":"car_attach", "car":peer.car})
                     self.send(peer, {"type":"presentation", "view":self.presentations.get(peer.lid,"board")})
-                await host.send_json(dict(type="table_event", peer=peer.key, player=peer.player,
+                if not peer.attached:
+                    return
+                await host.send_json(dict(type="table_event", peer=peer.key, player=peer.player, car=peer.car,
                                           name=peer.name, event=event, **fields))
+                if event == "leave" and not any(p.attached and p.lid == peer.lid and p.car["id"] == peer.car["id"]
+                                                for p in self.peers.values()):
+                    await host.send_json({"type":"car_detach", "car":peer.car})
             except (RuntimeError, OSError):
                 self.detach(peer.lid, host)
 
@@ -68,6 +89,7 @@ class TableRooms:
             self.presentations.pop(lid,None)
             for peer in self.peers.values():
                 if peer.lid == lid and peer.dom:
+                    peer.attached = False
                     self.send(peer, {"type": "waiting"})
 
     async def close(self, peer):
@@ -195,10 +217,13 @@ def create_table_router(gw, rooms):
             if rule and rule.requirements:
                 raise HTTPException(403,"This station requires an eligible car.")
             player, name = claims["player"], claims["name"]
+            car = {"id":player, "members":[{"player":player,"name":name}]}
         else:
             user = await gw.get_current_user(authorization, db)
             if not await gw.visible_lobby(lid, user.id):
                 raise HTTPException(403, "Lobby is private")
+            car = await station_car(db,user.id,lid)
+            if not car: raise HTTPException(403,"Choose this station with your car first.")
             account, player, name = user.id, f"user-{user.id}", user.email
         if sum(p.lid == lid for p in rooms.peers.values()) >= 32:
             raise HTTPException(429, "Lobby is full")
@@ -206,7 +231,7 @@ def create_table_router(gw, rooms):
         pc = RTCPeerConnection()
         key = secrets.token_urlsafe(12)
         peer = SimpleNamespace(pc=pc, key=key, lid=lid, guest=guest, account=account, player=player, name=name,
-                               dom=lobby.game_style=="remote", channel=None, tasks=[], expiry=None)
+                               car=car, attached=False, dom=lobby.game_style=="remote", channel=None, tasks=[], expiry=None)
         rooms.peers[key] = peer
         mixer = rooms.mixers.get(lid)
         if mixer is None:
@@ -235,6 +260,12 @@ def create_table_router(gw, rooms):
             while True:
                 msg = await queue.get()
                 kind = msg.get("type")
+                if not guest:
+                    async with gw.AsyncSessionLocal() as session:
+                        current = await station_car(session, account, lid)
+                    if current != peer.car:
+                        await rooms.close(peer)
+                        return
                 if kind == "sync":
                     if lid in rooms.hosts:
                         await rooms.host_event(peer, "sync")
@@ -296,7 +327,9 @@ def create_table_router(gw, rooms):
                             current_invite = await session.get(LobbyInvite, lid)
                             allowed = current_invite and current_invite.code == claims["invite"] and not (rule and rule.requirements)
                     else:
-                        allowed = await gw.visible_lobby(lid, account)
+                        async with gw.AsyncSessionLocal() as session:
+                            allowed = await station_car(session, account, lid) == peer.car
+                        allowed = allowed and await gw.visible_lobby(lid, account)
                     if not allowed:
                         await rooms.close(peer)
                         return

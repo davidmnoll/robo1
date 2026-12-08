@@ -12,6 +12,7 @@
  */
 
 /// <reference types="vite/client" />
+import {invoke,isTauri} from './NativeRuntime';
 import {by, origin, setupAccount, login, openHost, keyStore, mode} from './DesktopAccount';
 import {setupScreen} from './ScreenStudio';
 import {setupRos} from './RosStudio';
@@ -482,15 +483,20 @@ async function toggleHost(session?:ReturnType<typeof login>) {
   }
 }
 connectBtn.onclick=()=>toggleHost();
-if(window.parent!==window){
+async function startHostWindow(){
+  const session = isTauri()
+    ? await invoke<{token:string;station:number;activity:string}>('host_session')
+    : await window.opener?.takeStationHost?.(window);
+  if(!session)return;
   document.body.classList.add('embedded-host');
-  Object.assign(window,{startStationHost:async(token:string,lobby:number,activity:string)=>{
-    if(!['raycast','dom','ros','screen'].includes(activity))throw Error('Unknown host activity.');
-    by<HTMLSelectElement>('lobby-type').value=activity;changeMode();
-    await toggleHost({token,lobby});
-    if(!connectionStatus.classList.contains('connected'))throw Error(by('account-status').textContent || 'Connection failed.');
-  },stopStationHost:()=>{stopHosting();ros.dispose();}});
+  by('host-window-bar').hidden=false;
+  by('end-host').onclick=()=>{stopHosting();ros.dispose();if(isTauri())void invoke('close_host');else window.close();};
+  by<HTMLSelectElement>('lobby-type').value=session.activity;changeMode();
+  by('host-window-status').textContent='Connecting…';
+  await toggleHost({token:session.token,lobby:session.station});
+  if(!connectionStatus.classList.contains('connected'))by('host-window-status').textContent=by('account-status').textContent || 'Disconnected';
 }
+void startHostWindow().catch(error=>{by('account-status').textContent=String(error);});
 function updateConnectionUI(connected: boolean) {
   by<HTMLSelectElement>('lobby-type').disabled=connected;
   by<HTMLSelectElement>('lobbies').disabled=connected;
@@ -499,7 +505,7 @@ function updateConnectionUI(connected: boolean) {
   connectionStatus.classList.toggle('connected', connected);
   connectionLabel.textContent = connected ? 'Connected' : 'Disconnected';
   connectBtn.textContent = connected ? 'Disconnect' : 'Connect';
-  if(window.parent!==window && !connected)window.parent.dispatchEvent(new Event('station-host-disconnected'));
+  by('host-window-status').textContent=connected?'Hosting on this computer':'Disconnected';
 }
 
 // World state update handlers

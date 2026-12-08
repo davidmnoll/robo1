@@ -450,6 +450,15 @@ class CarNavigation(Base):
     revision = Column(Integer, nullable=False, default=0)
 
 
+class CarProposal(Base):
+    __tablename__ = "car_station_proposals"
+    driver_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    ballot = Column(String(40), nullable=False)
+    station_id = Column(Integer, ForeignKey("lobbies.id"), nullable=False)
+    proposed_by = Column(Integer, ForeignKey("users.id"), nullable=False)
+    approvals = Column(JSON, nullable=False)
+
+
 class DeviceReport(Base):
     __tablename__ = "car_device_reports"
     user_id = Column(Integer, ForeignKey("users.id"), primary_key=True)

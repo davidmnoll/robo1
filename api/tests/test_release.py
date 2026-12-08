@@ -132,6 +132,43 @@ class ReleaseChecks(unittest.IsolatedAsyncioTestCase):
             await db.flush()
             self.assertFalse(await allowed())
 
+    async def test_car_votes_replace_and_require_every_rider(self):
+        from app.models import CarPassenger, CarNavigation, CarProposal
+        from app.routers.car_routes import car_router, Navigation
+        from app.routers.table_routes import station_car
+        routes = {r.path:r.endpoint for r in car_router(gw).routes}
+        choose = routes["/api/car/navigation"]
+        async with self.sessions() as db:
+            station = await db.get(gw.Lobby,self.lobby.id)
+            station.is_public = True
+            alt = gw.Lobby(owner_id=self.owner.id, name="Other", access_key="other",
+                           ros_host="", ros_port=0, is_public=True)
+            third = gw.User(email="third",password_hash="unused")
+            db.add_all([alt,third])
+            await db.flush()
+            driver = self.owner.id
+            db.add_all([CarPassenger(driver_id=driver,user_id=u.id) for u in (self.other,third)])
+            await db.commit()
+            def vote(station_id,ballot=None):
+                return Navigation(driver_id=driver,station_id=station_id,ballot=ballot)
+            await choose(vote(station.id),self.owner,db)
+            first = (await db.get(CarProposal,driver)).ballot
+            await choose(vote(alt.id),third,db)
+            proposal = await db.get(CarProposal,driver)
+            self.assertEqual(proposal.approvals,[third.id])
+            with self.assertRaises(HTTPException) as stale:
+                await choose(vote(station.id,first),self.other,db)
+            self.assertEqual(stale.exception.status_code,409)
+            for _ in range(2):
+                await choose(vote(alt.id,proposal.ballot),self.other,db)
+            self.assertIsNone(await station_car(db,driver,alt.id))
+            await choose(vote(alt.id,proposal.ballot),self.owner,db)
+            self.assertIsNone(await db.get(CarProposal,driver))
+            self.assertEqual((await db.get(CarNavigation,driver)).station_id,alt.id)
+            self.assertEqual(await station_car(db,third.id,alt.id),await station_car(db,driver,alt.id))
+            await routes["/api/car/leave"](third,db)
+            self.assertIsNone(await station_car(db,driver,alt.id))
+
     async def test_lobby_scope(self):
         self.assertIsNone(await gw.visible_lobby(self.lobby.id, self.other.id))
         self.assertIsNotNone(await gw.visible_lobby(self.lobby.id, self.owner.id))

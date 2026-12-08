@@ -50,3 +50,10 @@
 - [x] Add mutual friends, car invitations, solo cars, and shared station search and selection.
 - [x] Evaluate station roles and reported cameras, microphones, and gamepads across the car. Preserve individual editing rights and require every rider to have access to a private station.
 - [x] Verify a web passenger can sit down, start Yahtzee, and roll dice while the desktop host browses. Recheck active room and robot stream access as the car changes.
+
+## Station host windows and car voting
+
+- [x] Open each desktop host in a separate editor window, keep the main window available to play, and scope native ROS processes to their host windows.
+- [x] Let riders invite friends, browse independently, and suggest replacement destinations. Count each rider once and require unanimous approval before the car travels. Reset the vote when its membership changes.
+- [x] Attach the car and authenticated rider identities to station sessions through WebRTC. Deliver car arrival and departure to the host and let station logic send views to an individual rider or an entire car.
+- [x] Verify two concurrent hosts, solo self-play, counterproposals, stale and duplicate approvals, and two riders sharing one Yahtzee seat.

@@ -1,4 +1,5 @@
 """Social cars coordinate station selection without delegating account permissions."""
+import secrets
 from datetime import datetime, timedelta
 from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException
@@ -7,7 +8,7 @@ from sqlalchemy import select, delete, or_, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from app.models import (User, Lobby, LobbyMembership, Friendship, CarPassenger,
-                        CarInvitation, CarNavigation, DeviceReport, StationEntryRule)
+                        CarInvitation, CarNavigation, CarProposal, DeviceReport, StationEntryRule)
 
 DEVICE = {"camera", "microphone", "gamepad"}
 REQUIREMENTS = DEVICE | {"owner", "editor", "pilot", "viewer"}
@@ -31,6 +32,7 @@ class Navigation(BaseModel):
     driver_id: int
     browse: str = Field(default="", max_length=512)
     station_id: int | None = None
+    ballot: str | None = Field(default=None, max_length=40)
 
 
 async def serialize(db):
@@ -44,7 +46,7 @@ async def serialize(db):
 async def occupants(db, uid):
     passenger = await db.get(CarPassenger, uid)
     driver = passenger.driver_id if passenger else uid
-    passengers = await db.scalars(select(CarPassenger.user_id).where(CarPassenger.driver_id == driver))
+    passengers = await db.scalars(select(CarPassenger.user_id).where(CarPassenger.driver_id == driver).order_by(CarPassenger.user_id))
     return driver, [driver, *passengers]
 
 
@@ -81,6 +83,11 @@ async def admit(db, uid, station):
         raise HTTPException(403, access["reason"] or "Station unavailable")
 
 
+async def reset_trip(db, drivers):
+    await db.execute(delete(CarProposal).where(CarProposal.driver_id.in_(drivers)))
+    await db.execute(delete(CarNavigation).where(CarNavigation.driver_id.in_(drivers)))
+
+
 def pair(a,b):
     return tuple(sorted((a,b)))
 
@@ -93,7 +100,7 @@ def car_router(gw):
         driver, ids = await occupants(db,user.id)
         relationships = (await db.scalars(select(Friendship).where(or_(Friendship.low_id==user.id,Friendship.high_id==user.id)))).all()
         invites = list(await db.scalars(select(CarInvitation.driver_id).where(CarInvitation.user_id==user.id)))
-        invited = list(await db.scalars(select(CarInvitation.user_id).where(CarInvitation.driver_id==driver))) if driver==user.id else []
+        invited = list(await db.scalars(select(CarInvitation.user_id).where(CarInvitation.driver_id==driver)))
         people = set(ids+invites+invited)
         friends = []
         for r in relationships:
@@ -107,7 +114,14 @@ def car_router(gw):
             station = await db.get(Lobby,nav.station_id)
             if station and (await station_access(db,ids,[station]))[station.id]["allowed"]:
                 destination=station.id
-        return {"me":user.id,"driver":driver,"members":[{"id":i,"name":names[i]} for i in ids],
+        proposal = await db.get(CarProposal, driver)
+        pending = None
+        if proposal:
+            candidate = await db.get(Lobby, proposal.station_id)
+            if candidate and not candidate.is_deleted:
+                pending = {"ballot":proposal.ballot, "station":candidate.id, "name":candidate.name,
+                           "by":proposal.proposed_by, "approvals":proposal.approvals}
+        return {"proposal":pending,"me":user.id,"driver":driver,"members":[{"id":i,"name":names[i]} for i in ids],
                 "friends":[{**f,"name":names[f["id"]]} for f in friends],
                 "invites":[{"id":i,"name":names[i]} for i in invites],"invited":invited,
                 "station":destination,"browse":nav.browse if nav else "", "revision":nav.revision if nav else 0}
@@ -131,7 +145,8 @@ def car_router(gw):
         if row: await db.delete(row)
         for driver,rider in [(user.id,other),(other,user.id)]:
             await db.execute(delete(CarInvitation).where(CarInvitation.driver_id==driver,CarInvitation.user_id==rider))
-            await db.execute(delete(CarPassenger).where(CarPassenger.driver_id==driver,CarPassenger.user_id==rider))
+            removed = await db.execute(delete(CarPassenger).where(CarPassenger.driver_id==driver,CarPassenger.user_id==rider))
+            if removed.rowcount: await reset_trip(db,[driver,rider])
         await db.commit()
         return {"ok":True}
 
@@ -140,7 +155,7 @@ def car_router(gw):
         await serialize(db)
         friendship=await db.get(Friendship,pair(user.id,other))
         driver,ids=await occupants(db,user.id)
-        if not friendship or not friendship.accepted or user.id!=driver: raise HTTPException(403,"Only the driver can invite an accepted friend.")
+        if not friendship or not friendship.accepted: raise HTTPException(403,"Invite an accepted friend.")
         if other not in ids and not await db.get(CarInvitation,(driver,other)): db.add(CarInvitation(driver_id=driver,user_id=other))
         await db.commit()
         return {"ok":True}
@@ -149,12 +164,16 @@ def car_router(gw):
     async def join(driver:int,user=Depends(gw.get_current_user),db=Depends(gw.get_session)):
         await serialize(db)
         invitation=await db.get(CarInvitation,(driver,user.id))
-        friendship=await db.get(Friendship,pair(user.id,driver))
-        if not invitation or not friendship or not friendship.accepted or await db.get(CarPassenger,driver):
+        _, riders = await occupants(db,driver)
+        friend = await db.scalar(select(Friendship.low_id).where(Friendship.accepted.is_(True), or_(
+            (Friendship.low_id==user.id) & Friendship.high_id.in_(riders),
+            (Friendship.high_id==user.id) & Friendship.low_id.in_(riders))).limit(1))
+        if not invitation or friend is None or await db.get(CarPassenger,driver):
             raise HTTPException(403,"This car invitation is no longer available.")
         if await db.scalar(select(CarPassenger.user_id).where(CarPassenger.driver_id==user.id).limit(1)):
             raise HTTPException(409,"End your current car ride before joining.")
         seat=await db.get(CarPassenger,user.id)
+        await reset_trip(db,[driver,user.id,seat.driver_id if seat else user.id])
         if seat: seat.driver_id=driver
         else: db.add(CarPassenger(user_id=user.id,driver_id=driver))
         await db.delete(invitation)
@@ -171,6 +190,8 @@ def car_router(gw):
     @router.post("/car/leave")
     async def leave(user=Depends(gw.get_current_user),db=Depends(gw.get_session)):
         await serialize(db)
+        old_driver,_ = await occupants(db,user.id)
+        await reset_trip(db,[old_driver,user.id])
         await db.execute(delete(CarPassenger).where(or_(CarPassenger.driver_id==user.id,CarPassenger.user_id==user.id)))
         await db.execute(delete(CarInvitation).where(CarInvitation.driver_id==user.id))
         await db.execute(delete(CarNavigation).where(CarNavigation.driver_id==user.id))
@@ -188,12 +209,28 @@ def car_router(gw):
                 raise HTTPException(404,"Station unavailable.")
             access=(await station_access(db,ids,[station]))[station.id]
             if not access["allowed"]: raise HTTPException(403,access["reason"])
-        if body.browse and body.browse.split("?")[0] not in {"home","search","explore","work","train","play"}:
-            raise HTTPException(422,"Unknown browse view.")
-        row=await db.get(CarNavigation,driver)
-        if row is None:
-            row=CarNavigation(driver_id=driver,revision=0);db.add(row)
-        row.station_id=body.station_id;row.browse=body.browse;row.revision+=1
+        else:
+            # Browsing is local. Older clients can still send their search route.
+            return {"ok":True}
+        proposal = await db.get(CarProposal, driver)
+        if body.ballot and (not proposal or proposal.ballot != body.ballot or proposal.station_id != station.id):
+            raise HTTPException(409,"The station suggestion has changed.")
+        if not proposal:
+            proposal = CarProposal(driver_id=driver)
+            db.add(proposal)
+        if proposal.station_id != station.id:
+            proposal.station_id = station.id
+            proposal.ballot = secrets.token_hex(16)
+            proposal.proposed_by = user.id
+            proposal.approvals = []
+        proposal.approvals = sorted(set(proposal.approvals) | {user.id})
+        if set(proposal.approvals) == set(ids):
+            row=await db.get(CarNavigation,driver)
+            if row is None:
+                row=CarNavigation(driver_id=driver,revision=0);db.add(row)
+            row.station_id=station.id;row.browse="";row.revision+=1
+            await db.flush()
+            await db.delete(proposal)
         await db.commit()
         return {"ok":True}
 
