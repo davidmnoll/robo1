@@ -107,8 +107,7 @@ jobs:
           IMAGE: gcr.io/${{ env.PROJECT_ID }}/robot-gateway:${{ github.sha }}
         run: |
           set -euo pipefail
-          if ! gcloud container images list-tags "gcr.io/${PROJECT_ID}/robot-gateway" \
-              --filter="tags:${GITHUB_SHA}" --format="get(digest)" | grep -q .; then
+          if ! docker manifest inspect "${IMAGE}" >/dev/null 2>&1; then
             echo "API image ${IMAGE} missing; building..."
             docker build -t "${IMAGE}" ./api
             docker push "${IMAGE}"

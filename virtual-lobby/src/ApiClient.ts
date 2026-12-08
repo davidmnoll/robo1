@@ -25,6 +25,7 @@ export interface ApiClientCallbacks {
   onWebRTCAnswer?: (payload: WebRTCAnswerPayload) => void;
   onElementAck?: (msgType: string, elementId: number) => void;
   onCapGoal?: (path: string, body: unknown, rawWire: string) => void;
+  onCameraPose?: (namespace: string, pan: number, tilt: number) => void;
   onDisconnect?: () => void;
 }
 
@@ -79,7 +80,7 @@ export class ApiClient {
     }
   }
 
-  async connect(): Promise<void> {
+  async connect(renderVideo = true): Promise<void> {
     return new Promise((resolve, reject) => {
       const wsOrigin = this.apiOrigin.replace(/^http/, 'ws');
       const url = `${wsOrigin}/api/internal/ws/lobbies?api_key=${encodeURIComponent(this.lobbyKey)}`;
@@ -95,7 +96,7 @@ export class ApiClient {
         settled = true;
 
         // Register as desktop virtual lobby host (attaches `world_host` role)
-        this.send({ type: 'register_virtual_host' });
+        this.send({ type: 'register_virtual_host', render_video: renderVideo });
 
         // Request full world state (elements + players)
         this.send({ type: 'get_world_state' });
@@ -249,6 +250,7 @@ export class ApiClient {
 
     switch (msgType) {
       case 'registered':
+      case 'registered_virtual_editor':
       case 'registered_virtual_host':
         if (typeof msg.lobby_id === 'number') {
           this.lobbyId = msg.lobby_id;
@@ -320,6 +322,9 @@ export class ApiClient {
       case 'player_state': {
         const namespace = msg.namespace as string;
         if (namespace) {
+          if (typeof msg.camera_pan === 'number' && typeof msg.camera_tilt === 'number') {
+            this.callbacks.onCameraPose?.(namespace, msg.camera_pan, msg.camera_tilt);
+          }
           this.worldState.updatePlayer(namespace, {
             x: msg.x as number | undefined,
             y: msg.y as number | undefined,

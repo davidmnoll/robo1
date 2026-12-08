@@ -174,10 +174,11 @@ export class Scene3D {
   moveCamera(namespace: string, panDelta: number, tiltDelta: number) {
     if (!Number.isFinite(panDelta) || !Number.isFinite(tiltDelta)) return;
     const current = this.cameraAngles.get(namespace) || { pan: 0, tilt: 0 };
-    this.cameraAngles.set(namespace, {
-      pan: THREE.MathUtils.clamp(current.pan + panDelta, -90, 90),
-      tilt: THREE.MathUtils.clamp(current.tilt + tiltDelta, -75, 75),
-    });
+    this.setCameraAngles(namespace, current.pan + panDelta, current.tilt + tiltDelta);
+  }
+
+  setCameraAngles(namespace: string, pan: number, tilt: number) {
+    this.cameraAngles.set(namespace, { pan: THREE.MathUtils.clamp(pan, -90, 90), tilt: THREE.MathUtils.clamp(tilt, -75, 75) });
   }
 
   private positionFirstPersonCamera(cam: THREE.PerspectiveCamera, player: VirtualPlayer) {

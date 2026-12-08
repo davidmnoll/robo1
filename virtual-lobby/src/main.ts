@@ -38,6 +38,8 @@ const pendingAddLocalIds: number[] = [];
 // UI elements
 const apiUrlInput = document.getElementById('api-url') as HTMLInputElement;
 const lobbyKeyInput = document.getElementById('lobby-key') as HTMLInputElement;
+const desktopVideo = document.getElementById('render-on-desktop') as HTMLInputElement;
+desktopVideo.checked = localStorage.getItem('virtual-lobby-desktop-video') === 'true';
 const connectBtn = document.getElementById('connect-btn') as HTMLButtonElement;
 const connectionStatus = document.getElementById('connection-status') as HTMLDivElement;
 const connectionLabel = document.getElementById('connection-label') as HTMLSpanElement;
@@ -187,8 +189,7 @@ async function startPlayerStream(namespace: string) {
     return;
   }
 
-  // Close any stale stream for this player before starting a fresh one
-  stopPlayerStream(namespace, false);
+  if (activeStreams.has(namespace)) return;
 
   const canvas = document.createElement('canvas');
   canvas.width = STREAM_W;
@@ -413,14 +414,16 @@ connectBtn.addEventListener('click', async () => {
           worldState.replaceElementId(localId, elementId);
         }
       },
+      onCameraPose: (ns, pan, tilt) => scene.setCameraAngles(ns, pan, tilt),
       onDisconnect: () => {
         stopAllStreams();
         updateConnectionUI(false);
       },
     });
 
-    await apiClient.connect();
-    cachedIceServers = await apiClient.fetchIceServers();
+    await apiClient.connect(desktopVideo.checked);
+    localStorage.setItem('virtual-lobby-desktop-video', String(desktopVideo.checked));
+    if (desktopVideo.checked) cachedIceServers = await apiClient.fetchIceServers();
 
     localStorage.setItem(API_URL_STORAGE, apiUrl);
     localStorage.setItem(LOBBY_KEY_STORAGE, lobbyKey);
@@ -437,6 +440,7 @@ connectBtn.addEventListener('click', async () => {
 });
 
 function updateConnectionUI(connected: boolean) {
+  desktopVideo.disabled = connected;
   connectionStatus.classList.toggle('connected', connected);
   connectionLabel.textContent = connected ? 'Connected' : 'Disconnected';
   connectBtn.textContent = connected ? 'Disconnect' : 'Connect';
@@ -508,7 +512,7 @@ function animate(now: number) {
   const dt = Math.min((now - lastFrameTime) / 1000, 0.1);
   lastFrameTime = now;
 
-  const moved = simulation.step(dt);
+  const moved = desktopVideo.checked && simulation.step(dt);
   if (moved) {
     editor.render();
   }

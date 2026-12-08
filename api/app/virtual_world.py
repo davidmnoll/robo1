@@ -342,6 +342,8 @@ class VirtualWorld:
             "type": "telemetry",
             "linear_speed": round(p.lin * MOVE_SPEED, 3),
             "angular_speed": round(p.ang * TURN_SPEED, 3),
+            "camera_pan": p.camera_pan,
+            "camera_tilt": p.camera_tilt,
             "x": round(p.x, 2),
             "y": round(p.y, 2),
             "yaw": round(p.yaw, 2),

@@ -288,6 +288,7 @@ command_subscribers: Dict[str, set[WebSocket]] = defaultdict(set)
 websocket_robot_map: Dict[int, set[str]] = {}
 # Internal bridge websockets (for sending start_stream/stop_stream)
 bridge_websockets: set[WebSocket] = set()
+world_editor_sockets: set[WebSocket] = set()
 # Per-lobby bridge / desktop virtual host websockets (lobby_id -> set of websockets)
 lobby_bridge_websockets: Dict[int, set[WebSocket]] = defaultdict(set)
 command_ws_lock = asyncio.Lock()
@@ -6071,8 +6072,22 @@ def _make_virtual_world_for_lobby(lobby_id: int) -> VirtualWorld:
             evidence["citation"] = {"element_id": element_id}
         capability_broker.emit_local_proof(ns, GAME_NEARBY_NOTE, evidence)
 
+    editor_sends: dict[tuple[WebSocket, str], asyncio.Task] = {}
+
+    async def send_pose(ws: WebSocket, pose: dict) -> None:
+        try:
+            await asyncio.wait_for(ws.send_json(pose), timeout=1)
+        except (TimeoutError, WebSocketDisconnect, RuntimeError, OSError):
+            pass
+        finally:
+            editor_sends.pop((ws, pose["namespace"]), None)
+
     def _on_telemetry(ns: str, tel: dict) -> None:
         _relay_telemetry_to_browsers(ns, json.dumps(tel))
+        pose = {**tel, "type": "player_state", "lobby_id": lobby_id, "namespace": ns, "z": 0}
+        for ws in lobby_bridge_websockets.get(lobby_id, set()) & world_editor_sockets:
+            if (ws, ns) not in editor_sends:
+                editor_sends[(ws, ns)] = asyncio.create_task(send_pose(ws, pose))
 
     return VirtualWorld(
         lobby_id,
@@ -6231,7 +6246,7 @@ async def ensure_virtual_source(robot_id: str) -> bool:
             # If an external desktop host / bridge is connected for this lobby,
             # let it produce the Hop 1 WebRTC track instead of hijacking with raycast.
             async with command_ws_lock:
-                has_external_host = bool(lobby_bridge_websockets.get(lobby_id))
+                has_external_host = bool(lobby_bridge_websockets.get(lobby_id, set()) - world_editor_sockets)
             if has_external_host:
                 logger.info(
                     "External host connected for lobby %s; deferring %s stream to desktop host",
@@ -6601,6 +6616,7 @@ async def unregister_robot_ws(websocket: WebSocket) -> None:
             if not sockets:
                 command_subscribers.pop(robot, None)
         bridge_websockets.discard(websocket)
+        world_editor_sockets.discard(websocket)
         for lid, sockets in list(lobby_bridge_websockets.items()):
             sockets.discard(websocket)
             if not sockets:
@@ -6611,8 +6627,9 @@ async def notify_bridge_stream(robot_id: str, active: bool) -> None:
     """Send start_stream/stop_stream to all connected bridge websockets."""
     msg_type = "start_stream" if active else "stop_stream"
     payload = {"type": msg_type, "robot": robot_id}
+    lobby_id = await get_lobby_id_for_robot(robot_id)
     async with command_ws_lock:
-        sockets = list(bridge_websockets)
+        sockets = list(lobby_bridge_websockets.get(lobby_id, set()) - world_editor_sockets)
     for ws in sockets:
         try:
             await ws.send_json(payload)
@@ -7586,7 +7603,10 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                 logger.info("Bridge %s:%s registered robots: %s", peer[0], peer[1], robots)
             elif msg_type == "register_virtual_host":
                 # Desktop virtual-lobby app registering as world_host role for this lobby
+                render_video = message.get("render_video", True) is not False
                 async with command_ws_lock:
+                    if not render_video:
+                        world_editor_sockets.add(websocket)
                     bridge_websockets.add(websocket)
                     lobby_bridge_websockets[lobby_id].add(websocket)
                 # Ensure the lobby allows spawning virtual players while desktop host is connected
@@ -7620,14 +7640,15 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                 capability_broker.attach_role(
                     lobby_id, "world_host", host_conn_id, host_conn_id, fulfills=["sim/host"]
                 )
-                capability_broker.emit_proof(
-                    lobby_cap_path(lobby_id, SIM_RENDERER),
-                    {
-                        "manifest": SIM_RENDERER_MANIFEST,
-                        "value": {"provider": "desktop_3d", "active": True},
-                    },
-                    owner_conn=host_conn_id,
-                )
+                if render_video:
+                    capability_broker.emit_proof(
+                        lobby_cap_path(lobby_id, SIM_RENDERER),
+                        {
+                            "manifest": SIM_RENDERER_MANIFEST,
+                            "value": {"provider": "desktop_3d", "active": True},
+                        },
+                        owner_conn=host_conn_id,
+                    )
                 capability_broker.subscribe(
                     f"{host_conn_id}:lobby:{lobby_id}",
                     lobby_prefix(lobby_id),
@@ -7636,9 +7657,9 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                 )
                 # If any virtual players already have active viewers, tell the desktop host to stream
                 for vp in vps:
-                    if active_robot_streams.get(vp.namespace):
+                    if render_video and active_robot_streams.get(vp.namespace):
                         await websocket.send_json({"type": "start_stream", "robot": vp.namespace})
-                await websocket.send_json({"type": "registered_virtual_host", "lobby_id": lobby_id})
+                await websocket.send_json({"type": "registered_virtual_host" if render_video else "registered_virtual_editor", "lobby_id": lobby_id})
                 logger.info("Desktop virtual host connected for lobby %s", lobby_id)
             elif msg_type == "attach_role":
                 # Generic role attachment (supports multi-agent obligation fulfillment, e.g. binaural_bot)
@@ -7802,6 +7823,7 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
     finally:
         capability_broker.unsubscribe_prefix(f"{host_conn_id}:")
         capability_broker.detach_conn(host_conn_id)
+        was_editor = websocket in world_editor_sockets
         await unregister_robot_ws(websocket)
         async with command_ws_lock:
             still_connected = bool(lobby_bridge_websockets.get(lobby_id))
@@ -7810,6 +7832,7 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
             await broadcast_lobby_connection(lobby_id, False)
             # Live handoff back to API-server raycast if browsers are currently
             # streaming virtual players in this lobby.
+        if not was_editor and not (lobby_bridge_websockets.get(lobby_id, set()) - world_editor_sockets):
             await _handoff_virtual_players_to_server(lobby_id)
 
 
