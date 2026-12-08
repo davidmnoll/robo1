@@ -391,6 +391,7 @@ class StripeGateway:
         self.test_webhook_secret = (test_webhook_secret or "").strip()
         self.platform_fee_percent = max(0.0, min(50.0, float(platform_fee_percent or 0.0)))
         self.public_base_url = (public_base_url or "http://localhost:3000").rstrip("/")
+        self.dashboard_url = self.public_base_url if self.public_base_url.endswith(".html") else self.public_base_url + "/"
         self.price_ids: Dict[str, str] = {k: v.strip() for k, v in (price_ids or {}).items() if v and v.strip()}
 
         # Active effective credentials based on billing_mode
@@ -489,8 +490,8 @@ class StripeGateway:
                 acct_id = acct["id"]
             link = sdk.AccountLink.create(
                 account=acct_id,
-                refresh_url=f"{self.public_base_url}/#home",
-                return_url=f"{self.public_base_url}/#home?stripe_connect=return&lobby_id={lobby_id}",
+                refresh_url=f"{self.dashboard_url}#home",
+                return_url=f"{self.dashboard_url}#home?stripe_connect=return&lobby_id={lobby_id}",
                 type="account_onboarding",
             )
             return {
@@ -612,8 +613,8 @@ class StripeGateway:
                     "bot_namespace": bot_namespace,
                     "capture_method": cap_method,
                 },
-                "success_url": f"{self.public_base_url}/#home?checkout=success&billing_session={billing_session_id}&lobby_id={lobby_id}",
-                "cancel_url": f"{self.public_base_url}/#home?checkout=cancel&billing_session={billing_session_id}&lobby_id={lobby_id}",
+                "success_url": f"{self.dashboard_url}#home?checkout=success&billing_session={billing_session_id}&lobby_id={lobby_id}",
+                "cancel_url": f"{self.dashboard_url}#home?checkout=cancel&billing_session={billing_session_id}&lobby_id={lobby_id}",
             }
             if params["customer_email"] is None:
                 params.pop("customer_email")
@@ -830,8 +831,8 @@ class StripeGateway:
                     "amount_cents": str(amt),
                     "currency": cur,
                 },
-                "success_url": f"{self.public_base_url}/?wallet_topup=success#home",
-                "cancel_url": f"{self.public_base_url}/?wallet_topup=cancel#home",
+                "success_url": f"{self.dashboard_url}?wallet_topup=success#home",
+                "cancel_url": f"{self.dashboard_url}?wallet_topup=cancel#home",
             }
             if customer_id and not customer_id.startswith("cus_sim_"):
                 params["customer"] = customer_id
@@ -907,8 +908,8 @@ class StripeGateway:
                         "plan_id": plan_id,
                     }
                 },
-                "success_url": f"{self.public_base_url}/?subscription=success&plan={plan_id}#home",
-                "cancel_url": f"{self.public_base_url}/?subscription=cancel#home",
+                "success_url": f"{self.dashboard_url}?subscription=success&plan={plan_id}#home",
+                "cancel_url": f"{self.dashboard_url}?subscription=cancel#home",
             }
             if customer_id and not customer_id.startswith("cus_sim_"):
                 params["customer"] = customer_id
@@ -967,7 +968,7 @@ class StripeGateway:
             sdk = self._client()
             portal = sdk.billing_portal.Session.create(
                 customer=customer_id,
-                return_url=f"{self.public_base_url}/#home",
+                return_url=f"{self.dashboard_url}#home",
             )
             return {"mode": self.mode, "portal_url": portal["url"]}
 

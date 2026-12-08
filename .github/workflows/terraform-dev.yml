@@ -197,7 +197,7 @@ jobs:
           BILLING_MODE: ${{ secrets.DEV_BILLING_MODE || 'test' }}
           STRIPE_TEST_SECRET_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
           STRIPE_TEST_PUBLISHABLE_KEY: ${{ secrets.STRIPE_TEST_PUBLISHABLE_KEY }}
-          STRIPE_TEST_WEBHOOK_SECRET: ${{ secrets.STRIPE_TEST_WEBHOOK_SECRET }}
+          STRIPE_TEST_WEBHOOK_SECRET: ${{ secrets.DEV_STRIPE_WEBHOOK_SECRET || secrets.STRIPE_TEST_WEBHOOK_SECRET }}
           STRIPE_PRICE_ID_ON_DEMAND: ${{ secrets.STRIPE_PRICE_ID_ON_DEMAND }}
           STREAM_KEY_ENCRYPTION_KEY: ${{ secrets.STREAM_KEY_ENCRYPTION_KEY }}
           TWITCH_CLIENT_ID: ${{ secrets.TWITCH_CLIENT_ID }}
@@ -213,7 +213,7 @@ jobs:
           trap 'rm -f "${SECRETS_FILE}"' EXIT
           {
             printf 'BILLING_MODE=%s\n' "${BILLING_MODE}"
-            printf 'STRIPE_PUBLIC_BASE_URL=%s\n' "${PUB_BASE}"
+            printf 'STRIPE_PUBLIC_BASE_URL=%s\n' "${PUB_BASE%/}/index.html"
             [ -n "${STRIPE_TEST_SECRET_KEY:-}" ] && printf 'STRIPE_TEST_SECRET_KEY=%s\n' "${STRIPE_TEST_SECRET_KEY}"
             [ -n "${STRIPE_TEST_PUBLISHABLE_KEY:-}" ] && printf 'STRIPE_TEST_PUBLISHABLE_KEY=%s\n' "${STRIPE_TEST_PUBLISHABLE_KEY}"
             [ -n "${STRIPE_TEST_WEBHOOK_SECRET:-}" ] && printf 'STRIPE_TEST_WEBHOOK_SECRET=%s\n' "${STRIPE_TEST_WEBHOOK_SECRET}"

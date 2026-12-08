@@ -4359,7 +4359,7 @@ def _activate_or_schedule_session(bs: BillingSession, amount_cents: Optional[int
     now = datetime.utcnow()
     bs.billed_cents = int(amount_cents) if amount_cents is not None else bs.quoted_cents
     bs.platform_fee_cents = stripe_gateway.compute_platform_fee_cents(bs.billed_cents)
-    if bs.booking_type == "reserved" and bs.scheduled_start is not None and bs.scheduled_start > now + timedelta(seconds=60):
+    if bs.booking_type == "reserved" and bs.scheduled_start is not None and bs.scheduled_start > now:
         bs.status = "scheduled"
         bs.started_at = None
     else:
@@ -4441,11 +4441,20 @@ async def approve_billing_reservation_endpoint(
     lobby = await session.get(Lobby, bs.lobby_id)
     if not lobby or lobby.owner_id != current_user.id:
         raise HTTPException(status_code=403, detail="Only the lobby owner can approve reservations")
+    await _lock_booking_calendar(session, bs.lobby_id)
+    await session.refresh(bs)
     if bs.status != "pending_approval":
         raise HTTPException(
             status_code=400,
             detail=f"Reservation is not awaiting approval (current status: {bs.status})",
         )
+
+    now = datetime.utcnow()
+    start = bs.scheduled_start if bs.booking_type == "reserved" else now
+    end = start + timedelta(minutes=bs.authorized_minutes)
+    occupied = await _get_occupying_sessions(session, bs.lobby_id, bs.bot_namespace, settle_elapsed=False)
+    if end <= now or any(other.id != bs.id and start < stop and end > begin for other, begin, stop in occupied):
+        raise HTTPException(status_code=409, detail="Reservation window is no longer available")
 
     if (bs.payment_source or "stripe") == "wallet":
         wallet = await _get_or_create_wallet(session, bs.user_id)
