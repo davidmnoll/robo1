@@ -1210,3 +1210,11 @@ input, textarea, select {
   .topic-nav-link { padding-inline: .5rem; }
   .search-toolbar input { min-width: 0; }
 }
+
+#lobby-management-settings[hidden], #lobby-management-settings [hidden] { display: none !important; }
+
+.manage-columns[hidden], #lobby-members[hidden] { display: none !important; }
+#lobby-management-settings fieldset { display: flex; flex-wrap: wrap; gap: .7rem; align-items: center; }
+#lobby-management-settings fieldset label { display: inline-flex; align-items: center; gap: .3rem; margin: 0; }
+#lobby-management-settings fieldset input { width: auto; }
+#detail-capabilities:not([hidden]) { display: flex; gap: .4rem; flex-wrap: wrap; }

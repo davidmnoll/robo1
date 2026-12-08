@@ -4,6 +4,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import secrets
 import struct
 import time as _time
@@ -11,7 +12,7 @@ import urllib.parse
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from enum import Enum
-from typing import Annotated, Any, Dict, Optional, Set, TypeVar
+from typing import Annotated, Any, Dict, Literal, Optional, Set, TypeVar
 
 import numpy as np
 from aiortc import AudioStreamTrack, MediaStreamTrack, RTCDataChannel, RTCPeerConnection, RTCSessionDescription
@@ -227,6 +228,8 @@ from app.models import (
     ChatMessage,
     Lobby,
     LobbyBillingConfig,
+    LobbyMembership,
+    RestrictedLobbyService,
     LobbyMediaGraph,
     MediaPipe,
     PipeInputOffer,
@@ -405,10 +408,17 @@ async def _load_capability_facts() -> list[tuple[str, dict, str]]:
     async with AsyncSessionLocal() as session:
         result = await session.execute(select(CapabilityFact))
         rows = result.scalars().all()
+        restricted_paths = {lobby_service_path(r.lobby_id, r.service_id) for r in
+                            await session.scalars(select(RestrictedLobbyService))}
     out: list[tuple[str, dict, str]] = []
     for row in rows:
         try:
-            out.append((row.path, json.loads(row.fact_json), row.chain_head or ""))
+            if row.path in restricted_paths:
+                continue
+            fact = json.loads(row.fact_json)
+            if "/billing/reservations/" in row.path and isinstance(fact.get("value"), dict):
+                fact["value"] = {"status": fact["value"].get("status")}
+            out.append((row.path, fact, row.chain_head or ""))
         except Exception:
             logger.warning("cap: skipping corrupt persisted fact at %s", row.path)
     return out
@@ -2257,7 +2267,17 @@ class BotUpdate(BaseModel):
     description: Optional[str] = None
 
 
+AudienceRole = Literal["joiner", "viewer", "pilot"]
+ALL_SERVICE_ROLES = ("joiner", "viewer", "pilot")
+
+
+class LobbyMemberIn(BaseModel):
+    email: IdentifierStr
+    role: Literal["viewer", "pilot", "editor"]
+
+
 class LobbyServicePublishIn(BaseModel):
+    audience: list[AudienceRole] = Field(default_factory=lambda: list(ALL_SERVICE_ROLES))
     service_id: Optional[str] = None
     service_type: constr(min_length=1, strip_whitespace=True)
     title: Optional[str] = ""
@@ -2268,6 +2288,7 @@ class LobbyServicePublishIn(BaseModel):
 
 
 class LobbyServiceUpdateIn(BaseModel):
+    audience: Optional[list[AudienceRole]] = None
     service_type: Optional[constr(min_length=1, strip_whitespace=True)] = None
     title: Optional[str] = None
     description: Optional[str] = None
@@ -2314,6 +2335,7 @@ class BotOut(BaseModel):
 
 
 class LobbyDetailOut(LobbyOut):
+    can_edit_settings: bool = False
     bots: list[BotOut]
     virtual_players: list["VirtualPlayerOut"] = []
     ui_controls: list[dict[str, Any]] = []
@@ -2564,7 +2586,7 @@ async def list_lobbies(
         select(Lobby)
             .options(selectinload(Lobby.owner), selectinload(Lobby.bots), selectinload(Lobby.virtual_players))
             .where(Lobby.is_deleted.is_(False))
-            .where(or_(Lobby.is_public.is_(True), Lobby.owner_id == current_user.id))
+            .where(lobby_visibility(current_user.id))
             .order_by(Lobby.created_at.desc())
     )
     result = await session.execute(stmt)
@@ -2800,6 +2822,80 @@ async def create_lobby(
     return lobby_to_out(lobby, current_user)
 
 
+def lobby_visibility(user_id: int):
+    return or_(Lobby.is_public.is_(True), Lobby.owner_id == user_id,
+               Lobby.id.in_(select(LobbyMembership.lobby_id).where(LobbyMembership.user_id == user_id)))
+
+
+async def lobby_role(session: AsyncSession, lobby: Lobby, user_id: int) -> str:
+    if lobby.owner_id == user_id:
+        return "owner"
+    membership = await session.get(LobbyMembership, (lobby.id, user_id))
+    return membership.role if membership else "joiner"
+
+
+async def require_settings_editor(session: AsyncSession, lobby: Lobby, user_id: int):
+    if await lobby_role(session, lobby, user_id) not in ("owner", "editor"):
+        raise HTTPException(status_code=403, detail="Lobby editor access required")
+
+
+async def role_services(session: AsyncSession, lobby_id: int, role: str, *, management: bool = False) -> list[dict]:
+    editable = role in ("owner", "editor")
+    public = capability_broker.list_lobby_services(lobby_id)
+    restricted = await session.scalars(select(RestrictedLobbyService).where(RestrictedLobbyService.lobby_id == lobby_id))
+    items = [{**item, "audience": list(ALL_SERVICE_ROLES)} for item in public]
+    items.extend({**row.service, "audience": row.audience} for row in restricted if editable or role in row.audience)
+    if management and editable:
+        return items
+    return [{key: item.get(key) for key in ("service_id", "service_type", "title", "description", "ready")}
+            for item in items if item.get("active", True)]
+
+
+async def owner_lobby(session: AsyncSession, lobby_id: int, user_id: int):
+    lobby = await session.scalar(select(Lobby).where(Lobby.id == lobby_id).with_for_update())
+    if not lobby or lobby.is_deleted:
+        raise HTTPException(404, "Lobby not found")
+    if lobby.owner_id != user_id:
+        raise HTTPException(403, "Only the owner can assign lobby roles")
+    return lobby
+
+
+@app.get("/api/lobbies/{lobby_id}/members")
+async def lobby_members(lobby_id: int, current_user: User = Depends(get_current_user), session: AsyncSession = Depends(get_session)):
+    await owner_lobby(session, lobby_id, current_user.id)
+    rows = await session.execute(select(User.id, User.email, LobbyMembership.role)
+        .join(LobbyMembership, User.id == LobbyMembership.user_id)
+        .where(LobbyMembership.lobby_id == lobby_id).order_by(User.email))
+    return [dict(row._mapping) for row in rows]
+
+
+@app.put("/api/lobbies/{lobby_id}/members")
+async def assign_lobby_role(lobby_id: int, payload: LobbyMemberIn, current_user: User = Depends(get_current_user), session: AsyncSession = Depends(get_session)):
+    await owner_lobby(session, lobby_id, current_user.id)
+    member = await session.scalar(select(User).where(User.email == payload.email.strip().lower()))
+    if not member:
+        raise HTTPException(404, "Account not found")
+    if member.id == current_user.id:
+        raise HTTPException(400, "The lobby owner already has access")
+    existing = await session.get(LobbyMembership, (lobby_id, member.id))
+    if existing:
+        existing.role = payload.role
+    else:
+        session.add(LobbyMembership(lobby_id=lobby_id, user_id=member.id, role=payload.role))
+    await session.commit()
+    await send_lobby_event(lobby_id, {"type": "lobby_role_changed", "lobby_id": lobby_id}, owner_and_user=member.id)
+    return {"id": member.id, "role": payload.role}
+
+
+@app.delete("/api/lobbies/{lobby_id}/members/{member_id}")
+async def revoke_lobby_role(lobby_id: int, member_id: int, current_user: User = Depends(get_current_user), session: AsyncSession = Depends(get_session)):
+    await owner_lobby(session, lobby_id, current_user.id)
+    await session.execute(delete(LobbyMembership).where(LobbyMembership.lobby_id == lobby_id, LobbyMembership.user_id == member_id))
+    await session.commit()
+    await send_lobby_event(lobby_id, {"type": "lobby_role_changed", "lobby_id": lobby_id}, owner_and_user=member_id)
+    return {"removed": member_id}
+
+
 @app.get("/api/lobbies/{lobby_id}", response_model=LobbyDetailOut)
 async def get_lobby_detail(
     lobby_id: int,
@@ -2819,14 +2915,18 @@ async def get_lobby_detail(
     lobby = result.scalar_one_or_none()
     if not lobby or lobby.is_deleted:
         raise HTTPException(status_code=404, detail="Lobby not found")
-    if not lobby.is_public and lobby.owner_id != current_user.id:
+    if not lobby.is_public and await lobby_role(session, lobby, current_user.id) == "joiner":
         raise HTTPException(status_code=403, detail="Lobby is private")
     if lobby.id not in lobby_resolved_routes:
         gres = await session.execute(select(LobbyMediaGraph).where(LobbyMediaGraph.lobby_id == lobby.id))
         rec = gres.scalar_one_or_none()
         if rec and isinstance(rec.resolved_routes_json, dict):
             lobby_resolved_routes[lobby.id] = dict(rec.resolved_routes_json)
-    return lobby_detail_to_out(lobby, current_user)
+    detail = lobby_detail_to_out(lobby, current_user)
+    role = await lobby_role(session, lobby, current_user.id)
+    detail.can_edit_settings = role in ("owner", "editor")
+    detail.published_capabilities = await role_services(session, lobby_id, role)
+    return detail
 
 
 @app.patch("/api/lobbies/{lobby_id}", response_model=LobbyOut)
@@ -2925,7 +3025,7 @@ async def discover_lobby_service_capabilities(
     stmt = (
         select(Lobby)
         .where(Lobby.is_deleted.is_(False))
-        .where(or_(Lobby.is_public.is_(True), Lobby.owner_id == current_user.id))
+        .where(lobby_visibility(current_user.id))
     )
     if lobby_id is not None:
         stmt = stmt.where(Lobby.id == lobby_id)
@@ -2980,103 +3080,79 @@ async def list_lobby_capabilities_endpoint(
     lobby_id: int,
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
+    management: bool = False,
 ) -> dict[str, Any]:
     lobby = await session.get(Lobby, lobby_id)
     if not lobby or lobby.is_deleted:
         raise HTTPException(status_code=404, detail="Lobby not found")
-    if not lobby.is_public and lobby.owner_id != current_user.id:
+    if not lobby.is_public and await lobby_role(session, lobby, current_user.id) == "joiner":
         raise HTTPException(status_code=403, detail="Lobby is private")
-    services = capability_broker.list_lobby_services(lobby_id)
+    if management:
+        await require_settings_editor(session, lobby, current_user.id)
+    services = await role_services(session, lobby_id, await lobby_role(session, lobby, current_user.id), management=management)
     return {"lobby_id": lobby_id, "services": services}
 
 
-@app.post("/api/lobbies/{lobby_id}/capabilities", status_code=201)
-async def publish_lobby_capability_endpoint(
-    lobby_id: int,
-    payload: LobbyServicePublishIn,
-    current_user: User = Depends(get_current_user),
-    session: AsyncSession = Depends(get_session),
-) -> dict[str, Any]:
-    lobby = await session.get(Lobby, lobby_id)
+async def store_lobby_service(session, lobby, sid, fields, audience):
+    restricted = await session.get(RestrictedLobbyService, (lobby.id, sid))
+    audience = sorted(set(audience))
+    if set(audience) == set(ALL_SERVICE_ROLES):
+        if restricted:
+            await session.delete(restricted)
+            await session.commit()
+        capability_broker.publish_lobby_service(lobby.id, sid, **fields)
+        item = next(item for item in capability_broker.list_lobby_services(lobby.id) if item["service_id"] == sid)
+    else:
+        item = {**fields, "service_id": sid, "lobby_id": lobby.id, "path": lobby_service_path(lobby.id, sid)}
+        if restricted:
+            restricted.service, restricted.audience = item, audience
+        else:
+            session.add(RestrictedLobbyService(lobby_id=lobby.id, service_id=sid, service=item, audience=audience))
+        await session.commit()
+        capability_broker.remove_lobby_service(lobby.id, sid)
+    await send_lobby_event(lobby.id, {"type": "lobby_services_changed", "lobby_id": lobby.id})
+    return {**item, "audience": audience}
+
+
+async def settings_lobby(session, lobby_id, user_id):
+    lobby = await session.scalar(select(Lobby).where(Lobby.id == lobby_id).with_for_update())
     if not lobby or lobby.is_deleted:
-        raise HTTPException(status_code=404, detail="Lobby not found")
-    if lobby.owner_id != current_user.id:
-        raise HTTPException(status_code=403, detail="Only the lobby owner can publish capabilities")
+        raise HTTPException(404, "Lobby not found")
+    await require_settings_editor(session, lobby, user_id)
+    return lobby
 
-    enabled = bool(lobby.is_virtual and "spawn_player" in (lobby.game_listeners or []))
-    _ensure_lobby_core_capabilities(lobby_id, enabled, is_virtual=lobby.is_virtual, lobby_name=lobby.name)
 
-    sid = (payload.service_id or "").strip() or f"{payload.service_type.strip().lower()}_{secrets.token_hex(3)}"
-    capability_broker.publish_lobby_service(
-        lobby_id,
-        sid,
-        service_type=payload.service_type,
-        title=payload.title or "",
-        description=payload.description or "",
-        params=payload.params,
-        requires=payload.requires,
-        active=payload.active,
-        writer=f"user:{current_user.email}",
-    )
-    items = [s for s in capability_broker.list_lobby_services(lobby_id) if s["service_id"] == sid or s["path"] == lobby_service_path(lobby_id, sid)]
-    if items:
-        return items[0]
-    all_svcs = capability_broker.list_lobby_services(lobby_id)
-    return all_svcs[-1] if all_svcs else {"lobby_id": lobby_id, "service_id": sid}
+@app.post("/api/lobbies/{lobby_id}/capabilities", status_code=201)
+async def publish_lobby_capability_endpoint(lobby_id: int, payload: LobbyServicePublishIn, current_user: User = Depends(get_current_user), session: AsyncSession = Depends(get_session)):
+    lobby = await settings_lobby(session, lobby_id, current_user.id)
+    _ensure_lobby_core_capabilities(lobby_id, bool(lobby.is_virtual and "spawn_player" in (lobby.game_listeners or [])), is_virtual=lobby.is_virtual, lobby_name=lobby.name)
+    sid = re.sub(r"[^a-zA-Z0-9_.-]+", "_", payload.service_id or f"{payload.service_type}_{secrets.token_hex(3)}").strip("_") or "service"
+    fields = payload.model_dump(exclude={"audience", "service_id"})
+    return await store_lobby_service(session, lobby, sid, fields, payload.audience)
 
 
 @app.patch("/api/lobbies/{lobby_id}/capabilities/{service_id}")
-async def update_lobby_capability_endpoint(
-    lobby_id: int,
-    service_id: str,
-    payload: LobbyServiceUpdateIn,
-    current_user: User = Depends(get_current_user),
-    session: AsyncSession = Depends(get_session),
-) -> dict[str, Any]:
-    lobby = await session.get(Lobby, lobby_id)
-    if not lobby or lobby.is_deleted:
-        raise HTTPException(status_code=404, detail="Lobby not found")
-    if lobby.owner_id != current_user.id:
-        raise HTTPException(status_code=403, detail="Only the lobby owner can update capabilities")
-    path = lobby_service_path(lobby_id, service_id)
-    existing = capability_broker.facts.get(path)
-    if not existing:
-        raise HTTPException(status_code=404, detail="Published capability not found")
-    val = existing.get("value") if isinstance(existing.get("value"), dict) else {}
-    reqs = (existing.get("manifest") or {}).get("requires")
-    merged_params = dict(val.get("params") or {})
-    if payload.params is not None:
-        merged_params.update(payload.params)
-
-    capability_broker.publish_lobby_service(
-        lobby_id,
-        service_id,
-        service_type=payload.service_type if payload.service_type is not None else str(val.get("service_type") or "custom"),
-        title=payload.title if payload.title is not None else str(val.get("title") or ""),
-        description=payload.description if payload.description is not None else str(val.get("description") or ""),
-        params=merged_params,
-        requires=payload.requires if payload.requires is not None else list(reqs or []),
-        active=payload.active if payload.active is not None else bool(val.get("active", True)),
-        writer=f"user:{current_user.email}",
-    )
-    items = [s for s in capability_broker.list_lobby_services(lobby_id) if s["service_id"] == service_id]
-    return items[0] if items else {"lobby_id": lobby_id, "service_id": service_id}
+async def update_lobby_capability_endpoint(lobby_id: int, service_id: str, payload: LobbyServiceUpdateIn, current_user: User = Depends(get_current_user), session: AsyncSession = Depends(get_session)):
+    lobby = await settings_lobby(session, lobby_id, current_user.id)
+    current = next((s for s in await role_services(session, lobby_id, "editor", management=True) if s["service_id"] == service_id), None)
+    if not current:
+        raise HTTPException(404, "Published capability not found")
+    fields = {key: current.get(key) for key in ("service_type", "title", "description", "params", "requires", "active")}
+    fields.update(payload.model_dump(exclude_none=True, exclude={"audience", "params"}))
+    fields["params"] = {**(fields["params"] or {}), **(payload.params or {})}
+    return await store_lobby_service(session, lobby, service_id, fields, current["audience"] if payload.audience is None else payload.audience)
 
 
 @app.delete("/api/lobbies/{lobby_id}/capabilities/{service_id}")
-async def delete_lobby_capability_endpoint(
-    lobby_id: int,
-    service_id: str,
-    current_user: User = Depends(get_current_user),
-    session: AsyncSession = Depends(get_session),
-) -> dict[str, str]:
-    lobby = await session.get(Lobby, lobby_id)
-    if not lobby or lobby.is_deleted:
-        raise HTTPException(status_code=404, detail="Lobby not found")
-    if lobby.owner_id != current_user.id:
-        raise HTTPException(status_code=403, detail="Only the lobby owner can delete capabilities")
-    if not capability_broker.remove_lobby_service(lobby_id, service_id):
-        raise HTTPException(status_code=404, detail="Published capability not found")
+async def delete_lobby_capability_endpoint(lobby_id: int, service_id: str, current_user: User = Depends(get_current_user), session: AsyncSession = Depends(get_session)):
+    await settings_lobby(session, lobby_id, current_user.id)
+    restricted = await session.get(RestrictedLobbyService, (lobby_id, service_id))
+    if restricted:
+        await session.delete(restricted)
+        await session.commit()
+    elif not capability_broker.remove_lobby_service(lobby_id, service_id):
+        raise HTTPException(404, "Published capability not found")
+    await send_lobby_event(lobby_id, {"type": "lobby_services_changed", "lobby_id": lobby_id})
     return {"status": "deleted", "service_id": service_id}
 
 
@@ -3284,6 +3360,24 @@ async def _compute_bot_availability(
     }
 
 
+def _public_lobby_pricing(config: dict[str, Any]) -> dict[str, Any]:
+    summary = config["summary"]
+    public_summary = {key: summary[key] for key in (
+        "enabled", "currency", "booking_mode", "require_reservation_approval",
+        "min_rate_per_min_cents", "min_rate_per_hour_cents", "min_session_flat_cents",
+    )}
+    public_summary["bot_rates"] = {
+        namespace: [
+            {"dimension": rate["dimension"], "unit_price_cents": rate["unit_price_cents"]}
+            for rate in rates if rate["dimension"] in ("time_minute", "time_hour", "session_flat")
+        ]
+        for namespace, rates in summary["bot_rates"].items()
+    } if config["enabled"] else {}
+    return {**{key: config[key] for key in (
+        "lobby_id", "enabled", "currency", "booking_mode", "require_reservation_approval",
+    )}, "summary": public_summary}
+
+
 def _billing_config_to_dict(
     cfg: Optional[LobbyBillingConfig],
     lobby_id: int,
@@ -3436,7 +3530,7 @@ def _merge_live_telemetry_metrics(
     return merged
 
 
-def _billing_session_to_dict(s: BillingSession) -> dict[str, Any]:
+def _billing_session_to_dict(s: BillingSession, *, management: bool = False) -> dict[str, Any]:
     expires_at = None
     remaining_seconds = None
     if s.status == "active":
@@ -3476,7 +3570,7 @@ def _billing_session_to_dict(s: BillingSession) -> dict[str, Any]:
         "auto_extend": bool(s.auto_extend),
         "warning_sent_at": (s.warning_sent_at.isoformat() + "Z") if s.warning_sent_at else None,
         "currency": s.currency,
-        "rate_snapshot": s.rate_snapshot_json or [],
+        **({"rate_snapshot": s.rate_snapshot_json or []} if management else {}),
         "usage_metrics": (
             _merge_live_telemetry_metrics(s.usage_metrics_json, s.bot_namespace, s.user_email, consume=False)
             if s.status == "active"
@@ -3493,7 +3587,7 @@ def _emit_reservation_proof(bs: BillingSession) -> None:
     """Emit live capability proof for reservation state changes so owners & guests update in real time."""
     capability_broker.emit_proof(
         lobby_cap_path(bs.lobby_id, f"billing/reservations/{bs.id}"),
-        {"value": _billing_session_to_dict(bs)},
+        {"value": {"status": bs.status}},
     )
 
 
@@ -3503,24 +3597,11 @@ def _emit_lobby_billing_proof(
     completed_transactions: int = 0,
 ) -> dict[str, Any]:
     data = _billing_config_to_dict(cfg, lobby_id, completed_transactions=completed_transactions)
-    lobby_billing_summaries[lobby_id] = data["summary"]
+    pricing = _public_lobby_pricing(data)
+    lobby_billing_summaries[lobby_id] = pricing["summary"]
     capability_broker.emit_proof(
         lobby_cap_path(lobby_id, BILLING_RATES),
-        {
-            "manifest": BILLING_RATES_MANIFEST,
-            "value": {
-                "enabled": data["enabled"],
-                "booking_mode": data["booking_mode"],
-                "require_reservation_approval": data["require_reservation_approval"],
-                "completed_transactions": data["completed_transactions"],
-                "approval_unlock_threshold": data["approval_unlock_threshold"],
-                "can_disable_approval": data["can_disable_approval"],
-                "platform_fee_percent": data["platform_fee_percent"],
-                "currency": data["currency"],
-                "rate_card": data["rate_card"],
-                "summary": data["summary"],
-            },
-        },
+        {"manifest": BILLING_RATES_MANIFEST, "value": pricing},
     )
     return data
 
@@ -3770,12 +3851,16 @@ async def get_lobby_billing_endpoint(
     lobby_id: int,
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
+    management: bool = False,
 ) -> dict[str, Any]:
     lobby = await session.get(Lobby, lobby_id)
     if not lobby or lobby.is_deleted:
         raise HTTPException(status_code=404, detail="Lobby not found")
-    if not lobby.is_public and lobby.owner_id != current_user.id:
+    if not lobby.is_public and await lobby_role(session, lobby, current_user.id) == "joiner":
         raise HTTPException(status_code=403, detail="Lobby is private")
+
+    if management:
+        await require_settings_editor(session, lobby, current_user.id)
 
     res = await session.execute(
         select(LobbyBillingConfig).where(LobbyBillingConfig.lobby_id == lobby_id)
@@ -3783,52 +3868,54 @@ async def get_lobby_billing_endpoint(
     cfg = res.scalar_one_or_none()
     completed = await _count_completed_transactions(session, lobby_id)
     data = _billing_config_to_dict(cfg, lobby_id, completed_transactions=completed)
+    if not management:
+        return _public_lobby_pricing(data)
     data["dimensions"] = BILLING_DIMENSIONS
-    if lobby.owner_id == current_user.id:
-        sres = await session.execute(
-            select(BillingSession)
-            .where(BillingSession.lobby_id == lobby_id)
-            .order_by(BillingSession.id.desc())
-            .limit(25)
-        )
-        rows = sres.scalars().all()
-        all_sessions = [_billing_session_to_dict(s) for s in rows]
-        data["recent_sessions"] = all_sessions
-        data["pending_approvals"] = [s for s in all_sessions if s["status"] == "pending_approval"]
-        # Aggregate creator earnings across all completed sessions for this lobby
-        comp_res = await session.execute(
-            select(BillingSession)
-            .where(BillingSession.lobby_id == lobby_id)
-            .where(BillingSession.status == "completed")
-        )
-        comp_rows = comp_res.scalars().all()
-        gross_cents = sum(int(r.billed_cents or 0) for r in comp_rows)
-        fee_cents = sum(int(r.platform_fee_cents or 0) for r in comp_rows)
-        net_cents = sum(
-            int(r.owner_payout_cents or max(0, int(r.billed_cents or 0) - int(r.platform_fee_cents or 0)))
-            for r in comp_rows
-        )
-        transferred_cents = sum(
-            int(r.owner_payout_cents or 0)
-            for r in comp_rows
-            if r.owner_payout_status in ("transferred", "settled_via_checkout")
-        )
-        pending_connect_cents = sum(
-            int(r.owner_payout_cents or 0)
-            for r in comp_rows
-            if r.owner_payout_status == "pending_connect"
-        )
-        data["earnings"] = {
-            "currency": (cfg.currency if cfg else "usd") or "usd",
-            "completed_sessions": len(comp_rows),
-            "gross_cents": gross_cents,
-            "platform_fee_cents": fee_cents,
-            "net_payout_cents": net_cents,
-            "transferred_cents": transferred_cents,
-            "pending_connect_cents": pending_connect_cents,
-        }
-    else:
+    if lobby.owner_id != current_user.id:
         data.pop("stripe_account_id", None)
+        return data
+    sres = await session.execute(
+        select(BillingSession)
+        .where(BillingSession.lobby_id == lobby_id)
+        .order_by(BillingSession.id.desc())
+        .limit(25)
+    )
+    rows = sres.scalars().all()
+    all_sessions = [_billing_session_to_dict(s, management=True) for s in rows]
+    data["recent_sessions"] = all_sessions
+    data["pending_approvals"] = [s for s in all_sessions if s["status"] == "pending_approval"]
+    # Aggregate creator earnings across all completed sessions for this lobby
+    comp_res = await session.execute(
+        select(BillingSession)
+        .where(BillingSession.lobby_id == lobby_id)
+        .where(BillingSession.status == "completed")
+    )
+    comp_rows = comp_res.scalars().all()
+    gross_cents = sum(int(r.billed_cents or 0) for r in comp_rows)
+    fee_cents = sum(int(r.platform_fee_cents or 0) for r in comp_rows)
+    net_cents = sum(
+        int(r.owner_payout_cents or max(0, int(r.billed_cents or 0) - int(r.platform_fee_cents or 0)))
+        for r in comp_rows
+    )
+    transferred_cents = sum(
+        int(r.owner_payout_cents or 0)
+        for r in comp_rows
+        if r.owner_payout_status in ("transferred", "settled_via_checkout")
+    )
+    pending_connect_cents = sum(
+        int(r.owner_payout_cents or 0)
+        for r in comp_rows
+        if r.owner_payout_status == "pending_connect"
+    )
+    data["earnings"] = {
+        "currency": (cfg.currency if cfg else "usd") or "usd",
+        "completed_sessions": len(comp_rows),
+        "gross_cents": gross_cents,
+        "platform_fee_cents": fee_cents,
+        "net_payout_cents": net_cents,
+        "transferred_cents": transferred_cents,
+        "pending_connect_cents": pending_connect_cents,
+    }
     return data
 
 
@@ -3842,8 +3929,7 @@ async def update_lobby_billing_endpoint(
     lobby = await session.get(Lobby, lobby_id)
     if not lobby or lobby.is_deleted:
         raise HTTPException(status_code=404, detail="Lobby not found")
-    if lobby.owner_id != current_user.id:
-        raise HTTPException(status_code=403, detail="Only the lobby owner can configure billing")
+    await require_settings_editor(session, lobby, current_user.id)
 
     cfg = await _get_or_create_billing_config(session, lobby_id)
     completed = await _count_completed_transactions(session, lobby_id)
@@ -3877,6 +3963,8 @@ async def update_lobby_billing_endpoint(
     await session.refresh(cfg)
     data = _emit_lobby_billing_proof(cfg, lobby_id, completed_transactions=completed)
     data["dimensions"] = BILLING_DIMENSIONS
+    if lobby.owner_id != current_user.id:
+        data.pop("stripe_account_id", None)
     return data
 
 
@@ -3941,7 +4029,7 @@ async def get_bot_availability_endpoint(
     lobby = await session.get(Lobby, lobby_id)
     if not lobby or lobby.is_deleted:
         raise HTTPException(status_code=404, detail="Lobby not found")
-    if not lobby.is_public and lobby.owner_id != current_user.id:
+    if not lobby.is_public and await lobby_role(session, lobby, current_user.id) == "joiner":
         raise HTTPException(status_code=403, detail="Lobby is private")
 
     res = await session.execute(
@@ -3983,7 +4071,7 @@ async def get_shareable_bot_reserve_info_endpoint(
     lobby = (await session.execute(stmt)).scalar_one_or_none()
     if not lobby or lobby.is_deleted:
         raise HTTPException(status_code=404, detail="Lobby not found")
-    if not lobby.is_public and (not current_user or lobby.owner_id != current_user.id):
+    if not lobby.is_public and (not current_user or await lobby_role(session, lobby, current_user.id) == "joiner"):
         raise HTTPException(status_code=403, detail="This lobby is private; sign in as owner to access.")
 
     # Resolve physical bot, virtual player, or virtual spawn target
@@ -4079,7 +4167,7 @@ async def get_shareable_bot_reserve_info_endpoint(
             "published_capabilities": pubs,
         },
         "bot": bot_info,
-        "billing": billing_dict,
+        "billing": _public_lobby_pricing(billing_dict),
         "sample_quotes": sample_quotes,
         "availability": avail,
         "subscription_plan": SUBSCRIPTION_PLANS[DEFAULT_SUBSCRIPTION_PLAN_ID],
@@ -4097,7 +4185,7 @@ async def quote_lobby_billing_endpoint(
     lobby = await session.get(Lobby, lobby_id)
     if not lobby or lobby.is_deleted:
         raise HTTPException(status_code=404, detail="Lobby not found")
-    if not lobby.is_public and lobby.owner_id != current_user.id:
+    if not lobby.is_public and await lobby_role(session, lobby, current_user.id) == "joiner":
         raise HTTPException(status_code=403, detail="Lobby is private")
 
     res = await session.execute(
@@ -4145,7 +4233,7 @@ async def create_billing_checkout_endpoint(
     lobby = await session.get(Lobby, lobby_id)
     if not lobby or lobby.is_deleted:
         raise HTTPException(status_code=404, detail="Lobby not found")
-    if not lobby.is_public and lobby.owner_id != current_user.id:
+    if not lobby.is_public and await lobby_role(session, lobby, current_user.id) == "joiner":
         raise HTTPException(status_code=403, detail="Lobby is private")
 
     res = await session.execute(
@@ -5368,7 +5456,7 @@ async def get_lobby_messages(
     lobby = await session.get(Lobby, lobby_id)
     if not lobby or lobby.is_deleted:
         raise HTTPException(status_code=404, detail="Lobby not found")
-    if not lobby.is_public and lobby.owner_id != current_user.id:
+    if not lobby.is_public and await lobby_role(session, lobby, current_user.id) == "joiner":
         raise HTTPException(status_code=403, detail="Lobby is private")
 
     query = (
@@ -5410,7 +5498,7 @@ async def create_lobby_message(
     lobby = await session.get(Lobby, lobby_id)
     if not lobby or lobby.is_deleted:
         raise HTTPException(status_code=404, detail="Lobby not found")
-    if not lobby.is_public and lobby.owner_id != current_user.id:
+    if not lobby.is_public and await lobby_role(session, lobby, current_user.id) == "joiner":
         raise HTTPException(status_code=403, detail="Lobby is private")
 
     message = ChatMessage(
@@ -8035,7 +8123,7 @@ async def notify_streaming_stopped(robot_namespace: str, user_email: str) -> Non
 async def visible_lobby(lobby_id: int, user_id: int) -> Optional[Lobby]:
     async with AsyncSessionLocal() as session:
         lobby = await session.get(Lobby, lobby_id)
-        if lobby and not lobby.is_deleted and (lobby.is_public or lobby.owner_id == user_id):
+        if lobby and not lobby.is_deleted and (lobby.is_public or await lobby_role(session, lobby, user_id) != "joiner"):
             return lobby
     return None
 
@@ -8051,7 +8139,7 @@ async def send_lobby_event(lobby_id: int, message: dict, *, owner_and_user: Opti
         for ws in tuple(lobby_status_subscribers):
             user_id = ws.state.user_id
             allowed = user_id == lobby.owner_id or (
-                user_id == owner_and_user if owner_and_user is not None else lobby.is_public
+                user_id == owner_and_user if owner_and_user is not None else lobby.is_public or await lobby_role(session, lobby, user_id) != "joiner"
             )
             if allowed and ws is not exclude_ws:
                 try:
@@ -8088,7 +8176,7 @@ async def lobby_status_ws(websocket: WebSocket) -> None:
     user_id, expires = identity
     async with AsyncSessionLocal() as session:
         visible_ids = set(await session.scalars(select(Lobby.id).where(
-            Lobby.is_deleted.is_(False), (Lobby.is_public.is_(True) | (Lobby.owner_id == user_id))
+            Lobby.is_deleted.is_(False), lobby_visibility(user_id)
         )))
     connected_robots = [r for r in tuple(robot_forwarder_pcs) if await get_lobby_id_for_robot(r) in visible_ids]
     await websocket.send_json({"type": "connected_lobbies", "lobby_ids": list(connected_lobby_ids & visible_ids)})

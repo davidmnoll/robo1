@@ -697,6 +697,7 @@ def _resolve_req_path(parent_path: str, req: str) -> str:
 
 
 _LOBBY_PATH_RE = re.compile(r"^lobby:(\d+)(?:/|$)")
+_SERVICE_SETTINGS_PATH = re.compile(r"^lobby:\d+/(?:services/|service/publish$)")
 _LOBBY_SERVICE_RE = re.compile(r"^lobby:(\d+)/services/([^/]+)$")
 _ROLE_SUB_RE = re.compile(r"^lobby:(\d+)/role/([^/]+)/([^/]+)/(.+)$")
 _ROLE_AUDIO_RE = re.compile(r"^lobby:(\d+)/role/([^/]+)/([^/]+)/audio/(produce|consume)$")
@@ -1424,6 +1425,8 @@ class Broker:
         """Enforce role-based grants (and target Manifest.grants) before admitting a goal."""
         if writer == "server":
             return True, "server"
+        if _SERVICE_SETTINGS_PATH.match(path):
+            return False, "Service settings require the authenticated lobby editor"
 
         attachments = self._conn_attachments.get(writer, [])
         if not attachments:
@@ -1457,6 +1460,8 @@ class Broker:
         """Enforce role-based exports (and ancestor composite Manifest.exports) before admitting a proof."""
         if writer == "server":
             return True, "server"
+        if _SERVICE_SETTINGS_PATH.match(path):
+            return False, "Service settings require the authenticated lobby editor"
         if writer.startswith("bot:") and path.startswith(f"{writer}/"):
             return True, "bridge_owner"
 

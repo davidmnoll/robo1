@@ -68,6 +68,63 @@ class ReleaseChecks(unittest.IsolatedAsyncioTestCase):
             teardown.assert_not_awaited()
         self.assertEqual(await gw.get_lobby_id_for_robot("fixture"), self.lobby.id)
 
+    async def test_public_lobby_pricing_and_management(self):
+        async with self.sessions.begin() as db:
+            lobby = await db.get(gw.Lobby, self.lobby.id)
+            lobby.is_public = True
+            await db.flush()
+            pricing = await gw.get_lobby_billing_endpoint(lobby.id, self.other, db)
+            self.assertEqual(pricing["summary"]["bot_rates"]["*"][0]["unit_price_cents"], 100)
+            self.assertNotIn("rate_card", pricing)
+            self.assertNotIn("approval_unlock_threshold", pricing["summary"])
+            with self.assertRaises(HTTPException) as denied:
+                await gw.get_lobby_billing_endpoint(lobby.id, self.other, db, management=True)
+            self.assertEqual(denied.exception.status_code, 403)
+            admin = await gw.get_lobby_billing_endpoint(lobby.id, self.owner, db, management=True)
+            self.assertEqual(admin["rate_card"][0]["unit_price_cents"], 100)
+            self.assertIn("earnings", admin)
+            with self.assertRaises(HTTPException) as denied:
+                await gw.publish_lobby_capability_endpoint(lobby.id, gw.LobbyServicePublishIn(service_type="inspection"), self.other, db)
+            self.assertEqual(denied.exception.status_code, 403)
+
+    async def test_capability_audience_and_editor_revocation(self):
+        async with self.sessions() as db:
+            lid = self.lobby.id
+            # A viewer/pilot selection in a browser never grants a persisted membership.
+            class_change = gw.LobbyMemberIn(email=self.other.email, role="editor")
+            with self.assertRaises(HTTPException) as denied:
+                await gw.assign_lobby_role(lid, class_change, self.other, db)
+            self.assertEqual(denied.exception.status_code, 403)
+            await gw.assign_lobby_role(lid, class_change, self.owner, db)
+            self.assertIsNotNone(await gw.visible_lobby(lid, self.other.id))
+            svc = await gw.publish_lobby_capability_endpoint(lid, gw.LobbyServicePublishIn(
+                service_type="inspection", title="Pilot camera", audience=["pilot"]), self.other, db)
+            path = gw.lobby_service_path(lid, svc["service_id"])
+            self.assertNotIn(path, gw.capability_broker.facts)
+            for role, count in (("editor", 1), ("pilot", 1), ("viewer", 0), ("joiner", 0)):
+                self.assertEqual(len(await gw.role_services(db, lid, role)), count)
+            self.assertNotIn("audience", (await gw.role_services(db, lid, "pilot"))[0])
+            settings = await gw.get_lobby_billing_endpoint(lid, self.other, db, management=True)
+            self.assertIn("rate_card", settings)
+            self.assertNotIn("earnings", settings)
+            await gw.update_lobby_billing_endpoint(lid, gw.LobbyBillingUpdateIn(enabled=False), self.other, db)
+            await gw.update_lobby_capability_endpoint(lid, svc["service_id"],
+                gw.LobbyServiceUpdateIn(audience=["viewer", "pilot", "joiner"]), self.other, db)
+            self.assertIn(path, gw.capability_broker.facts)
+            await gw.update_lobby_capability_endpoint(lid, svc["service_id"],
+                gw.LobbyServiceUpdateIn(audience=[]), self.other, db)
+            self.assertNotIn(path, gw.capability_broker.facts)
+            await gw.revoke_lobby_role(lid, self.other.id, self.owner, db)
+            self.assertIsNone(await gw.visible_lobby(lid, self.other.id))
+            for write in (
+                gw.delete_lobby_capability_endpoint(lid, svc["service_id"], self.other, db),
+                gw.update_lobby_billing_endpoint(lid, gw.LobbyBillingUpdateIn(enabled=True), self.other, db),
+            ):
+                with self.assertRaises(HTTPException) as denied:
+                    await write
+                self.assertEqual(denied.exception.status_code, 403)
+            await gw.delete_lobby_capability_endpoint(lid, svc["service_id"], self.owner, db)
+
     async def test_wallet_confirmation(self):
         async with self.sessions.begin() as db:
             db.add(gw.UserWallet(user_id=self.owner.id, stripe_customer_id="cus_fixture"))

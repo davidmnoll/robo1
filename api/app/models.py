@@ -61,6 +61,23 @@ class Lobby(Base):
     virtual_players = relationship("VirtualPlayer", back_populates="lobby", cascade="all, delete-orphan")
 
 
+class LobbyMembership(Base):
+    __tablename__ = "lobby_memberships"
+
+    lobby_id = Column(Integer, ForeignKey("lobbies.id"), primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    role = Column(String(16), nullable=False)
+
+
+class RestrictedLobbyService(Base):
+    __tablename__ = "restricted_lobby_services"
+
+    lobby_id = Column(Integer, ForeignKey("lobbies.id"), primary_key=True)
+    service_id = Column(String(255), primary_key=True)
+    audience = Column(JSON, nullable=False)
+    service = Column(JSON, nullable=False)
+
+
 class Bot(Base):
     __tablename__ = "bots"
 

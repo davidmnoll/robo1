@@ -244,187 +244,8 @@
 
           <div data-panel="lobby" class="view active">
             <div class="lobby-content">
+            <div id="detail-capabilities" hidden></div>
             <div id="detail-robots" class="robot-grid"></div>
-            <!-- Published Lobby Capabilities (delivery, inspection, fpv_exploration, etc.) -->
-            <div id="lobby-services-panel">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;margin-bottom:0.5rem;">
-                <strong style="font-size:0.95rem;">Published Capabilities</strong>
-                <button id="toggle-publish-service-btn" class="secondary" type="button" hidden style="padding:0.25rem 0.65rem;font-size:0.8rem;">+ Publish Capability</button>
-              </div>
-              <form id="publish-service-form" hidden style="margin-bottom:0.75rem;padding:0.75rem;border-radius:8px;background:rgba(30,41,59,0.65);border:1px solid rgba(148,163,184,0.2);display:grid;gap:0.5rem;">
-                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:0.5rem;">
-                  <div>
-                    <label for="svc-type" style="font-size:0.75rem;">Type</label>
-                    <select id="svc-type">
-                      <option value="delivery">Delivery</option>
-                      <option value="inspection">Inspection</option>
-                      <option value="fpv_exploration">FPV Exploration</option>
-                      <option value="training">Training</option>
-                      <option value="play">Play</option>
-                      <option value="custom">Custom</option>
-                    </select>
-                  </div>
-                  <div id="svc-custom-type-wrap" hidden>
-                    <label for="svc-custom-type" style="font-size:0.75rem;">Custom Type</label>
-                    <input id="svc-custom-type" type="text" placeholder="e.g. mapping">
-                  </div>
-                  <div>
-                    <label for="svc-title" style="font-size:0.75rem;">Title</label>
-                    <input id="svc-title" type="text" placeholder="Downtown Cargo Delivery">
-                  </div>
-                  <div>
-                    <label for="svc-region" style="font-size:0.75rem;">Geographic Region</label>
-                    <input id="svc-region" type="text" placeholder="e.g. SF Bay Area">
-                  </div>
-                </div>
-                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:0.5rem;">
-                  <div>
-                    <label for="svc-lat" style="font-size:0.75rem;">Center Lat</label>
-                    <input id="svc-lat" type="number" step="any" placeholder="37.7749">
-                  </div>
-                  <div>
-                    <label for="svc-lng" style="font-size:0.75rem;">Center Lng</label>
-                    <input id="svc-lng" type="number" step="any" placeholder="-122.4194">
-                  </div>
-                  <div>
-                    <label for="svc-radius-km" style="font-size:0.75rem;">Range (km)</label>
-                    <input id="svc-radius-km" type="number" step="any" min="0" placeholder="5">
-                  </div>
-                  <div>
-                    <label for="svc-cargo-kg" style="font-size:0.75rem;">Max Cargo (kg)</label>
-                    <input id="svc-cargo-kg" type="number" step="any" min="0" placeholder="5">
-                  </div>
-                  <div>
-                    <label for="svc-cargo-dims" style="font-size:0.75rem;">Cargo L×W×H (cm)</label>
-                    <input id="svc-cargo-dims" type="text" placeholder="40x30x30">
-                  </div>
-                </div>
-                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:0.5rem;align-items:end;">
-                  <label style="display:inline-flex;align-items:center;gap:0.4rem;font-size:0.8rem;text-transform:none;font-weight:normal;cursor:pointer;margin-bottom:0.35rem;">
-                    <input type="checkbox" id="svc-always-avail" checked>
-                    24/7 Available
-                  </label>
-                  <div>
-                    <label for="svc-days" style="font-size:0.75rem;">Days</label>
-                    <input id="svc-days" type="text" value="mon,tue,wed,thu,fri" placeholder="mon,tue,wed,thu,fri">
-                  </div>
-                  <div>
-                    <label for="svc-start-hour" style="font-size:0.75rem;">Start (HH:MM)</label>
-                    <input id="svc-start-hour" type="text" value="09:00" placeholder="09:00">
-                  </div>
-                  <div>
-                    <label for="svc-end-hour" style="font-size:0.75rem;">End (HH:MM)</label>
-                    <input id="svc-end-hour" type="text" value="17:00" placeholder="17:00">
-                  </div>
-                  <div>
-                    <label for="svc-tz" style="font-size:0.75rem;">Timezone</label>
-                    <input id="svc-tz" type="text" value="UTC" placeholder="America/Los_Angeles">
-                  </div>
-                </div>
-                <div>
-                  <label for="svc-desc" style="font-size:0.75rem;">Description</label>
-                  <input id="svc-desc" type="text" placeholder="Optional details about equipment or limits">
-                </div>
-                <div style="display:flex;gap:0.5rem;justify-content:flex-end;">
-                  <button type="button" id="cancel-publish-service-btn" class="ghost" style="padding:0.35rem 0.75rem;">Cancel</button>
-                  <button type="submit" style="padding:0.35rem 0.9rem;">Publish</button>
-                </div>
-              </form>
-              <div id="lobby-services-list" style="display:grid;gap:0.5rem;"></div>
-            </div>
-            <!-- Multi-Dimensional Billing & Stripe Rate Card Panel -->
-            <div id="lobby-billing-panel" hidden>
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.5rem;">
-                <div style="display:flex;align-items:center;gap:0.5rem;">
-                  <strong style="font-size:0.95rem;">Billing &amp; Rates</strong>
-                  <span id="billing-status-pill" class="badge private">Free</span>
-                </div>
-                <div id="billing-owner-header-actions" hidden style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;">
-                  <button id="billing-connect-stripe-btn" class="secondary" type="button" style="padding:0.25rem 0.65rem;font-size:0.8rem;">Connect Stripe</button>
-                  <button id="billing-dashboard-link-btn" class="ghost" type="button" hidden style="padding:0.25rem 0.65rem;font-size:0.8rem;">Stripe Payouts ↗</button>
-                  <button id="billing-toggle-edit-btn" class="secondary" type="button" style="padding:0.25rem 0.65rem;font-size:0.8rem;">Configure Rates</button>
-                </div>
-              </div>
-              <div id="billing-pending-approvals" hidden style="margin-bottom:0.65rem;padding:0.65rem;border-radius:8px;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.4);display:grid;gap:0.45rem;"></div>
-              <div id="lobby-pipe-offers-inbox" hidden style="margin-bottom:0.65rem;padding:0.65rem;border-radius:8px;background:rgba(99,102,241,0.12);border:1px solid rgba(99,102,241,0.4);display:none;gap:0.45rem;"></div>
-              <div id="lobby-billing-rates-summary" style="display:grid;gap:0.4rem;"></div>
-              <div id="lobby-billing-editor" hidden style="margin-top:0.75rem;padding:0.75rem;border-radius:8px;background:rgba(30,41,59,0.65);border:1px solid rgba(148,163,184,0.2);display:grid;gap:0.65rem;">
-                <div style="display:flex;align-items:center;gap:1rem;flex-wrap:wrap;">
-                  <label style="display:inline-flex;align-items:center;gap:0.4rem;font-size:0.85rem;text-transform:none;font-weight:normal;cursor:pointer;">
-                    <input type="checkbox" id="billing-enabled-checkbox">
-                    Enable paid sessions for non-owners
-                  </label>
-                  <div style="display:inline-flex;align-items:center;gap:0.4rem;">
-                    <label for="billing-currency-select" style="font-size:0.78rem;margin:0;">Currency</label>
-                    <select id="billing-currency-select" style="width:auto;padding:0.25rem 0.5rem;">
-                      <option value="usd">USD ($)</option>
-                      <option value="eur">EUR (€)</option>
-                      <option value="gbp">GBP (£)</option>
-                    </select>
-                  </div>
-                  <div class="booking-mode-field">
-                    <label for="billing-booking-mode-select" style="font-size:0.78rem;margin:0;">Booking Mode</label>
-                    <select id="billing-booking-mode-select" style="width:auto;padding:0.25rem 0.5rem;">
-                      <option value="hybrid">Hybrid (Reserved + On-Demand as available)</option>
-                      <option value="reserved">Reserved Time Blocks Only</option>
-                      <option value="on_demand">On-Demand Only</option>
-                    </select>
-                  </div>
-                  <span id="billing-stripe-mode-hint" class="hint" style="font-size:0.76rem;"></span>
-                </div>
-                <div style="padding:0.55rem 0.65rem;border-radius:6px;background:rgba(15,23,42,0.5);border:1px solid rgba(148,163,184,0.18);">
-                  <label style="display:inline-flex;align-items:center;gap:0.45rem;font-size:0.84rem;text-transform:none;font-weight:normal;cursor:pointer;">
-                    <input type="checkbox" id="billing-require-approval-checkbox" checked>
-                    Approve all reservation requests before charging (Stripe hold &amp; capture)
-                  </label>
-                  <div id="billing-approval-lock-hint" class="hint" style="font-size:0.75rem;margin-top:0.25rem;"></div>
-                </div>
-                <div>
-                  <div style="font-size:0.8rem;font-weight:600;margin-bottom:0.35rem;">Rate Schedule Rules (per bot &amp; dimension)</div>
-                  <div id="billing-rules-list" style="display:grid;gap:0.35rem;margin-bottom:0.5rem;"></div>
-                  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:0.4rem;align-items:end;padding:0.5rem;border-radius:6px;background:rgba(15,23,42,0.5);">
-                    <div>
-                      <label for="billing-rule-bot" style="font-size:0.72rem;">Bot</label>
-                      <select id="billing-rule-bot"></select>
-                    </div>
-                    <div>
-                      <label for="billing-rule-dim" style="font-size:0.72rem;">Dimension</label>
-                      <select id="billing-rule-dim">
-                        <option value="time_minute">Time (per minute)</option>
-                        <option value="time_hour">Time (per hour)</option>
-                        <option value="session_flat">Flat Session Fee</option>
-                        <option value="energy_kwh">Energy (per kWh)</option>
-                        <option value="cargo_kg">Cargo (per kg)</option>
-                        <option value="distance_km">Distance (per km)</option>
-                        <option value="instructions">Instructions (per unit)</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label for="billing-rule-price" style="font-size:0.72rem;">Price ($)</label>
-                      <input id="billing-rule-price" type="number" step="0.01" min="0" value="0.25" placeholder="0.25">
-                    </div>
-                    <div>
-                      <label for="billing-rule-label" style="font-size:0.72rem;">Label</label>
-                      <input id="billing-rule-label" type="text" placeholder="Standard Rate">
-                    </div>
-                    <div>
-                      <label for="billing-rule-conds" style="font-size:0.72rem;">Conditions (JSON)</label>
-                      <input id="billing-rule-conds" type="text" placeholder='{}'>
-                    </div>
-                    <button id="billing-add-rule-btn" type="button" class="secondary" style="padding:0.4rem 0.65rem;">+ Add Rule</button>
-                  </div>
-                </div>
-                <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
-                  <span id="billing-editor-msg" class="hint" style="font-size:0.8rem;"></span>
-                  <div style="display:flex;gap:0.4rem;">
-                    <button id="billing-cancel-edit-btn" type="button" class="ghost" style="padding:0.35rem 0.7rem;">Close</button>
-                    <button id="billing-save-btn" type="button" style="padding:0.35rem 0.9rem;">Save Rates</button>
-                  </div>
-                </div>
-                <div id="billing-owner-earnings" hidden style="margin-top:0.25rem;padding:0.6rem 0.7rem;border-radius:8px;background:rgba(15,23,42,0.65);border:1px solid rgba(34,197,94,0.3);display:none;gap:0.45rem;"></div>
-                <div id="billing-recent-sessions" style="margin-top:0.25rem;"></div>
-              </div>
-            </div>
             <!-- Stripe Session Checkout Modal -->
             <div id="billing-checkout-modal" hidden style="position:fixed;inset:0;z-index:1200;background:rgba(2,6,23,0.75);display:none;align-items:center;justify-content:center;padding:1rem;">
               <div class="arena-dialog" style="width:100%;max-width:440px;display:grid;gap:0.75rem;">
@@ -635,6 +456,200 @@
             </form>
           </section>
 
+          </div>
+          <section id="lobby-members" hidden class="telemetry-panel">
+            <h3>Lobby roles</h3>
+            <form id="lobby-member-form">
+              <label for="member-account">Account email or username</label>
+              <input id="member-account" required>
+              <label for="member-role">Role</label>
+              <select id="member-role"><option value="viewer">Viewer</option><option value="pilot">Pilot</option><option value="editor">Editor</option></select>
+              <button type="submit">Assign role</button>
+            </form>
+            <div id="member-list"></div><p id="member-message" role="status"></p>
+          </section>
+          <div id="lobby-management-settings" hidden>
+            <!-- Published Lobby Capabilities (delivery, inspection, fpv_exploration, etc.) -->
+            <div id="lobby-services-panel">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;margin-bottom:0.5rem;">
+                <strong style="font-size:0.95rem;">Published Capabilities</strong>
+                <button id="toggle-publish-service-btn" class="secondary" type="button" style="padding:0.25rem 0.65rem;font-size:0.8rem;">+ Publish Capability</button>
+              </div>
+              <form id="publish-service-form" hidden style="margin-bottom:0.75rem;padding:0.75rem;border-radius:8px;background:rgba(30,41,59,0.65);border:1px solid rgba(148,163,184,0.2);display:grid;gap:0.5rem;">
+                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:0.5rem;">
+                  <div>
+                    <label for="svc-type" style="font-size:0.75rem;">Type</label>
+                    <select id="svc-type">
+                      <option value="delivery">Delivery</option>
+                      <option value="inspection">Inspection</option>
+                      <option value="fpv_exploration">FPV Exploration</option>
+                      <option value="training">Training</option>
+                      <option value="play">Play</option>
+                      <option value="custom">Custom</option>
+                    </select>
+                  </div>
+                  <div id="svc-custom-type-wrap" hidden>
+                    <label for="svc-custom-type" style="font-size:0.75rem;">Custom Type</label>
+                    <input id="svc-custom-type" type="text" placeholder="e.g. mapping">
+                  </div>
+                  <div>
+                    <label for="svc-title" style="font-size:0.75rem;">Title</label>
+                    <input id="svc-title" type="text" placeholder="Downtown Cargo Delivery">
+                  </div>
+                  <div>
+                    <label for="svc-region" style="font-size:0.75rem;">Geographic Region</label>
+                    <input id="svc-region" type="text" placeholder="e.g. SF Bay Area">
+                  </div>
+                </div>
+                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:0.5rem;">
+                  <div>
+                    <label for="svc-lat" style="font-size:0.75rem;">Center Lat</label>
+                    <input id="svc-lat" type="number" step="any" placeholder="37.7749">
+                  </div>
+                  <div>
+                    <label for="svc-lng" style="font-size:0.75rem;">Center Lng</label>
+                    <input id="svc-lng" type="number" step="any" placeholder="-122.4194">
+                  </div>
+                  <div>
+                    <label for="svc-radius-km" style="font-size:0.75rem;">Range (km)</label>
+                    <input id="svc-radius-km" type="number" step="any" min="0" placeholder="5">
+                  </div>
+                  <div>
+                    <label for="svc-cargo-kg" style="font-size:0.75rem;">Max Cargo (kg)</label>
+                    <input id="svc-cargo-kg" type="number" step="any" min="0" placeholder="5">
+                  </div>
+                  <div>
+                    <label for="svc-cargo-dims" style="font-size:0.75rem;">Cargo L×W×H (cm)</label>
+                    <input id="svc-cargo-dims" type="text" placeholder="40x30x30">
+                  </div>
+                </div>
+                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:0.5rem;align-items:end;">
+                  <label style="display:inline-flex;align-items:center;gap:0.4rem;font-size:0.8rem;text-transform:none;font-weight:normal;cursor:pointer;margin-bottom:0.35rem;">
+                    <input type="checkbox" id="svc-always-avail" checked>
+                    24/7 Available
+                  </label>
+                  <div>
+                    <label for="svc-days" style="font-size:0.75rem;">Days</label>
+                    <input id="svc-days" type="text" value="mon,tue,wed,thu,fri" placeholder="mon,tue,wed,thu,fri">
+                  </div>
+                  <div>
+                    <label for="svc-start-hour" style="font-size:0.75rem;">Start (HH:MM)</label>
+                    <input id="svc-start-hour" type="text" value="09:00" placeholder="09:00">
+                  </div>
+                  <div>
+                    <label for="svc-end-hour" style="font-size:0.75rem;">End (HH:MM)</label>
+                    <input id="svc-end-hour" type="text" value="17:00" placeholder="17:00">
+                  </div>
+                  <div>
+                    <label for="svc-tz" style="font-size:0.75rem;">Timezone</label>
+                    <input id="svc-tz" type="text" value="UTC" placeholder="America/Los_Angeles">
+                  </div>
+                </div>
+                <fieldset id="svc-audience"><legend>Visible to</legend></fieldset>
+                <div>
+                  <label for="svc-desc" style="font-size:0.75rem;">Description</label>
+                  <input id="svc-desc" type="text" placeholder="Optional details about equipment or limits">
+                </div>
+                <div style="display:flex;gap:0.5rem;justify-content:flex-end;">
+                  <button type="button" id="cancel-publish-service-btn" class="ghost" style="padding:0.35rem 0.75rem;">Cancel</button>
+                  <button type="submit" style="padding:0.35rem 0.9rem;">Publish</button>
+                </div>
+              </form>
+              <div id="lobby-services-list" style="display:grid;gap:0.5rem;"></div>
+            </div>
+            <!-- Multi-Dimensional Billing & Stripe Rate Card Panel -->
+            <div id="lobby-billing-panel" hidden>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.5rem;">
+                <div style="display:flex;align-items:center;gap:0.5rem;">
+                  <strong style="font-size:0.95rem;">Billing &amp; Rates</strong>
+                  <span id="billing-status-pill" class="badge private">Free</span>
+                </div>
+                <div id="billing-owner-header-actions" hidden style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;">
+                  <button id="billing-connect-stripe-btn" class="secondary" type="button" style="padding:0.25rem 0.65rem;font-size:0.8rem;">Connect Stripe</button>
+                  <button id="billing-dashboard-link-btn" class="ghost" type="button" hidden style="padding:0.25rem 0.65rem;font-size:0.8rem;">Stripe Payouts ↗</button>
+                  <button id="billing-toggle-edit-btn" class="secondary" type="button" style="padding:0.25rem 0.65rem;font-size:0.8rem;">Configure Rates</button>
+                </div>
+              </div>
+              <div id="billing-pending-approvals" hidden style="margin-bottom:0.65rem;padding:0.65rem;border-radius:8px;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.4);display:grid;gap:0.45rem;"></div>
+              <div id="lobby-pipe-offers-inbox" hidden style="margin-bottom:0.65rem;padding:0.65rem;border-radius:8px;background:rgba(99,102,241,0.12);border:1px solid rgba(99,102,241,0.4);display:none;gap:0.45rem;"></div>
+              <div id="lobby-billing-rates-summary" style="display:grid;gap:0.4rem;"></div>
+              <div id="lobby-billing-editor" hidden style="margin-top:0.75rem;padding:0.75rem;border-radius:8px;background:rgba(30,41,59,0.65);border:1px solid rgba(148,163,184,0.2);display:grid;gap:0.65rem;">
+                <div style="display:flex;align-items:center;gap:1rem;flex-wrap:wrap;">
+                  <label style="display:inline-flex;align-items:center;gap:0.4rem;font-size:0.85rem;text-transform:none;font-weight:normal;cursor:pointer;">
+                    <input type="checkbox" id="billing-enabled-checkbox">
+                    Enable paid sessions for non-owners
+                  </label>
+                  <div style="display:inline-flex;align-items:center;gap:0.4rem;">
+                    <label for="billing-currency-select" style="font-size:0.78rem;margin:0;">Currency</label>
+                    <select id="billing-currency-select" style="width:auto;padding:0.25rem 0.5rem;">
+                      <option value="usd">USD ($)</option>
+                      <option value="eur">EUR (€)</option>
+                      <option value="gbp">GBP (£)</option>
+                    </select>
+                  </div>
+                  <div class="booking-mode-field">
+                    <label for="billing-booking-mode-select" style="font-size:0.78rem;margin:0;">Booking Mode</label>
+                    <select id="billing-booking-mode-select" style="width:auto;padding:0.25rem 0.5rem;">
+                      <option value="hybrid">Hybrid (Reserved + On-Demand as available)</option>
+                      <option value="reserved">Reserved Time Blocks Only</option>
+                      <option value="on_demand">On-Demand Only</option>
+                    </select>
+                  </div>
+                  <span id="billing-stripe-mode-hint" class="hint" style="font-size:0.76rem;"></span>
+                </div>
+                <div style="padding:0.55rem 0.65rem;border-radius:6px;background:rgba(15,23,42,0.5);border:1px solid rgba(148,163,184,0.18);">
+                  <label style="display:inline-flex;align-items:center;gap:0.45rem;font-size:0.84rem;text-transform:none;font-weight:normal;cursor:pointer;">
+                    <input type="checkbox" id="billing-require-approval-checkbox" checked>
+                    Approve all reservation requests before charging (Stripe hold &amp; capture)
+                  </label>
+                  <div id="billing-approval-lock-hint" class="hint" style="font-size:0.75rem;margin-top:0.25rem;"></div>
+                </div>
+                <div>
+                  <div style="font-size:0.8rem;font-weight:600;margin-bottom:0.35rem;">Rate Schedule Rules (per bot &amp; dimension)</div>
+                  <div id="billing-rules-list" style="display:grid;gap:0.35rem;margin-bottom:0.5rem;"></div>
+                  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:0.4rem;align-items:end;padding:0.5rem;border-radius:6px;background:rgba(15,23,42,0.5);">
+                    <div>
+                      <label for="billing-rule-bot" style="font-size:0.72rem;">Bot</label>
+                      <select id="billing-rule-bot"></select>
+                    </div>
+                    <div>
+                      <label for="billing-rule-dim" style="font-size:0.72rem;">Dimension</label>
+                      <select id="billing-rule-dim">
+                        <option value="time_minute">Time (per minute)</option>
+                        <option value="time_hour">Time (per hour)</option>
+                        <option value="session_flat">Flat Session Fee</option>
+                        <option value="energy_kwh">Energy (per kWh)</option>
+                        <option value="cargo_kg">Cargo (per kg)</option>
+                        <option value="distance_km">Distance (per km)</option>
+                        <option value="instructions">Instructions (per unit)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label for="billing-rule-price" style="font-size:0.72rem;">Price ($)</label>
+                      <input id="billing-rule-price" type="number" step="0.01" min="0" value="0.25" placeholder="0.25">
+                    </div>
+                    <div>
+                      <label for="billing-rule-label" style="font-size:0.72rem;">Label</label>
+                      <input id="billing-rule-label" type="text" placeholder="Standard Rate">
+                    </div>
+                    <div>
+                      <label for="billing-rule-conds" style="font-size:0.72rem;">Conditions (JSON)</label>
+                      <input id="billing-rule-conds" type="text" placeholder='{}'>
+                    </div>
+                    <button id="billing-add-rule-btn" type="button" class="secondary" style="padding:0.4rem 0.65rem;">+ Add Rule</button>
+                  </div>
+                </div>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+                  <span id="billing-editor-msg" class="hint" style="font-size:0.8rem;"></span>
+                  <div style="display:flex;gap:0.4rem;">
+                    <button id="billing-cancel-edit-btn" type="button" class="ghost" style="padding:0.35rem 0.7rem;">Close</button>
+                    <button id="billing-save-btn" type="button" style="padding:0.35rem 0.9rem;">Save Rates</button>
+                  </div>
+                </div>
+                <div id="billing-owner-earnings" hidden style="margin-top:0.25rem;padding:0.6rem 0.7rem;border-radius:8px;background:rgba(15,23,42,0.65);border:1px solid rgba(34,197,94,0.3);display:none;gap:0.45rem;"></div>
+                <div id="billing-recent-sessions" style="margin-top:0.25rem;"></div>
+              </div>
+            </div>
           </div>
           <section id="lobby-media-graph-section" class="telemetry-panel" hidden style="margin-top:1rem;">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.45rem;">
@@ -1228,12 +1243,14 @@
                 }
               } else if (msg.type === 'cap' && typeof msg.message === 'string') {
                 handleCapMessage(msg.message, msg.lobby_id);
+              } else if (msg.type === 'lobby_role_changed' || msg.type === 'lobby_services_changed') {
+                refreshLobbyAccess(msg.lobby_id, msg.type === 'lobby_role_changed').catch(console.warn);
               } else if (msg.type === 'billing_session_event') {
                 if (typeof handleBillingSessionEvent === 'function') {
                   handleBillingSessionEvent(msg);
                 }
               } else if (msg.type === 'pipe_offer_event') {
-                if (state.currentLobby && state.currentLobby.id === msg.lobby_id && typeof loadLobbyPipeOffers === 'function') {
+                if (editingLobby()?.id === msg.lobby_id) {
                   loadLobbyPipeOffers(msg.lobby_id);
                 }
                 if (typeof loadStreamingData === 'function') {
@@ -1506,6 +1523,29 @@
           listView.hidden = view !== 'lobbies';
           detailView.hidden = view !== 'detail';
           manageView.hidden = view !== 'manage';
+          const owner = editingLobby();
+          document.getElementById('lobby-management-settings').hidden = !owner;
+          document.querySelector('.manage-columns').hidden = Boolean(owner && !owner.is_owner);
+          document.getElementById('lobby-members').hidden = !owner?.is_owner;
+          if (view === 'manage') {
+            managerBilling = null;
+            document.getElementById('publish-service-form').reset();
+            document.getElementById('svc-custom-type-wrap').hidden = true;
+            document.getElementById('billing-editor-msg').textContent = '';
+            document.getElementById('publish-service-form').hidden = true;
+            document.getElementById('lobby-billing-panel').hidden = true;
+            document.getElementById('lobby-billing-editor').hidden = true;
+            document.getElementById('lobby-pipe-offers-inbox').hidden = true;
+            syncLobbyMediaGraphEditor(owner?.is_owner ? owner.id : null);
+            if (owner) {
+              document.getElementById('lobby-services-list').replaceChildren();
+              document.getElementById('member-list').replaceChildren();
+              document.getElementById('member-message').textContent = '';
+              loadEditorServices(owner.id);
+              if (owner.is_owner) loadLobbyMembers(owner.id);
+              loadManagerBilling(owner.id);
+            }
+          }
           if (view !== 'detail') {
             setLobbyTab('lobby');
             teardownTeleop();
@@ -1804,6 +1844,19 @@
           }
         }
 
+        function renderVisibleServices(lobby) {
+          const capabilities = document.getElementById('detail-capabilities');
+          capabilities.replaceChildren();
+          for (const svc of lobby.published_capabilities || []) {
+            const item = document.createElement('span');
+            item.className = 'badge';
+            item.textContent = svc.title || svc.service_type;
+            if (svc.description) item.title = svc.description;
+            capabilities.appendChild(item);
+          }
+          capabilities.hidden = !capabilities.childElementCount;
+        }
+
         function renderLobbyDetail() {
           const lobby = state.currentLobby;
           if (!lobby) return;
@@ -1811,13 +1864,11 @@
           const statusInfo = lobbyStatusBadge(lobby);
           detailRosStatus.textContent = statusInfo.label;
           detailRosStatus.className = `status ${statusInfo.cls}`;
-          detailEditBtn.style.display = lobby.is_owner ? 'inline-flex' : 'none';
-          const togglePubBtn = document.getElementById('toggle-publish-service-btn');
-          const pubForm = document.getElementById('publish-service-form');
-          if (togglePubBtn) togglePubBtn.hidden = !lobby.is_owner;
-          if (pubForm && !lobby.is_owner) pubForm.hidden = true;
+          detailEditBtn.style.display = lobby.can_edit_settings ? 'inline-flex' : 'none';
+          renderVisibleServices(lobby);
+          billingState.config = { ...lobby.billing_summary, summary: lobby.billing_summary };
+          if (billingState.lobbyId !== lobby.id) billingState.userSessions = [];
           renderLobbyRobots();
-          renderLobbyServices();
           loadLobbyBilling(lobby.id);
         }
 
@@ -1848,53 +1899,115 @@
           return bits;
         }
 
-        function collectLobbyServices(lobby) {
-          if (!lobby) return [];
-          const prefix = `lobby:${lobby.id}/services/`;
-          const byId = new Map();
-          // Seed from REST response before WS cap facts arrive
-          if (Array.isArray(lobby.published_capabilities)) {
-            lobby.published_capabilities.forEach((s) => {
-              if (s && s.service_id) byId.set(s.service_id, s);
-            });
-          }
-          // Overlay live proofs from state.caps (source of truth once subscribed)
-          const hasCapSnapshot = Object.keys(state.caps).some((k) => k === `lobby:${lobby.id}` || k.startsWith(`lobby:${lobby.id}/`));
-          if (hasCapSnapshot) byId.clear();
-          for (const [path, fact] of Object.entries(state.caps)) {
-            if (!path.startsWith(prefix) || !fact || !fact.value) continue;
-            const sid = path.slice(prefix.length);
-            const v = fact.value;
-            byId.set(sid, {
-              path,
-              lobby_id: lobby.id,
-              service_id: v.service_id || sid,
-              service_type: v.service_type || 'custom',
-              title: v.title || sid,
-              description: v.description || '',
-              params: v.params || {},
-              requires: (fact.manifest && fact.manifest.requires) || [],
-              active: v.active !== false,
-              ready: v.ready !== false,
-              citation: fact.citation || null,
-            });
-          }
-          return Array.from(byId.values());
+        function editingLobby() {
+          return state.view === 'manage' && state.manageLobby?.can_edit_settings ? state.manageLobby : null;
         }
+
+        async function refreshLobbyAccess(id, roleChanged) {
+          if (state.view === 'lobbies') { fetchLobbies(); return; }
+          const view = state.view;
+          const lobby = view === 'manage' ? editingLobby() : view === 'detail' ? state.currentLobby : null;
+          if (lobby?.id !== id) return;
+          const res = await authFetch(`${apiBase()}/lobbies/${id}`);
+          if (state.view !== view || (view === 'manage' ? editingLobby() : state.currentLobby)?.id !== id) return;
+          if (res.status === 403 || res.status === 404) {
+            state.manageLobby = state.currentLobby = null;
+            showView('home');
+            return;
+          }
+          if (!res.ok) return;
+          const detail = await res.json();
+          if (state.view !== view || (view === 'manage' ? editingLobby() : state.currentLobby)?.id !== id) return;
+          if (view === 'manage') {
+            if (!detail.can_edit_settings) { await openLobbyDetail(id); return; }
+            if (roleChanged && detail.is_owner) loadLobbyMembers(id);
+            if (!roleChanged) loadEditorServices(id);
+          } else {
+            state.currentLobby = detail;
+            detailEditBtn.style.display = detail.can_edit_settings ? 'inline-flex' : 'none';
+            renderVisibleServices(detail);
+          }
+        }
+
+        async function loadEditorServices(id) {
+          const r = await authFetch(`${apiBase()}/lobbies/${id}/capabilities?management=true`);
+          if (!r.ok) return;
+          const data = await r.json();
+          if (editingLobby()?.id !== id) return;
+          state.manageLobby.published_capabilities = data.services;
+          renderLobbyServices();
+        }
+
+        async function loadLobbyMembers(id) {
+          const r = await authFetch(`${apiBase()}/lobbies/${id}/members`);
+          if (!r.ok) return;
+          const members = await r.json();
+          if (editingLobby()?.id !== id) return;
+          const list = document.getElementById('member-list');
+          list.replaceChildren();
+          for (const member of members) {
+            const row = document.createElement('div');
+            row.append(document.createTextNode(`${member.email} · ${member.role} `));
+            const remove = document.createElement('button');
+            remove.type = 'button';
+            remove.className = 'ghost';
+            remove.textContent = 'Remove';
+            remove.onclick = async () => {
+              const res = await authFetch(`${apiBase()}/lobbies/${id}/members/${member.id}`, {method:'DELETE'});
+              if (res.ok) loadLobbyMembers(id);
+            };
+            row.append(remove);
+            list.append(row);
+          }
+        }
+
+        document.getElementById('lobby-member-form').addEventListener('submit', async event => {
+          event.preventDefault();
+          const lobby = editingLobby();
+          if (!lobby?.is_owner) return;
+          const input = document.getElementById('member-account');
+          const res = await authFetch(`${apiBase()}/lobbies/${lobby.id}/members`, {
+            method: 'PUT', headers: {'Content-Type':'application/json'},
+            body: JSON.stringify({email: input.value.trim(), role: document.getElementById('member-role').value}),
+          });
+          if (editingLobby()?.id !== lobby.id) return;
+          const msg = document.getElementById('member-message');
+          if (!res.ok) { msg.textContent = (await res.json()).detail || 'Could not assign role'; return; }
+          msg.textContent = '';
+          input.value = '';
+          loadLobbyMembers(lobby.id);
+        });
+
+        const audienceRoles = ['joiner', 'viewer', 'pilot'];
+        function audienceInputs(container, selected) {
+          for (const role of audienceRoles) {
+            const label = document.createElement('label');
+            const input = document.createElement('input');
+            input.type = 'checkbox';
+            input.value = role;
+            input.checked = input.defaultChecked = selected.includes(role);
+            label.append(input, role[0].toUpperCase() + role.slice(1) + 's');
+            container.append(label);
+          }
+        }
+
+        function selectedAudience(container) {
+          return Array.from(container.querySelectorAll('input:checked'), input => input.value);
+        }
+
+        audienceInputs(document.getElementById('svc-audience'), audienceRoles);
 
         function renderLobbyServices() {
           const listEl = document.getElementById('lobby-services-list');
-          const lobby = state.currentLobby;
-          if (!listEl || !lobby) return;
-          const services = collectLobbyServices(lobby);
+          const lobby = editingLobby();
+          if (!lobby) return;
+          const services = lobby.published_capabilities || [];
           listEl.innerHTML = '';
           if (!services.length) {
             const empty = document.createElement('p');
             empty.className = 'hint';
             empty.style.margin = '0.25rem 0';
-            empty.textContent = lobby.is_owner
-              ? 'No capabilities published yet. Click "+ Publish Capability" to advertise delivery, inspection, FPV exploration, etc.'
-              : 'This lobby has not published any service capabilities yet.';
+            empty.textContent = 'No published capabilities yet.';
             listEl.appendChild(empty);
             return;
           }
@@ -1936,19 +2049,34 @@
             }
             row.appendChild(left);
 
-            if (lobby.is_owner) {
+            if (lobby.can_edit_settings) {
+              const audience = document.createElement('fieldset');
+              const label = document.createElement('legend');
+              label.textContent = 'Visible to';
+              audience.append(label);
+              audienceInputs(audience, svc.audience || audienceRoles);
+              const save = document.createElement('button');
+              save.type = 'button';
+              save.className = 'secondary';
+              save.textContent = 'Save audience';
+              save.onclick = async () => {
+                const res = await authFetch(`${apiBase()}/lobbies/${lobby.id}/capabilities/${encodeURIComponent(svc.service_id)}`, {
+                  method:'PATCH', headers:{'Content-Type':'application/json'},
+                  body:JSON.stringify({audience:selectedAudience(audience)}),
+                });
+                if (res.ok) loadEditorServices(lobby.id);
+              };
+              audience.append(save);
+              row.append(audience);
               const delBtn = document.createElement('button');
               delBtn.type = 'button';
               delBtn.className = 'ghost';
               delBtn.style.cssText = 'padding:0.2rem 0.55rem;font-size:0.78rem;color:#fca5a5;';
               delBtn.textContent = 'Remove';
               delBtn.addEventListener('click', async () => {
-                const svcPath = `lobby:${lobby.id}/services/${svc.service_id}`;
-                if (state.lobbyStatusWs && state.lobbyStatusWs.readyState === WebSocket.OPEN) {
-                  await sendCapGoalPath(svcPath, { tombstone: true }, { preferDataChannel: false });
-                } else {
-                  await authFetch(`${apiBase()}/lobbies/${lobby.id}/capabilities/${encodeURIComponent(svc.service_id)}`, { method: 'DELETE' });
-                  delete state.caps[svcPath];
+                const resp = await authFetch(`${apiBase()}/lobbies/${lobby.id}/capabilities/${encodeURIComponent(svc.service_id)}`, { method: 'DELETE' });
+                if (resp.ok && editingLobby()?.id === lobby.id) {
+                  state.manageLobby.published_capabilities = state.manageLobby.published_capabilities.filter(s => s.service_id !== svc.service_id);
                   renderLobbyServices();
                 }
               });
@@ -1983,7 +2111,7 @@
           if (pubForm) {
             pubForm.addEventListener('submit', async (e) => {
               e.preventDefault();
-              const lobby = state.currentLobby;
+              const lobby = editingLobby();
               if (!lobby) return;
               const rawType = typeSelect.value === 'custom'
                 ? (document.getElementById('svc-custom-type').value.trim() || 'custom')
@@ -2031,6 +2159,7 @@
                 params.cargo = cargo;
               }
               const payload = {
+                audience: selectedAudience(document.getElementById('svc-audience')),
                 service_type: rawType,
                 title,
                 description,
@@ -2038,21 +2167,14 @@
                 requires: [`lobby:${lobby.id}`],
                 active: true,
               };
-              if (state.lobbyStatusWs && state.lobbyStatusWs.readyState === WebSocket.OPEN) {
-                await sendCapGoalPath(`lobby:${lobby.id}/service/publish`, payload, { preferDataChannel: false });
-              } else {
-                const resp = await authFetch(`${apiBase()}/lobbies/${lobby.id}/capabilities`, {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify(payload),
-                });
-                if (resp.ok) {
-                  const created = await resp.json();
-                  if (!lobby.published_capabilities) lobby.published_capabilities = [];
-                  lobby.published_capabilities.push(created);
-                  renderLobbyServices();
-                }
-              }
+              const resp = await authFetch(`${apiBase()}/lobbies/${lobby.id}/capabilities`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+              });
+              if (!resp.ok) return;
+              if (editingLobby()?.id !== lobby.id) return;
+              await loadEditorServices(lobby.id);
               pubForm.hidden = true;
               pubForm.reset();
               document.getElementById('svc-always-avail').checked = true;
@@ -2352,11 +2474,11 @@
         function getBotRateInfo(namespace) {
           const cfg = billingState.config;
           if (!cfg || !cfg.enabled) return { paid: false, label: 'Free' };
-          const rules = cfg.rate_card || [];
+          const prices = cfg.summary?.bot_rates || {};
           const pick = (dim) => {
-            const exact = rules.find((r) => r.dimension === dim && r.bot_namespace === namespace);
+            const exact = prices[namespace]?.find(r => r.dimension === dim);
             if (exact) return exact;
-            return rules.find((r) => r.dimension === dim && r.bot_namespace === '*');
+            return prices['*']?.find(r => r.dimension === dim);
           };
           const minRule = pick('time_minute');
           const hrRule = pick('time_hour');
@@ -2389,7 +2511,7 @@
 
         function populateBillingBotSelect() {
           const sel = document.getElementById('billing-rule-bot');
-          const lobby = state.currentLobby;
+          const lobby = editingLobby();
           if (!sel || !lobby) return;
           sel.innerHTML = '<option value="*">All bots (*)</option><option value="__spawn__">New Virtual Character (__spawn__)</option>';
           (lobby.bots || []).forEach((b) => {
@@ -2450,13 +2572,14 @@
           const approvalHint = document.getElementById('billing-approval-lock-hint');
           const pendingEl = document.getElementById('billing-pending-approvals');
           const recentEl = document.getElementById('billing-recent-sessions');
-          const lobby = state.currentLobby;
-          const cfg = billingState.config;
+          const lobby = editingLobby();
+          const cfg = managerBilling;
           if (!panel || !lobby) return;
 
           const enabled = Boolean(cfg && cfg.enabled);
-          panel.hidden = !lobby.is_owner && !enabled;
-          if (ownerActions) ownerActions.hidden = !lobby.is_owner;
+          panel.hidden = !cfg;
+          if (ownerActions) ownerActions.hidden = false;
+          if (connectBtn) connectBtn.hidden = !lobby.is_owner;
           if (pill) {
             const bmLabels = { hybrid: 'Hybrid', reserved: 'Reserved Only', on_demand: 'On-Demand Only' };
             const bmTag = enabled ? ` • ${bmLabels[cfg.booking_mode || 'hybrid'] || 'Hybrid'}` : '';
@@ -2514,7 +2637,7 @@
                 approveBtn.addEventListener('click', async () => {
                   approveBtn.disabled = true;
                   await authFetch(`${apiBase()}/billing/sessions/${req.id}/approve`, { method: 'POST' });
-                  await loadLobbyBilling(lobby.id);
+                  await loadManagerBilling(lobby.id);
                   loadUserWallet();
                 });
                 const rejectBtn = document.createElement('button');
@@ -2529,7 +2652,7 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ reason: 'Declined by lobby owner' }),
                   });
-                  await loadLobbyBilling(lobby.id);
+                  await loadManagerBilling(lobby.id);
                   loadUserWallet();
                 });
                 btns.append(approveBtn, rejectBtn);
@@ -2584,13 +2707,17 @@
                   settleBtn.disabled = true;
                   settleBtn.textContent = 'Transferring...';
                   await authFetch(`${apiBase()}/lobbies/${lobby.id}/billing/settle-pending-payouts`, { method: 'POST' });
-                  await loadLobbyBilling(lobby.id);
+                  await loadManagerBilling(lobby.id);
                 });
               }
             } else {
               earningsEl.hidden = true;
               earningsEl.style.display = 'none';
             }
+          }
+          if (recentEl) {
+            recentEl.hidden = !lobby.is_owner;
+            recentEl.replaceChildren();
           }
           if (recentEl && lobby.is_owner && cfg && Array.isArray(cfg.recent_sessions)) {
             if (!cfg.recent_sessions.length) {
@@ -2607,38 +2734,45 @@
           }
         }
 
+        let managerBilling = null;
+
+        async function loadManagerBilling(lobbyId) {
+          if (editingLobby()?.id !== lobbyId) return;
+          try {
+            const resp = await authFetch(`${apiBase()}/lobbies/${lobbyId}/billing?management=true`);
+            if (!resp.ok) return;
+            const data = await resp.json();
+            if (editingLobby()?.id !== lobbyId) return;
+            managerBilling = data;
+            billingState.draftRules = structuredClone(data.rate_card || []);
+            document.getElementById('billing-enabled-checkbox').checked = Boolean(data.enabled);
+            document.getElementById('billing-currency-select').value = data.currency || 'usd';
+            document.getElementById('billing-booking-mode-select').value = data.booking_mode || 'hybrid';
+            populateBillingBotSelect();
+            renderBillingDraftRules();
+            renderLobbyBillingPanel();
+            if (editingLobby()?.is_owner) loadLobbyPipeOffers(lobbyId);
+          } catch (err) {
+            console.warn('Failed to load lobby billing settings:', err);
+          }
+        }
+
         async function loadLobbyBilling(lobbyId) {
-          if (!state.authToken) return;
+          if (!state.authToken || state.view !== 'detail' || state.currentLobby?.id !== lobbyId) return;
           billingState.lobbyId = lobbyId;
           try {
             const resp = await authFetch(`${apiBase()}/lobbies/${lobbyId}/billing`);
             if (!resp.ok) return;
             const data = await resp.json();
-            if (billingState.lobbyId !== lobbyId) return;
-            billingState.config = data;
-            billingState.draftRules = JSON.parse(JSON.stringify(data.rate_card || []));
-            if (state.currentLobby && state.currentLobby.id === lobbyId) {
-              state.currentLobby.billing_summary = data.summary;
-            }
-            const enCb = document.getElementById('billing-enabled-checkbox');
-            const curSel = document.getElementById('billing-currency-select');
-            const bmSel = document.getElementById('billing-booking-mode-select');
-            if (enCb) enCb.checked = Boolean(data.enabled);
-            if (curSel) curSel.value = data.currency || 'usd';
-            if (bmSel) bmSel.value = data.booking_mode || 'hybrid';
-            // Also fetch current user's active/pending reservations for this lobby
             const sResp = await authFetch(`${apiBase()}/billing/sessions?lobby_id=${lobbyId}`);
-            if (sResp.ok) {
-              const sData = await sResp.json();
-              billingState.userSessions = (sData.sessions || []).filter((s) => s.user_email === state.userEmail);
-            }
-            populateBillingBotSelect();
-            renderBillingDraftRules();
-            renderLobbyBillingPanel();
+            const sessions = sResp.ok ? (await sResp.json()).sessions : [];
+            if (state.view !== 'detail' || state.currentLobby?.id !== lobbyId) return;
+            state.currentLobby.billing_summary = data.summary;
+            billingState.config = data;
+            billingState.userSessions = sessions.filter(s => s.user_email === state.userEmail);
             renderLobbyRobots();
-            if (typeof loadLobbyPipeOffers === 'function') loadLobbyPipeOffers(lobbyId);
           } catch (err) {
-            console.warn('Failed to load lobby billing:', err);
+            console.warn('Failed to load lobby pricing:', err);
           }
         }
 
@@ -2899,7 +3033,7 @@
           }
           if (saveBtn) {
             saveBtn.addEventListener('click', async () => {
-              const lobby = state.currentLobby;
+              const lobby = editingLobby();
               if (!lobby) return;
               const enabled = Boolean(document.getElementById('billing-enabled-checkbox')?.checked);
               const currency = document.getElementById('billing-currency-select')?.value || 'usd';
@@ -2918,7 +3052,8 @@
                 });
                 if (!resp.ok) throw new Error(await resp.text());
                 const saved = await resp.json();
-                billingState.config = { ...(billingState.config || {}), ...saved };
+                if (editingLobby()?.id !== lobby.id) return;
+                managerBilling = { ...(managerBilling || {}), ...saved };
                 billingState.draftRules = JSON.parse(JSON.stringify(saved.rate_card || []));
                 lobby.billing_summary = saved.summary;
                 renderLobbyBillingPanel();
@@ -2930,7 +3065,7 @@
           }
           if (connectBtn) {
             connectBtn.addEventListener('click', async () => {
-              const lobby = state.currentLobby;
+              const lobby = editingLobby();
               if (!lobby) return;
               try {
                 const resp = await authFetch(`${apiBase()}/lobbies/${lobby.id}/billing/connect`, { method: 'POST' });
@@ -2939,7 +3074,7 @@
                 if (data.onboarding_url) {
                   window.open(data.onboarding_url, '_blank', 'noopener');
                 }
-                await loadLobbyBilling(lobby.id);
+                await loadManagerBilling(lobby.id);
               } catch (err) {
                 if (editorMsg) editorMsg.textContent = `Stripe connect failed: ${err.message}`;
               }
@@ -2949,7 +3084,7 @@
           const dashBtn = document.getElementById('billing-dashboard-link-btn');
           if (dashBtn) {
             dashBtn.addEventListener('click', async () => {
-              const lobby = state.currentLobby;
+              const lobby = editingLobby();
               if (!lobby) return;
               try {
                 const resp = await authFetch(`${apiBase()}/lobbies/${lobby.id}/billing/dashboard-link`, { method: 'POST' });
@@ -3992,11 +4127,12 @@
         async function loadLobbyPipeOffers(lobbyId) {
           const box = document.getElementById('lobby-pipe-offers-inbox');
           const panel = document.getElementById('lobby-billing-panel');
-          if (!box || !state.authToken) return;
+          if (!box || !editingLobby()?.is_owner || editingLobby().id !== lobbyId) return;
           try {
             const r = await authFetch(`${apiBase()}/lobbies/${lobbyId}/pipe-offers`);
             if (!r.ok) return;
             const data = await r.json();
+            if (editingLobby()?.id !== lobbyId) return;
             const pending = data.pending_offers || [];
             if (!pending.length) {
               box.hidden = true;
@@ -4479,7 +4615,7 @@
 
         async function openBotEdit(bot) {
           const lobby = state.currentLobby;
-          if (!lobby) return;
+          if (!lobby?.is_owner) return;
           state.manageLobby = lobby;
           manageTitle.textContent = `Manage ${lobby.name}`;
           populateLobbyForm(lobby);
@@ -4845,13 +4981,9 @@
               detailRosStatus.textContent = badge.label;
               detailRosStatus.className = `status ${badge.cls}`;
             }
-            if (msg.path === `lobby:${lid}` || msg.path.startsWith(`lobby:${lid}/services/`)) {
-              renderLobbyServices();
-            }
             if (msg.path === `lobby:${lid}/billing/rates` && body.value) {
               billingState.config = { ...(billingState.config || { lobby_id: lid }), ...body.value };
               if (state.currentLobby) state.currentLobby.billing_summary = body.value.summary;
-              renderLobbyBillingPanel();
               renderLobbyRobots();
             }
             if (msg.path.startsWith(`lobby:${lid}/billing/reservations/`)) {
@@ -6853,13 +6985,16 @@
           if (!state.authToken) return;
           if (lobbyId) {
             const detail = await fetchLobbyDetail(lobbyId);
+            if (!detail?.can_edit_settings) {
+              if (detail) await openLobbyDetail(lobbyId);
+              return;
+            }
             state.manageLobby = detail;
             manageTitle.textContent = `Manage ${detail.name}`;
             populateLobbyForm(detail);
             renderManageRobots();
             showView('manage');
             resetBotForm();
-            syncLobbyMediaGraphEditor(detail.id);
           } else {
             state.manageLobby = null;
             manageTitle.textContent = 'Create lobby';
@@ -6867,7 +7002,6 @@
             renderManageRobots();
             showView('manage');
             resetBotForm();
-            syncLobbyMediaGraphEditor(null);
           }
         }
 
@@ -7086,6 +7220,7 @@
             state.manageLobby = detail;
             populateLobbyForm(detail);
             renderManageRobots();
+            showView('manage');
             fetchLobbies();
           } catch (err) {
             console.error(err);
