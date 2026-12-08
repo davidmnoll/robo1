@@ -19,4 +19,5 @@
 
 ## Production configuration
 
-- [ ] **Configure live Stripe keys before promoting to main.** The production workflow requires the GitHub Actions secrets `STRIPE_SECRET_KEY`, `STRIPE_PUBLISHABLE_KEY`, and `STRIPE_WEBHOOK_SECRET`. On December 8, 2026, all three exact secret names were absent. Dev uses separate sandbox credentials.
+- [x] **Configure production for the selected Stripe sandbox.** Production uses the test API keys, a dedicated signing secret, and a disabled faucet. A signed test payment credited USD 5 and returned to the production dashboard. Live billing requires separate live credentials and reconciliation of sandbox balances before switching.
+- [x] **Verify the desktop editor and web pilot in the same dev lobby.** The native editor connected with its saved, masked key. In Desktop Map Studio, Chrome drove Map Camera 2.4 meters, tilted its camera 27°, and displayed a newly placed wall while streaming. The gateway rendered the video from the shared map.
