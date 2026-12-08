@@ -77,3 +77,4 @@
 - [x] Let owners and editors define required play roles and riders claim, switch, or release a slot. Wait for all required roles before admitting the car.
 - [x] Support consent-based Robo1 game sign-in with PKCE, scoped game identities, car visits, and role lookup.
 - [x] Verify two-rider contention, browser session reuse, shared room launch, one-time code exchange, and role release in Chrome.
+- [x] Verify the packaged macOS client opens the car's room in the default browser. Hide robot controls on website stations.

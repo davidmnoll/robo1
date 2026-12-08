@@ -1959,7 +1959,7 @@
           const ready=cars?.ready(lobby.id);
           websites?.show(lobby,cars?.visit(),ready);
           cars?.renderRoles(lobby.id);
-          roomButton.hidden = lobby.game_style==='website' || (cars?.at(lobby.id) && !ready) || (lobby.game_style !== 'remote' && !lobby.guest_room_enabled);
+          roomButton.hidden = (cars?.at(lobby.id) && !ready) || (lobby.game_style !== 'remote' && !lobby.guest_room_enabled);
           roomButton.textContent = lobby.game_style === 'remote' ? 'Open station room' : 'Join station voice & chat';
           renderVisibleServices(lobby);
           billingState.config = { ...lobby.billing_summary, summary: lobby.billing_summary };
@@ -4289,6 +4289,10 @@
         function renderLobbyRobots() {
           const lobby = state.currentLobby;
           detailRobots.innerHTML = '';
+          const website = lobby?.game_style === 'website';
+          document.getElementById('detail-broadcast-btn').hidden = website;
+          detailRobots.hidden = website;
+          if (website) return;
 
           const hasBots = lobby?.bots?.length > 0;
           const hasVirtualPlayers = lobby?.virtual_players?.length > 0;
