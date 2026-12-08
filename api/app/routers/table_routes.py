@@ -76,7 +76,8 @@ class TableRooms:
         if peer.expiry:
             peer.expiry.cancel()
         for task in peer.tasks:
-            task.cancel()
+            if task is not asyncio.current_task():
+                task.cancel()
         mixer = self.mixers.get(peer.lid)
         if mixer:
             mixer.remove_user(peer.key)
@@ -286,6 +287,20 @@ def create_table_router(gw, rooms):
                 if not peer.channel:
                     asyncio.create_task(rooms.close(peer))
             peer.tasks.append(asyncio.create_task(abandon_unconnected()))
+            async def review_entry():
+                while True:
+                    await asyncio.sleep(10)
+                    if guest:
+                        async with gw.AsyncSessionLocal() as session:
+                            rule = await session.get(gw.StationEntryRule, lid)
+                            current_invite = await session.get(LobbyInvite, lid)
+                            allowed = current_invite and current_invite.code == claims["invite"] and not (rule and rule.requirements)
+                    else:
+                        allowed = await gw.visible_lobby(lid, account)
+                    if not allowed:
+                        await rooms.close(peer)
+                        return
+            peer.tasks.append(asyncio.create_task(review_entry()))
             return {"sdp":pc.localDescription.sdp, "type":"answer"}
         except Exception:
             await rooms.close(peer)

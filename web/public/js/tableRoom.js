@@ -54,7 +54,7 @@ export function installTableRoom({api, token, editing, copy, ice}) {
   }
   function openModal(){if(!modal.open)modal.showModal();}
   modal.addEventListener('close',stop);
-  by('table-exit').onclick=()=>{modal.close();if(invitation){const url=new URL(window.stationDesktop?.webUrls?.[window.stationEnvironment] || location.href);url.searchParams.delete('invite');history.replaceState(null,'',url);invitation=null;}};
+  by('table-exit').onclick=()=>{modal.close();if(invitation){const url=new URL(location.href);url.searchParams.delete('invite');history.replaceState(null,'',url);invitation=null;}};
   by('table-fullscreen').onclick=()=>{(document.fullscreenElement?document.exitFullscreen():modal.requestFullscreen()).catch(()=>{});};
   by('table-mic').onclick=async()=>{
     const room=active;if(!room)return;
@@ -126,7 +126,7 @@ export function installTableRoom({api, token, editing, copy, ice}) {
       if(editing()?.id===id){accessFields(data);by('guest-access-msg').textContent='Saved';}}
     catch(err){by('guest-access-msg').textContent=err.message;}
   };
-  const code=new URL(window.stationDesktop?.webUrls?.[window.stationEnvironment] || location.href).searchParams.get('invite');
+  const code=new URL(location.href).searchParams.get('invite');
   if(code){
     invitation=code;openModal();by('table-play').hidden=true;joinForm.hidden=true;status.textContent='Opening invitation…';
     request('/invites/'+encodeURIComponent(code),{},'').then(info=>{

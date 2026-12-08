@@ -9313,18 +9313,28 @@ async def _handle_browser_offer_inner(
                 capability_broker.streamers_changed(robot_id)
 
     # Track if we've already handled the "connected" state for this PC
+    async def review_stream_entry():
+        while pc.connectionState == "connected":
+            await asyncio.sleep(10)
+            if pc.connectionState == "connected" and not await visible_lobby(stream_lobby_id, current_user.id):
+                await pc.close()
+                return
+
+    entry_task = None
     pc_connected_handled = False
     pc_id = id(pc)  # Unique ID for this PC for logging
 
     @pc.on("connectionstatechange")
     async def on_state() -> None:
-        nonlocal pc_connected_handled
+        nonlocal pc_connected_handled, entry_task
         state = pc.connectionState
         logger.info("SFU Hop2 state for %s (pc=%d): %s (pcs=%d, handled=%s, pairs=%s)",
                     user_pc_key, pc_id, state, len(robot_browser_pcs.get(robot_id, [])),
                     pc_connected_handled, list(introduced_user_pairs.get(robot_id, set())))
         if state == "connected" and not pc_connected_handled:
             pc_connected_handled = True
+            if stream_lobby_id:
+                entry_task = asyncio.create_task(review_stream_entry())
             logger.info("SFU Hop2: FIRST connected for %s (pc=%d), will queue audio",
                        user_pc_key, pc_id)
             # New user fully connected - existing users' audio is added during initial connection
@@ -9334,6 +9344,8 @@ async def _handle_browser_offer_inner(
         elif state == "connected" and pc_connected_handled:
             logger.info("SFU Hop2: repeated connected for %s (pc=%d), skipping", user_pc_key, pc_id)
         elif state in ("failed", "closed", "disconnected"):
+            if entry_task and entry_task is not asyncio.current_task():
+                entry_task.cancel()
             pcs = robot_browser_pcs.get(robot_id, [])
             if pc in pcs:
                 pcs.remove(pc)

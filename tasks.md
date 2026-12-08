@@ -49,3 +49,4 @@
 - [x] Offer Map Studio, Yahtzee, ROS 2, and screen or window sharing in the desktop editor. Keep the dev environment selector and generate shareable web invitations.
 - [x] Add mutual friends, car invitations, solo cars, and shared station search and selection.
 - [x] Evaluate station roles and reported cameras, microphones, and gamepads across the car. Preserve individual editing rights and require every rider to have access to a private station.
+- [x] Verify a web passenger can sit down, start Yahtzee, and roll dice while the desktop host browses. Recheck active room and robot stream access as the car changes.
