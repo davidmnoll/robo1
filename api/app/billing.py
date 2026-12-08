@@ -307,7 +307,7 @@ SUBSCRIPTION_PLANS: Dict[str, dict] = {
         "monthly_price_cents": 2000,
         "monthly_credit_cents": 2000,
         "currency": "usd",
-        "description": "Unlocks instant on-demand robot sessions + $20/mo in usage credits (top up anytime). Unsubscribed users can book individual pre-paid reservations.",
+        "description": "Includes gateway rendering for your map lobbies, instant on-demand robot sessions, and $20/mo in usage credits (top up anytime). Unsubscribed users can book individual pre-paid reservations.",
     },
 }
 

@@ -32,3 +32,11 @@
 - [x] Host Yahtzee rules, seat ownership, scoring, and the saved scorecard on the desktop. Verify thirteen-round play, bonus scoring, a held die, and turn handoff.
 - [x] Send actions and board updates over an ordered WebRTC data channel. Verify two guest clients, reconnect, shared chat, and delivery of a generated voice tone.
 - [x] Let owners and assigned editors manage public guest invitations with an optional password. Verify password denial, lobby-scoped guest access, and invite revocation.
+
+## Unified desktop hosting
+
+- [x] Put Map Studio, Yahtzee, ROS 2, and screen or window sharing in one desktop lobby-type picker.
+- [x] Let owners and editors sign in and choose a lobby without a host key. Build a separate dev app with local, dev, and production environments.
+- [x] Connect to rosbridge or launch native ROS 2 without Docker. Verify topic discovery and a live message in the packaged macOS app.
+- [x] Share a screen or window and support individual control grants on a VNC source. Verify two Chrome guests can send mouse and keyboard input, then revoke one and stop sharing.
+- [x] Require the lobby owner's active On-Demand Membership for server-rendered map cameras. Keep desktop rendering available by default and stop gateway rendering when membership expires.

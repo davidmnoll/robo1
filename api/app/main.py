@@ -2147,7 +2147,7 @@ class StunProtocol(asyncio.DatagramProtocol):
 
 
 app = FastAPI(title="Robot Gateway API", version="0.1.0")
-cors_allow_origins = settings.cors_allow_origins
+cors_allow_origins = [*settings.cors_allow_origins, "tauri://localhost", "https://tauri.localhost", "http://tauri.localhost"]
 allow_credentials = True
 if "*" in cors_allow_origins:
     # Wildcard origins are incompatible with credentialed requests per the CORS spec.
@@ -5953,11 +5953,7 @@ def _ensure_lobby_core_capabilities(
         )
         # Ensure a simulation renderer is present (API raycast fallback if no desktop host owns it)
         if lobby_cap_path(lobby_id, SIM_RENDERER) not in capability_broker.facts:
-            bundle.add_subhandler(
-                SIM_RENDERER,
-                SIM_RENDERER_MANIFEST,
-                value={"provider": "api_raycast", "active": True},
-            )
+            bundle.add_subhandler(SIM_RENDERER, SIM_RENDERER_MANIFEST, value={"active": False})
     else:
         # Robot lobbies don't spawn virtual players; robots/bridge is proved only when a bridge connects
         if lobby_cap_path(lobby_id, SPAWN_PLAYER) in capability_broker.facts:
@@ -6323,6 +6319,33 @@ async def _random_spawn_for_lobby(session: AsyncSession, lobby_id: int) -> tuple
     return 0.0, 0.0, 0.0
 
 
+async def can_render_lobby(session: AsyncSession, lobby_id: int) -> bool:
+    subscription = await session.scalar(
+        select(UserSubscription.id).join(Lobby, Lobby.owner_id == UserSubscription.user_id)
+        .where(Lobby.id == lobby_id, Lobby.is_deleted.is_(False),
+               UserSubscription.plan_id == DEFAULT_SUBSCRIPTION_PLAN_ID,
+               UserSubscription.status == "active",
+               or_(UserSubscription.current_period_end.is_(None),
+                   UserSubscription.current_period_end > datetime.utcnow()))
+        .limit(1))
+    return subscription is not None
+
+
+RENDER_MEMBERSHIP_MESSAGE = ("Server rendering requires the lobby owner's active On-Demand Membership. "
+                             "You can render player cameras in desktop Map Studio for free.")
+
+
+async def expire_unsubscribed_renderers():
+    if not virtual_ns_world:
+        return
+    async with AsyncSessionLocal() as session:
+        for lid in {w.lobby_id for w in virtual_ns_world.values()}:
+            if not await can_render_lobby(session, lid):
+                for ns, world in list(virtual_ns_world.items()):
+                    if world.lobby_id == lid:
+                        await teardown_virtual_source(ns)
+
+
 async def ensure_virtual_source(robot_id: str) -> bool:
     """If robot_id is a virtual player and no external host is connected, start server-side rendering.
 
@@ -6331,8 +6354,13 @@ async def ensure_virtual_source(robot_id: str) -> bool:
     virtual source is active for this namespace. A connected desktop virtual-lobby
     host or real forwarder track always takes precedence over the internal game.
     """
-    if robot_id in virtual_ns_world:
-        return True
+    existing_world = virtual_ns_world.get(robot_id)
+    if existing_world:
+        async with AsyncSessionLocal() as session:
+            if await can_render_lobby(session, existing_world.lobby_id):
+                return True
+        await teardown_virtual_source(robot_id)
+        raise HTTPException(status_code=402, detail=RENDER_MEMBERSHIP_MESSAGE)
     if robot_id in robot_incoming_tracks:
         return False
     async with virtual_world_lock:
@@ -6364,6 +6392,9 @@ async def ensure_virtual_source(robot_id: str) -> bool:
                 )
                 return False
 
+            if not await can_render_lobby(session, lobby_id):
+                raise HTTPException(status_code=402, detail=RENDER_MEMBERSHIP_MESSAGE)
+
             world = active_virtual_worlds.get(lobby_id)
             if world is None:
                 world = _make_virtual_world_for_lobby(lobby_id)
@@ -6389,6 +6420,8 @@ async def ensure_virtual_source(robot_id: str) -> bool:
         # No robot audio track: virtual bots are silent; browser group audio is unaffected.
         robot_incoming_tracks[robot_id] = RaycastCameraTrack(world, robot_id)
         virtual_ns_world[robot_id] = world
+        capability_broker.emit_proof(lobby_cap_path(lobby_id, SIM_RENDERER), {
+            "manifest": SIM_RENDERER_MANIFEST, "value": {"provider":"api_raycast", "active":True}})
         _register_virtual_game_capabilities(world, robot_id)
         logger.info("Virtual source active for %s (lobby %s)", robot_id, world.lobby_id)
         return True
@@ -6403,7 +6436,10 @@ async def teardown_virtual_source(robot_id: str) -> None:
         world.set_command(robot_id, 0.0, 0.0)
         snap = world.snapshot_player(robot_id)
         world.active_streams.discard(robot_id)
-        robot_incoming_tracks.pop(robot_id, None)
+        track = robot_incoming_tracks.get(robot_id)
+        if isinstance(track, RaycastCameraTrack):
+            track.stop()
+            robot_incoming_tracks.pop(robot_id, None)
         capability_broker.clear_local_provider(robot_id)
         lobby_id = world.lobby_id
         if not world.active_streams:
@@ -7315,6 +7351,7 @@ async def startup_event() -> None:
         while True:
             await asyncio.sleep(interval)
             try:
+                await expire_unsubscribed_renderers()
                 stats = await run_billing_lifecycle_tick()
                 if any(stats.values()):
                     logger.info("Billing reaper tick: %s", stats)
@@ -7777,6 +7814,11 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                             continue
                 # Desktop virtual-lobby app registering as world_host role for this lobby
                 render_video = message.get("render_video", True) is not False
+                if not render_video:
+                    async with AsyncSessionLocal() as session:
+                        if not await can_render_lobby(session, lobby_id):
+                            await websocket.send_json({"type":"studio_error", "detail":RENDER_MEMBERSHIP_MESSAGE})
+                            continue
                 async with command_ws_lock:
                     if not render_video:
                         world_editor_sockets.add(websocket)
@@ -8043,6 +8085,7 @@ async def _handoff_virtual_players_to_server(lobby_id: int) -> None:
                 )
             )
             vps = vp_res.scalars().all()
+            eligible = await can_render_lobby(session, lobby_id)
     except Exception:
         return
 
@@ -8052,7 +8095,7 @@ async def _handoff_virtual_players_to_server(lobby_id: int) -> None:
             lobby_cap_path(lobby_id, SIM_RENDERER),
             {
                 "manifest": SIM_RENDERER_MANIFEST,
-                "value": {"provider": "api_raycast", "active": True},
+                "value": {"provider": "api_raycast", "active": eligible},
             },
         )
 
@@ -8989,16 +9032,16 @@ async def _handle_browser_offer_inner(
                             active_bs.started_at = datetime.utcnow()
                             await billing_db.commit()
 
+    # Internal virtual lobby: if this namespace is a virtual player and no real
+    # forwarder/desktop host is producing, generate the first-person view server-side.
+    await ensure_virtual_source(robot_id)
+
     # Track active viewers and trigger stream start if first viewer or no track yet
     was_empty = not active_robot_streams.get(robot_id)
     active_robot_streams[robot_id].add(current_user.email)
     asyncio.create_task(notify_streaming_started(robot_id, current_user.email))
     if was_empty or robot_id not in robot_incoming_tracks:
         await notify_bridge_stream(robot_id, True)
-
-    # Internal virtual lobby: if this namespace is a virtual player and no real
-    # forwarder/desktop host is producing, generate the first-person view server-side.
-    await ensure_virtual_source(robot_id)
 
     # Resolve lobby-private media graph video & audio overrides (e.g. internal compositor or bot audio/mic_2!)
     lobby_routes = lobby_resolved_routes.get(billing_lobby_id) if billing_lobby_id is not None else None

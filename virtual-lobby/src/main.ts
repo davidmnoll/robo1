@@ -42,7 +42,7 @@ const pendingAddLocalIds: number[] = [];
 // UI elements
 const lobbyKeyInput = document.getElementById('lobby-key') as HTMLInputElement;
 const desktopVideo = document.getElementById('render-on-desktop') as HTMLInputElement;
-desktopVideo.checked = localStorage.getItem('virtual-lobby-desktop-video') === 'true';
+desktopVideo.checked = localStorage.getItem('studio-render-locally:'+origin) !== 'false';
 const connectBtn = document.getElementById('connect-btn') as HTMLButtonElement;
 const connectionStatus = document.getElementById('connection-status') as HTMLDivElement;
 const connectionLabel = document.getElementById('connection-label') as HTMLSpanElement;
@@ -469,7 +469,7 @@ connectBtn.addEventListener('click', async () => {
     },account);
 
     await apiClient.connect(desktopVideo.checked);
-    localStorage.setItem('virtual-lobby-desktop-video', String(desktopVideo.checked));
+    localStorage.setItem('studio-render-locally:'+origin, String(desktopVideo.checked));
     if (desktopVideo.checked) cachedIceServers = await apiClient.fetchIceServers();
 
     if(!account)localStorage.setItem(keyStore(),lobbyKey);

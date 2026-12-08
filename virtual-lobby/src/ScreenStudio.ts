@@ -1,5 +1,5 @@
 import {invoke} from '@tauri-apps/api/core';
-import RFB from '@novnc/novnc';
+import type RFB from '@novnc/novnc';
 import {by} from './DesktopAccount';
 type Payload=Record<string,unknown>;
 export function setupScreen(send:(peer:string,frame:Payload)=>void){
@@ -41,7 +41,9 @@ export function setupScreen(send:(peer:string,frame:Payload)=>void){
       if(v!==version)return;
       const password=by<HTMLInputElement>('vnc-password'), credentials={username:by<HTMLInputElement>('vnc-user').value,password:password.value};password.value='';
       target.hidden=false;status.textContent='Connecting to VNC…';by('stop-screen').hidden=false;
-      const client=new RFB(target,address,{credentials,shared:true});rfb=client;client.scaleViewport=true;
+      const {default:VncClient}=await import("@novnc/novnc");
+      if(v!==version)return;
+      const client=new VncClient(target,address,{credentials,shared:true,wsProtocols:["binary"]});rfb=client;client.scaleViewport=true;
       client.addEventListener('connect',()=>{if(rfb===client)started();});
       client.addEventListener('disconnect',()=>{if(rfb===client){stop();status.textContent='VNC disconnected. Check the address and credentials.';}});
       client.addEventListener('credentialsrequired',()=>{if(rfb===client){stop();status.textContent='Enter the VNC credentials and reconnect.';}});

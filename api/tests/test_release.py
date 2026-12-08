@@ -72,6 +72,31 @@ class ReleaseChecks(unittest.IsolatedAsyncioTestCase):
             await db.flush()
             self.assertEqual(await gw.desktop_lobbies(self.other, db), [])
 
+    async def test_server_rendering_uses_lobby_owners_membership(self):
+        self.enterContext(patch.object(gw, "_cap_persist_lock", asyncio.Lock()))
+        async with self.sessions.begin() as db:
+            player = gw.VirtualPlayer(lobby_id=self.lobby.id, namespace="render-test", name="Camera")
+            db.add(player)
+            sub = gw.UserSubscription(user_id=self.other.id, plan_id="on_demand", status="active")
+            db.add(sub)
+        with self.assertRaises(HTTPException) as denied:
+            await gw.ensure_virtual_source("render-test")
+        self.assertEqual(denied.exception.status_code, 402)
+        self.assertNotIn("render-test", gw.robot_incoming_tracks)
+        async with self.sessions.begin() as db:
+            row = await db.get(gw.UserSubscription, sub.id)
+            row.user_id = self.owner.id
+            row.current_period_end = datetime.utcnow() + timedelta(hours=1)
+            row.cancel_at_period_end = True
+        self.assertTrue(await gw.ensure_virtual_source("render-test"))
+        track = gw.robot_incoming_tracks["render-test"]
+        async with self.sessions.begin() as db:
+            row = await db.get(gw.UserSubscription, sub.id)
+            row.current_period_end = datetime.utcnow() - timedelta(seconds=1)
+        await gw.expire_unsubscribed_renderers()
+        self.assertNotIn("render-test", gw.virtual_ns_world)
+        self.assertEqual(track.readyState, "ended")
+
     async def test_lobby_scope(self):
         self.assertIsNone(await gw.visible_lobby(self.lobby.id, self.other.id))
         self.assertIsNotNone(await gw.visible_lobby(self.lobby.id, self.owner.id))

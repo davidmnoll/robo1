@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Tuple
 
 import numpy as np
+from aiortc.mediastreams import MediaStreamError
 from aiortc import VideoStreamTrack
 from av import VideoFrame
 
@@ -655,6 +656,8 @@ class RaycastCameraTrack(VideoStreamTrack):
             if wait > 0:
                 await asyncio.sleep(wait)
 
+        if self.readyState != "live":
+            raise MediaStreamError
         pts = self._frame_count * self._pts_step
         self._frame_count += 1
 
