@@ -149,6 +149,9 @@ def create_table_router(gw, rooms):
     @router.post("/api/invites/{code}/join")
     async def join(code: str, body: Guest, request: Request, db: AsyncSession = Depends(gw.get_session)):
         invite, lobby = await find_invite(db, code)
+        rule = await db.get(gw.StationEntryRule, lobby.id)
+        if rule and rule.requirements:
+            raise HTTPException(403, "Sign in with an eligible car to enter this station.")
         name = body.name.strip()
         if not name:
             raise HTTPException(422, "Enter a display name")
@@ -187,6 +190,9 @@ def create_table_router(gw, rooms):
             invite = await db.get(LobbyInvite, lid)
             if not invite or claims.get("lid") != lid or claims.get("invite") != invite.code:
                 raise HTTPException(403, "Invitation expired")
+            rule = await db.get(gw.StationEntryRule,lid)
+            if rule and rule.requirements:
+                raise HTTPException(403,"This station requires an eligible car.")
             player, name = claims["player"], claims["name"]
         else:
             user = await gw.get_current_user(authorization, db)

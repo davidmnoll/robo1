@@ -1,4 +1,4 @@
-import {invoke} from '@tauri-apps/api/core';
+import {invoke} from './NativeRuntime';
 import type RFB from '@novnc/novnc';
 import {by} from './DesktopAccount';
 type Payload=Record<string,unknown>;

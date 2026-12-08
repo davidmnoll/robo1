@@ -42,3 +42,10 @@
 - [x] Require the lobby owner's active On-Demand Membership for server-rendered map cameras. Keep desktop rendering available by default and stop gateway rendering when membership expires.
 
 - [x] Model desktop and robot hosts as remote lobbies. The desktop chooses its activity, and the gateway negotiates a board or screen presentation with viewers. Offer an explicitly server-hosted map only to subscribed owners and keep remote lobbies remote when their desktop disconnects.
+
+## Stations, cars, and the desktop client
+
+- [x] Open the shared web dashboard and station editor by default in the desktop app. Allow signed-in owners and editors to start and stop a remote host from the editor and keep hosting while browsing.
+- [x] Offer Map Studio, Yahtzee, ROS 2, and screen or window sharing in the desktop editor. Keep the dev environment selector and generate shareable web invitations.
+- [x] Add mutual friends, car invitations, solo cars, and shared station search and selection.
+- [x] Evaluate station roles and reported cameras, microphones, and gamepads across the car. Preserve individual editing rights and require every rider to have access to a private station.

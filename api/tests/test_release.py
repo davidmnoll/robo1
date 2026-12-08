@@ -109,6 +109,29 @@ class ReleaseChecks(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("render-test", gw.virtual_ns_world)
         self.assertEqual(track.readyState, "ended")
 
+    async def test_car_admission_combines_station_roles_and_fresh_devices(self):
+        from app.models import DeviceReport, StationEntryRule, CarPassenger
+        from app.routers.car_routes import occupants, station_access
+        async with self.sessions.begin() as db:
+            station = await db.get(gw.Lobby, self.lobby.id)
+            station.is_public = True
+            db.add(StationEntryRule(station_id=station.id, requirements=["pilot", "gamepad"]))
+            db.add(gw.LobbyMembership(lobby_id=station.id, user_id=self.other.id, role="pilot"))
+            pad = DeviceReport(user_id=self.owner.id, device_id="test", capabilities=["gamepad"], updated_at=datetime.utcnow())
+            db.add(pad)
+            await db.flush()
+            async def allowed():
+                _, ids = await occupants(db, self.other.id)
+                return (await station_access(db, ids, [station]))[station.id]["allowed"]
+            self.assertFalse(await allowed())
+            db.add(CarPassenger(user_id=self.other.id, driver_id=self.owner.id))
+            await db.flush()
+            self.assertTrue(await allowed())
+            self.assertEqual(await gw.lobby_role(db, station, self.other.id), "pilot")
+            pad.updated_at -= timedelta(minutes=2)
+            await db.flush()
+            self.assertFalse(await allowed())
+
     async def test_lobby_scope(self):
         self.assertIsNone(await gw.visible_lobby(self.lobby.id, self.other.id))
         self.assertIsNotNone(await gw.visible_lobby(self.lobby.id, self.owner.id))

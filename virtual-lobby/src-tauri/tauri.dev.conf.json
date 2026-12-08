@@ -1,6 +1,6 @@
 {
-  "productName": "Virtual Lobby Dev",
+  "productName": "Virtual Station Dev",
   "identifier": "com.robotgateway.virtual-lobby-dev",
   "build": { "beforeBuildCommand": "npm run build:dev" },
-  "app": { "windows": [{ "title": "Virtual Lobby Dev", "width": 1200, "height": 800 }] }
+  "app": { "windows": [{ "title": "Virtual Station Dev", "width": 1200, "height": 800 }] }
 }

@@ -358,7 +358,7 @@ const ros=setupRos(()=>{for(const id of viewers)frame(id,ros.frame());});
 function stopHosting(){
   const socket=studioSocket;studioSocket=undefined;socket?.close();table=undefined;viewers.clear();screen.clear();
   stopAllStreams();apiClient?.disconnect();apiClient=null;
-  by('table-reset').hidden=true;by('table-status').textContent='Connect a Yahtzee lobby to host a game.';
+  by('table-reset').hidden=true;by('table-status').textContent='Connect a Yahtzee station to host a game.';
   by('table-preview').replaceChildren();by('account-status').textContent='';updateConnectionUI(false);
 }
 function changeMode(){
@@ -400,11 +400,11 @@ async function connectStudio(key:string,account:ReturnType<typeof login>){
         if(msg.event==='leave')viewers.delete(msg.peer);
       }
     };
-    ws.onclose=()=>{reject(Error('Connection closed. Check the lobby and sign-in.'));if(studioSocket===ws)stopHosting();};
+    ws.onclose=()=>{reject(Error('Connection closed. Check the station and sign-in.'));if(studioSocket===ws)stopHosting();};
     ws.onerror=()=>reject(Error('Could not connect to the gateway.'));
   });
 }
-connectBtn.addEventListener('click', async () => {
+async function toggleHost(session?:ReturnType<typeof login>) {
   if(apiClient?.isConnected() || studioSocket){stopHosting();return;}
   const apiUrl=origin;
   const lobbyKey = lobbyKeyInput.value.trim();
@@ -415,8 +415,8 @@ connectBtn.addEventListener('click', async () => {
     connectBtn.disabled = true;
     pendingAddLocalIds.length = 0;
 
-    const account=login();
-    if(!account && !lobbyKey)throw Error('Sign in or enter a lobby key.');
+    const account=session || login();
+    if(!account && !lobbyKey)throw Error('Sign in or enter a station key.');
     if(mode()!=='raycast'){
       await connectStudio(lobbyKey,account);
       if(!account)localStorage.setItem(keyStore(),lobbyKey);
@@ -480,8 +480,17 @@ connectBtn.addEventListener('click', async () => {
   } finally {
     connectBtn.disabled = false;
   }
-});
-
+}
+connectBtn.onclick=()=>toggleHost();
+if(window.parent!==window){
+  document.body.classList.add('embedded-host');
+  Object.assign(window,{startStationHost:async(token:string,lobby:number,activity:string)=>{
+    if(!['raycast','dom','ros','screen'].includes(activity))throw Error('Unknown host activity.');
+    by<HTMLSelectElement>('lobby-type').value=activity;changeMode();
+    await toggleHost({token,lobby});
+    if(!connectionStatus.classList.contains('connected'))throw Error(by('account-status').textContent || 'Connection failed.');
+  },stopStationHost:()=>{stopHosting();ros.dispose();}});
+}
 function updateConnectionUI(connected: boolean) {
   by<HTMLSelectElement>('lobby-type').disabled=connected;
   by<HTMLSelectElement>('lobbies').disabled=connected;
@@ -490,6 +499,7 @@ function updateConnectionUI(connected: boolean) {
   connectionStatus.classList.toggle('connected', connected);
   connectionLabel.textContent = connected ? 'Connected' : 'Disconnected';
   connectBtn.textContent = connected ? 'Disconnect' : 'Connect';
+  if(window.parent!==window && !connected)window.parent.dispatchEvent(new Event('station-host-disconnected'));
 }
 
 // World state update handlers
@@ -608,4 +618,4 @@ editor.resize();
 scene.resize();
 requestAnimationFrame(animate);
 
-console.log('Virtual Lobby initialized');
+console.log('Virtual Station initialized');

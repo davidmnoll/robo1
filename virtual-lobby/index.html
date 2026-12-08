@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/vite.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Virtual Lobby</title>
+    <title>Virtual Station</title>
     <style>
       :root {
         font-family: Inter, system-ui, Avenir, Helvetica, Arial, sans-serif;
@@ -202,21 +202,25 @@
       body:not([data-mode="raycast"]) .main-content > :is(.toolbar,.canvas-container,.status-bar),body:not([data-mode="raycast"]) .map-tool {display:none}
       #studio-panel {padding:1rem;overflow:auto} #studio-panel pre {white-space:pre-wrap;overflow-wrap:anywhere}
       #vnc-preview {max-width:100%;height:45vh} #screen-preview {max-width:100%;max-height:45vh}
+
+      .embedded-host .sidebar-header,.embedded-host .sidebar-content > .tool-section:first-child,
+      .embedded-host:not([data-mode="raycast"]) .sidebar {display:none}
+      .embedded-host #app {min-height:100vh}
     </style>
   </head>
   <body data-mode="raycast">
     <div id="app">
       <div class="sidebar">
         <div class="sidebar-header">
-          <h1>Virtual Lobby</h1>
+          <h1>Virtual Station</h1>
           <label id="environment-field" hidden>Environment<select id="environment"><option value="dev">Development</option><option value="local">Local</option><option value="prod">Production</option></select></label>
           <label>Host activity<select id="lobby-type"><option value="raycast">Map Studio</option><option value="dom">Yahtzee</option><option value="ros">ROS 2</option><option value="screen">Screen or window sharing</option></select></label>
         </div>
         <div class="sidebar-content">
           <div class="tool-section">
             <form id="signin"><input id="username" aria-label="Username" placeholder="Username" autocomplete="username" required><input type="password" id="password" aria-label="Password" placeholder="Password" autocomplete="current-password" required><button>Sign in</button></form>
-            <div id="account" hidden><select id="lobbies" aria-label="Lobby"></select><button id="signout">Sign out</button></div>
-            <details id="manual"><summary>Use a lobby key</summary><input id="lobby-key" type="password" placeholder="Lobby key" autocomplete="off"></details>
+            <div id="account" hidden><select id="lobbies" aria-label="Station"></select><button id="signout">Sign out</button></div>
+            <details id="manual"><summary>Use a station key</summary><input id="lobby-key" type="password" placeholder="Station key" autocomplete="off"></details>
             <input id="api-url" type="hidden">
             <p id="account-status" role="status"></p>
             <button id="connect-btn" class="tool-btn" style="width:100%;">Connect</button>
@@ -242,11 +246,11 @@
       </div>
       <div class="main-content">
         <section id="studio-panel" hidden>
-          <section id="table-host" hidden><p id="table-status">Connect a Yahtzee lobby to host a game.</p><button id="table-reset" hidden>New game</button><div id="table-preview"></div></section>
+          <section id="table-host" hidden><p id="table-status">Connect a Yahtzee station to host a game.</p><button id="table-reset" hidden>New game</button><div id="table-preview"></div></section>
           <section id="ros-panel" hidden>
             <label>rosbridge URL <input id="ros-url" value="ws://127.0.0.1:9090"></label> <button id="ros-connect">Connect to ROS</button>
             <label>Domain <input id="ros-domain" type="number" min="0" max="101" value="0" style="width:4em"></label> <button id="ros-local">Start local ROS 2</button> <button id="ros-stop" hidden>Stop local ROS 2</button>
-            <p role="status" id="ros-status"></p><select id="ros-topic" aria-label="ROS topic"></select> <button id="ros-refresh">Refresh topics</button> <label><input id="ros-share" type="checkbox"> Share selected topic with lobby</label><pre id="ros-sample"></pre>
+            <p role="status" id="ros-status"></p><select id="ros-topic" aria-label="ROS topic"></select> <button id="ros-refresh">Refresh topics</button> <label><input id="ros-share" type="checkbox"> Share selected topic with station</label><pre id="ros-sample"></pre>
           </section>
           <section id="screen-panel" hidden>
             <button id="pick-screen">Share a screen or window</button>

@@ -420,3 +420,45 @@ class LobbyInvite(Base):
     lobby_id = Column(Integer, ForeignKey("lobbies.id"), primary_key=True)
     code = Column(String(64), nullable=False, unique=True)
     password_hash = Column(String(255), nullable=True)
+
+
+class Friendship(Base):
+    __tablename__ = "friendships"
+    low_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    high_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    requested_by = Column(Integer, ForeignKey("users.id"), nullable=False)
+    accepted = Column(Boolean, nullable=False, default=False)
+
+
+class CarPassenger(Base):
+    __tablename__ = "car_passengers"
+    user_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    driver_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+
+
+class CarInvitation(Base):
+    __tablename__ = "car_invitations"
+    driver_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+
+
+class CarNavigation(Base):
+    __tablename__ = "car_navigation"
+    driver_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    browse = Column(String(512), nullable=False, default="")
+    station_id = Column(Integer, ForeignKey("lobbies.id"), nullable=True)
+    revision = Column(Integer, nullable=False, default=0)
+
+
+class DeviceReport(Base):
+    __tablename__ = "car_device_reports"
+    user_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    device_id = Column(String(64), primary_key=True)
+    capabilities = Column(JSON, nullable=False)
+    updated_at = Column(DateTime, nullable=False, index=True)
+
+
+class StationEntryRule(Base):
+    __tablename__ = "station_entry_rules"
+    station_id = Column(Integer, ForeignKey("lobbies.id"), primary_key=True)
+    requirements = Column(JSON, nullable=False)

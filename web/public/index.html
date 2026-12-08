@@ -23,6 +23,8 @@
           <h1><button id="brand-home-title" type="button" title="Return to home search">Robot Arena Dashboard</button></h1>
         </div>
         <div class="hero-actions">
+          <select id="desktop-environment" aria-label="Environment" hidden><option value="dev">Development</option><option value="local">Local</option><option value="prod">Production</option></select>
+          <button id="car-open" class="ghost" type="button" hidden>My car</button>
           <button id="wallet-header-btn" class="ghost" type="button" hidden title="Wallet, Top-Up &amp; Subscriptions" style="display:none;align-items:center;gap:0.4rem;padding:0.35rem 0.7rem;border:1px solid rgba(148,163,184,0.3);border-radius:999px;font-size:0.84rem;white-space:nowrap;">
             <span>💳</span>
             <strong id="wallet-header-balance">$0.00</strong>
@@ -41,6 +43,13 @@
         </div>
       </header>
 
+      <dialog id="car-dialog" aria-labelledby="car-title">
+        <header><h2 id="car-title">My car</h2><button id="car-close" class="ghost" type="button" aria-label="Close">×</button></header>
+        <div id="car-riders"></div><button id="car-leave" type="button" class="secondary" hidden>Leave car</button>
+        <div id="car-invites"></div><h3>Friends</h3>
+        <form id="friend-form"><input id="friend-name" aria-label="Friend’s username" placeholder="Username" required><button>Add friend</button></form>
+        <div id="car-friends"></div><p id="car-message" role="status"></p>
+      </dialog>
       <!-- Public / Shareable Individual Pre-Paid Reservation Page (#reserve/<lobbyId>/<botNs>) -->
       <section class="card" id="reserve-public-card" hidden style="max-width:640px;margin:0 auto;">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.75rem;">
@@ -76,8 +85,8 @@
         <!-- main landing view: search box only + topic pages -->
         <div id="view-home" class="view active">
           <header class="home-intro">
-            <h2>Find a robot lobby or capability</h2>
-            <p class="hint">Search by capability, region, cargo, or lobby name — or jump into a topic.</p>
+            <h2>Find a robot station or capability</h2>
+            <p class="hint">Search by capability, region, cargo, or station name — or jump into a topic.</p>
           </header>
           <form id="home-search-form">
             <input id="home-search-input" type="search" placeholder="Search delivery, inspection, San Francisco, FPV..." autocomplete="off">
@@ -102,8 +111,8 @@
             </a>
           </div>
           <div class="home-actions">
-            <button id="home-new-lobby-btn" class="secondary" type="button">+ New Lobby</button>
-            <a href="#search" id="home-browse-all-link" class="hint">Browse all lobbies</a>
+            <button id="home-new-lobby-btn" class="secondary" type="button">+ New Station</button>
+            <a href="#search" id="home-browse-all-link" class="hint">Browse all stations</a>
           </div>
         </div>
 
@@ -123,9 +132,9 @@
             </div>
           </div>
           <div class="search-toolbar">
-            <input id="lobby-search-input" type="search" placeholder="Search lobbies by name, region, or capability..." style="flex:1 1 220px;margin:0;" autocomplete="off">
+            <input id="lobby-search-input" type="search" placeholder="Search stations by name, region, or capability..." style="flex:1 1 220px;margin:0;" autocomplete="off">
             <button id="cap-discover-toggle-btn" class="secondary" type="button" style="white-space:nowrap;">Filters</button>
-            <button id="new-lobby-btn" style="white-space:nowrap;">New Lobby</button>
+            <button id="new-lobby-btn" style="white-space:nowrap;">New Station</button>
           </div>
           <div id="lobby-cap-chips" style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;margin-bottom:0.55rem;">
             <span class="hint" style="font-size:0.78rem;margin-right:0.15rem;">Capabilities:</span>
@@ -210,12 +219,12 @@
             <span id="lobby-filter-summary-text"></span>
             <button type="button" id="lobby-filter-clear-btn" class="ghost" style="padding:0.15rem 0.5rem;font-size:0.76rem;">Clear filters</button>
           </div>
-          <div id="lobby-empty" class="empty-state" hidden>Sign in to view and create lobbies.</div>
+          <div id="lobby-empty" class="empty-state" hidden>Sign in to view and create stations.</div>
           <div id="lobby-list">
             <div id="lobby-online-list" class="lobby-list"></div>
             <section id="offline-section" class="offline-section" hidden>
               <button id="offline-toggle-btn" class="ghost offline-toggle" type="button" aria-expanded="false">
-                <span id="offline-toggle-label">Show offline lobbies</span>
+                <span id="offline-toggle-label">Show offline stations</span>
                 <span id="offline-count">(0)</span>
               </button>
               <div id="offline-list" class="lobby-list" hidden></div>
@@ -229,7 +238,7 @@
             <button id="detail-back-btn" class="ghost" title="Back">←</button>
             <div style="display:flex;align-items:center;gap:0.4rem;">
               <button id="detail-broadcast-btn" class="secondary" type="button" title="Stream bot viewpoint to Twitch, YouTube, Kick, RTMP or Discord" style="padding:0.35rem 0.7rem;font-size:0.82rem;">📡 Broadcast</button>
-              <button id="detail-edit-btn" class="ghost" title="Edit lobby" style="font-size:1.2rem;padding:0.5rem;">✏️</button>
+              <button id="detail-edit-btn" class="ghost" title="Edit station" style="font-size:1.2rem;padding:0.5rem;">✏️</button>
             </div>
           </div>
           <div id="detail-header">
@@ -238,7 +247,7 @@
           </div>
 
           <div class="tab-nav" hidden>
-            <button data-tab="lobby" class="active">Lobby</button>
+            <button data-tab="lobby" class="active">Station</button>
             <button data-tab="teleop" hidden>Teleop</button>
           </div>
 
@@ -256,7 +265,7 @@
                 </div>
                 <p id="billing-checkout-subtitle" class="hint" style="margin:0;"></p>
                 <div id="billing-checkout-approval-note" hidden style="padding:0.5rem 0.65rem;border-radius:6px;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.35);font-size:0.78rem;color:#fde68a;">
-                  Owner approval required — your card will be authorized (held) via Stripe and only captured once the lobby owner approves your reservation.
+                  Owner approval required — your card will be authorized (held) via Stripe and only captured once the station owner approves your reservation.
                 </div>
                 <div id="billing-checkout-avail-box" style="padding:0.45rem 0.6rem;border-radius:6px;background:rgba(30,41,59,0.55);border:1px solid rgba(148,163,184,0.18);font-size:0.78rem;"></div>
                 <div id="billing-checkout-mode-tabs" style="display:flex;gap:0.4rem;">
@@ -315,7 +324,7 @@
             </div>
           </div>
           <div data-panel="teleop" class="view">
-            <div id="teleop-empty" class="empty-state">Select a robot from the lobby tab to begin streaming.</div>
+            <div id="teleop-empty" class="empty-state">Select a robot from the station tab to begin streaming.</div>
             <div id="teleop-pane" hidden>
               <!-- full-width video with HUD overlay -->
               <div class="video-wrapper" id="video-wrapper">
@@ -393,13 +402,17 @@
 
         <div id="view-lobby-manage" class="view">
           <button id="manage-back-btn" class="ghost" title="Back">←</button>
-          <h2 id="manage-title">Create lobby</h2>
+          <h2 id="manage-title">Create station</h2>
+          <section id="desktop-host" hidden>
+            <select id="host-activity" aria-label="Host activity"><option value="raycast">Map Studio</option><option value="dom">Yahtzee</option><option value="ros">ROS 2</option><option value="screen">Screen or window sharing</option></select>
+            <button id="host-toggle" type="button">Start hosting</button> <span id="host-status" role="status"></span>
+          </section>
           <div class="manage-columns">
           <form id="lobby-form">
             <label for="lobby-name">Name</label>
             <input id="lobby-name" required placeholder="Arena Prime">
             <label for="lobby-desc">Description</label>
-            <textarea id="lobby-desc" placeholder="What makes this lobby special?"></textarea>
+            <textarea id="lobby-desc" placeholder="What makes this station special?"></textarea>
             <label for="lobby-visibility">Visibility</label>
             <select id="lobby-visibility">
               <option value="public">Public</option>
@@ -422,14 +435,14 @@
               <button type="button" id="copy-key-btn" class="secondary">Copy</button>
             </div>
             <div class="lobby-actions">
-              <button type="submit" id="create-lobby-btn">Create lobby</button>
-              <button type="button" id="delete-lobby-btn" class="secondary">Delete lobby</button>
+              <button type="submit" id="create-lobby-btn">Create station</button>
+              <button type="button" id="delete-lobby-btn" class="secondary">Delete station</button>
             </div>
             <p id="lobby-message" class="hint"></p>
           </form>
 
           <section id="bot-management" class="telemetry-panel">
-            <h3 style="margin-top:0;">Robots in lobby</h3>
+            <h3 style="margin-top:0;">Robots in station</h3>
             <div id="manage-robot-list" class="robot-grid"></div>
             <h4>Add / edit robot</h4>
             <form id="bot-form">
@@ -458,7 +471,7 @@
 
           </div>
           <section id="lobby-members" hidden class="telemetry-panel">
-            <h3>Lobby roles</h3>
+            <h3>Station roles</h3>
             <form id="lobby-member-form">
               <label for="member-account">Account email or username</label>
               <input id="member-account" required>
@@ -469,12 +482,13 @@
             <div id="member-list"></div><p id="member-message" role="status"></p>
           </section>
           <form id="guest-access-form" class="telemetry-panel" hidden>
-            <label for="guest-access-mode">Lobby access</label>
+            <label for="guest-access-mode">Station access</label>
             <select id="guest-access-mode"><option value="private">Private</option><option value="public">Public · guests welcome</option><option value="password">Public · password required</option></select>
             <label id="guest-password-label" hidden>Guest password<input id="guest-access-password" type="password" autocomplete="new-password" maxlength="128" placeholder="Enter or replace password"></label>
             <button>Save access</button><button id="guest-invite-copy" type="button" class="secondary" hidden>Copy guest invite</button>
             <span id="guest-access-msg" role="status"></span>
           </form>
+          <form id="station-rules" hidden><fieldset><legend>Required across the car</legend></fieldset><button type="submit" class="secondary">Save entry requirements</button><span id="rule-status" role="status"></span></form>
           <div id="lobby-management-settings" hidden>
             <!-- Published Lobby Capabilities (delivery, inspection, fpv_exploration, etc.) -->
             <div id="lobby-services-panel">
@@ -674,14 +688,14 @@
     </main>
 
     <dialog id="table-room">
-      <header><button id="table-exit" type="button" aria-label="Leave lobby">←</button><strong id="table-title"></strong>
+      <header><button id="table-exit" type="button" aria-label="Leave station">←</button><strong id="table-title"></strong>
         <button id="table-fullscreen" type="button" aria-label="Toggle fullscreen">⤢</button></header>
       <p id="table-status" role="status"></p>
       <form id="table-join" hidden><label>Your name<input id="table-guest-name" required maxlength="40" autocomplete="nickname"></label>
-        <label id="table-guest-password-label" hidden>Lobby password<input id="table-guest-password" type="password" autocomplete="current-password"></label><button>Join lobby</button></form>
+        <label id="table-guest-password-label" hidden>Station password<input id="table-guest-password" type="password" autocomplete="current-password"></label><button>Join station</button></form>
       <div id="table-play" hidden><div id="table-board"></div><footer><button id="table-mic" type="button" aria-pressed="false">Mic off</button>
-        <button id="table-rejoin" type="button" class="ghost">Reconnect</button><details><summary>Lobby chat</summary>
-          <div id="table-chat-log" role="log"></div><form id="table-chat-form"><input id="table-chat-input" aria-label="Chat message" maxlength="1000" placeholder="Message the lobby"><button>Send</button></form>
+        <button id="table-rejoin" type="button" class="ghost">Reconnect</button><details><summary>Station chat</summary>
+          <div id="table-chat-log" role="log"></div><form id="table-chat-form"><input id="table-chat-input" aria-label="Chat message" maxlength="1000" placeholder="Message the station"><button>Send</button></form>
         </details></footer><audio id="table-audio" autoplay></audio></div>
     </dialog>
     <!-- Wallet, Test Faucet, Top-Up & Subscriptions Modal -->
@@ -803,8 +817,8 @@
         <!-- Composable Multi-Lobby Media Pipes (Negotiable Cross-Lobby Offers) -->
         <div id="streaming-pipes-section" style="padding:0.85rem;border-radius:10px;background:rgba(30,41,59,0.55);border:1px solid rgba(99,102,241,0.3);display:grid;gap:0.65rem;">
           <div>
-            <strong style="font-size:0.92rem;">🔀 Compose &amp; Pipe Streams Across Lobbies</strong>
-            <div class="hint" style="font-size:0.75rem;">Combine 1–4 bot feeds into one composed stream (`pipe:&lt;id&gt;`). Cross-lobby inputs are metered: offers ≥ the source rate auto-accept (proceeds go to the original streamer); lower offers go to the source lobby's inbox.</div>
+            <strong style="font-size:0.92rem;">🔀 Compose &amp; Pipe Streams Across Stations</strong>
+            <div class="hint" style="font-size:0.75rem;">Combine 1–4 bot feeds into one composed stream (`pipe:&lt;id&gt;`). Cross-station inputs are metered: offers ≥ the source rate auto-accept (proceeds go to the original streamer); lower offers go to the source station's inbox.</div>
           </div>
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:0.5rem;">
             <div>
@@ -828,7 +842,7 @@
           <div id="pipe-inputs-draft-list" style="display:grid;gap:0.35rem;"></div>
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(115px,1fr));gap:0.45rem;align-items:end;padding:0.55rem;border-radius:8px;background:rgba(15,23,42,0.6);">
             <div>
-              <label for="pipe-in-lobby-id" style="font-size:0.72rem;">Source Lobby ID</label>
+              <label for="pipe-in-lobby-id" style="font-size:0.72rem;">Source Station ID</label>
               <input id="pipe-in-lobby-id" type="number" min="1" placeholder="1" style="margin:0;">
             </div>
             <div>
@@ -901,6 +915,8 @@
       </div>
     </div>
 
+      <script type="module" src="./js/desktopHost.js"></script>
+      <script type="module" src="./js/cars.js"></script>
       <script type="module" src="./js/tableRoom.js"></script>
       <script type="module" src="./js/mediaGraphEditor.js"></script>
       <script type="module" src="./js/streamingModal.js"></script>
@@ -1008,7 +1024,11 @@
           metaValue.includes('VITE_API_BASE_URL');
         const resolvedMeta = isPlaceholder ? '' : metaValue;
         const fallbackApiBase = 'http://localhost:8080/api';
-        const staticApiBase = (resolvedMeta || fallbackApiBase).replace(/\/+$/, '');
+        const desktopConfig=window.stationDesktop;
+        const preferred=localStorage.getItem('studio-environment') || 'dev';
+        window.stationEnvironment=desktopConfig?.developer && Object.hasOwn(desktopConfig.endpoints,preferred) ? preferred:'prod';
+        const desktopBase=desktopConfig?.endpoints[window.stationEnvironment];
+        const staticApiBase = (desktopBase || resolvedMeta || fallbackApiBase).replace(/\/+$/, '');
         const DEFAULT_ICE_SERVERS = [
           { urls: 'stun:stun.l.google.com:19302' },
         ];
@@ -1043,11 +1063,12 @@
           menuToggle.setAttribute('aria-expanded', String(state.menuOpen));
         }
 
-        const initialToken = localStorage.getItem('arenaToken') || sessionStorage.getItem('arenaToken') || '';
-        const initialEmail = localStorage.getItem('arenaUserEmail') || sessionStorage.getItem('arenaUserEmail') || '';
+        const authKey=key=>desktopConfig ? key+':'+staticApiBase : key;
+        const initialToken = localStorage.getItem(authKey('arenaToken')) || sessionStorage.getItem(authKey('arenaToken')) || '';
+        const initialEmail = localStorage.getItem(authKey('arenaUserEmail')) || sessionStorage.getItem(authKey('arenaUserEmail')) || '';
 
         // Pending changes storage for offline editing
-        const PENDING_CHANGES_KEY = 'arenaPendingChanges';
+        const PENDING_CHANGES_KEY = authKey('arenaPendingChanges');
         function loadPendingChanges() {
           try {
             return JSON.parse(localStorage.getItem(PENDING_CHANGES_KEY) || '{}');
@@ -1107,7 +1128,7 @@
                 synced++;
               }
             } catch (err) {
-              console.error(`Failed to sync lobby ${lobbyId}:`, err);
+              console.error(`Failed to sync station ${lobbyId}:`, err);
             }
           }
 
@@ -1426,21 +1447,23 @@
             state.lobbyStatusWs.close();
             state.lobbyStatusWs = null;
           }
+          if(state.authToken!==token)desktopHost?.logout();
           state.authToken = token || '';
+          cars?.sync(true);
           connectLobbyStatusWs();
           state.userEmail = email || '';
           if (!state.authToken) {
             cancelLobbyFetch();
           }
           // Clear both storages first
-          localStorage.removeItem('arenaToken');
-          localStorage.removeItem('arenaUserEmail');
-          sessionStorage.removeItem('arenaToken');
-          sessionStorage.removeItem('arenaUserEmail');
+          localStorage.removeItem(authKey('arenaToken'));
+          localStorage.removeItem(authKey('arenaUserEmail'));
+          sessionStorage.removeItem(authKey('arenaToken'));
+          sessionStorage.removeItem(authKey('arenaUserEmail'));
           if (state.authToken) {
             const storage = remember ? localStorage : sessionStorage;
-            storage.setItem('arenaToken', state.authToken);
-            storage.setItem('arenaUserEmail', state.userEmail);
+            storage.setItem(authKey('arenaToken'), state.authToken);
+            storage.setItem(authKey('arenaUserEmail'), state.userEmail);
           }
           state.offlineLobbies = [];
           state.offlineCollapsed = true;
@@ -1514,7 +1537,7 @@
             state.lobbies = [];
             state.offlineLobbies = [];
             lobbyEmptyEl.hidden = false;
-            lobbyEmptyEl.textContent = 'Sign in to view and create lobbies.';
+            lobbyEmptyEl.textContent = 'Sign in to view and create stations.';
             offlineSection.hidden = true;
             renderLobbies();
             if (isReserveHash && typeof window.applyRouteFromHash === 'function') {
@@ -1543,7 +1566,8 @@
           detailView.hidden = view !== 'detail';
           manageView.hidden = view !== 'manage';
           const owner = editingLobby();
-          if(view==='manage') tableRoom?.settings(owner).catch(console.warn);
+          desktopHost?.update();
+          if(view==='manage'){tableRoom?.settings(owner).catch(console.warn);cars?.settings(owner).catch(console.warn);}
           lobbyVisibilityInput.closest('form').querySelector('label[for=lobby-visibility]').hidden=!!owner;
           lobbyVisibilityInput.hidden=!!owner;
           document.getElementById('lobby-management-settings').hidden = !owner;
@@ -1575,8 +1599,13 @@
           }
         }
 
-        let tableRoom;
+        let tableRoom, cars, desktopHost;
         window.addEventListener('DOMContentLoaded', () => {
+          desktopHost=window.installDesktopHost({editing:editingLobby,token:()=>state.authToken});
+          desktopHost.update();
+          cars=window.installCars({request:(path,opts)=>authFetch(apiBase()+path,opts),token:()=>state.authToken,
+            go:openLobbyDetail, editing:editingLobby,refreshStations:()=>{if(!document.getElementById('lobby-search-input').closest('[hidden]'))fetchLobbies();},
+            search(route){history.replaceState(null,"","#"+route);window.applyRouteFromHash();}});
           tableRoom=window.installTableRoom({api:apiBase, token:()=>state.authToken, editing:editingLobby, copy:copyText, ice:fetchIceServers});
           document.getElementById('enter-table').onclick=()=>tableRoom.play(state.currentLobby);
         });
@@ -1664,14 +1693,14 @@
           if (lobbyFilters.pricing) parts.push(lobbyFilters.pricing === 'free' ? 'free only' : 'paid only');
           if (lobbyFilters.bookingMode) parts.push(`mode: ${lobbyFilters.bookingMode}`);
           if (lobbyFilters.availableNow) parts.push('available now');
-          txt.textContent = `Showing ${total} matching lobb${total === 1 ? 'y' : 'ies'} (${parts.join(' • ')})`;
+          txt.textContent = `Showing ${total} matching station${total === 1 ? '' : 's'} (${parts.join(' • ')})`;
         }
 
         async function fetchLobbies() {
           if (!state.authToken) {
             cancelLobbyFetch();
             lobbyEmptyEl.hidden = false;
-            lobbyEmptyEl.textContent = 'Sign in to view and create lobbies.';
+            lobbyEmptyEl.textContent = 'Sign in to view and create stations.';
             lobbyListEl.innerHTML = '';
             return;
           }
@@ -1684,7 +1713,7 @@
               signal: lobbyFetchController.signal,
             });
             if (resp.status === 401) return;
-            if (!resp.ok) throw new Error('Failed to load lobbies');
+            if (!resp.ok) throw new Error('Failed to load stations');
             const data = await resp.json();
             const items = Array.isArray(data.items) ? data.items : [];
             // Split lobbies: online external hosts AND API-hosted virtual lobbies are playable
@@ -1700,12 +1729,12 @@
             if (err && err.name === 'AbortError') {
               return;
             }
-            console.error('Failed to load lobbies', err);
+            console.error('Failed to load stations', err);
             state.lobbies = [];
             state.offlineLobbies = [];
             renderLobbies();
             lobbyEmptyEl.hidden = false;
-            lobbyEmptyEl.textContent = 'Failed to load lobbies.';
+            lobbyEmptyEl.textContent = 'Failed to load stations.';
           } finally {
             lobbyFetchController = null;
           }
@@ -1717,7 +1746,7 @@
           updateLobbyFilterSummary();
           if (!authed) {
             lobbyEmptyEl.hidden = false;
-            lobbyEmptyEl.textContent = 'Sign in to view and create lobbies.';
+            lobbyEmptyEl.textContent = 'Sign in to view and create stations.';
             updateOfflineSection();
             return;
           }
@@ -1728,12 +1757,12 @@
             lobbyEmptyEl.hidden = false;
             if (hasActiveLobbyFilters()) {
               lobbyEmptyEl.textContent = state.offlineLobbies.length
-                ? 'No online lobbies match these filters (see offline matches below).'
-                : 'No lobbies match your search and capability filters.';
+                ? 'No online stations match these filters (see offline matches below).'
+                : 'No stations match your search and capability filters.';
             } else {
               lobbyEmptyEl.textContent = state.offlineLobbies.length
                 ? 'No online lobbies. Expand below to view offline lobbies.'
-                : 'No lobbies yet. Create one to get started.';
+                : 'No stations yet. Create one to get started.';
             }
           }
           updateOfflineSection();
@@ -1813,7 +1842,7 @@
             if (options.offline) {
               const offlineNote = document.createElement('p');
               offlineNote.className = 'hint';
-              offlineNote.textContent = 'Offline copy — reconnect to interact.';
+              offlineNote.textContent = 'Waiting for a host.';
               card.appendChild(offlineNote);
             }
             const actions = document.createElement('div');
@@ -1822,11 +1851,20 @@
             enterBtn.textContent = options.offline ? 'Offline' : 'Enter';
             if (options.offline) {
               enterBtn.disabled = true;
-              enterBtn.title = 'Reconnect to open this lobby.';
+              enterBtn.title = 'Connect a host to open this station.';
             } else {
-              enterBtn.addEventListener('click', () => openLobbyDetail(lobby.id));
+              const blocked=lobby.car_access?.allowed===false;
+              enterBtn.disabled=blocked;
+              if(blocked){const why=document.createElement('span');why.className='hint';why.textContent=lobby.car_access.reason;actions.append(why);}
+              else enterBtn.addEventListener('click', async ()=>{
+                try{await cars.choose(lobby.id);}catch(e){enterBtn.title=e.message;alert(e.message);fetchLobbies();}
+              });
             }
             actions.appendChild(enterBtn);
+            if ((options.offline || lobby.car_access?.allowed===false) && lobby.car_access?.can_manage) {
+              const edit=document.createElement('button');edit.type='button';edit.className='secondary';edit.textContent='Edit station';
+              edit.onclick=()=>openManageLobby(lobby.id);actions.append(edit);
+            }
             card.appendChild(actions);
             container.appendChild(card);
           });
@@ -1841,7 +1879,7 @@
             offlineListEl.innerHTML = '';
             return;
           }
-          offlineToggleLabel.textContent = state.offlineCollapsed ? 'Show offline lobbies' : 'Hide offline lobbies';
+          offlineToggleLabel.textContent = state.offlineCollapsed ? 'Show offline stations' : 'Hide offline stations';
           offlineToggleBtn.setAttribute('aria-expanded', String(!state.offlineCollapsed));
           offlineListEl.hidden = state.offlineCollapsed;
           if (state.offlineCollapsed) {
@@ -1858,6 +1896,7 @@
             if (resp.status === 401) return;
             if (!resp.ok) throw new Error(await resp.text());
             const data = await resp.json();
+            if(data.car_access?.allowed===false){state.currentLobby=null;showView('lobbies');return;}
             state.currentLobby = data;
             showView('detail');
             setLobbyTab('lobby');
@@ -1894,7 +1933,7 @@
           detailEditBtn.style.display = lobby.can_edit_settings ? 'inline-flex' : 'none';
           const roomButton = document.getElementById('enter-table');
           roomButton.hidden = lobby.game_style !== 'remote' && !lobby.guest_room_enabled;
-          roomButton.textContent = lobby.game_style === 'remote' ? 'Open lobby room' : 'Join lobby voice & chat';
+          roomButton.textContent = lobby.game_style === 'remote' ? 'Open station room' : 'Join station voice & chat';
           renderVisibleServices(lobby);
           billingState.config = { ...lobby.billing_summary, summary: lobby.billing_summary };
           if (billingState.lobbyId !== lobby.id) billingState.userSessions = [];
@@ -2279,7 +2318,7 @@
 
           function resetAllLobbyFilters() {
             activeTopicKey = '';
-            if (searchPageTitle) searchPageTitle.textContent = 'All Lobbies';
+            if (searchPageTitle) searchPageTitle.textContent = 'All Stations';
             syncTopicNavHighlight('all');
             clearFiltersState();
             if (window.location.hash !== '#search') {
@@ -2383,7 +2422,7 @@
               const caps = rawCaps ? rawCaps.split(',').map((s) => s.trim()).filter(Boolean) : [];
               const mm = params.get('match_mode') || 'all';
               openSearchWithPreset({
-                title: q ? `Search: "${q}"` : (caps.length ? 'Filtered Lobbies' : 'All Lobbies'),
+                title: q ? `Search: "${q}"` : (caps.length ? 'Filtered Stations' : 'All Stations'),
                 topicKey: q || caps.length ? '' : 'all',
                 q,
                 serviceTypes: caps,
@@ -2397,6 +2436,7 @@
 
           window.addEventListener('hashchange', () => {
             window.applyRouteFromHash();
+            const route=location.hash.slice(1)||'home';if(/^(home|search|explore|work|train|play)(\?|$)/.test(route))cars?.browse(route);
           });
 
           const prSel = document.getElementById('lobby-pricing-filter');
@@ -2447,7 +2487,10 @@
             searchInput.addEventListener('input', () => {
               lobbyFilters.q = searchInput.value.trim();
               if (searchTimer) clearTimeout(searchTimer);
-              searchTimer = setTimeout(() => fetchLobbies(), 200);
+              searchTimer = setTimeout(() => {
+                fetchLobbies();
+                cars?.browse('search?'+buildLobbyFilterQuery());
+              }, 200);
             });
           }
 
@@ -2680,7 +2723,7 @@
                   await authFetch(`${apiBase()}/billing/sessions/${req.id}/reject`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ reason: 'Declined by lobby owner' }),
+                    body: JSON.stringify({ reason: 'Declined by station owner' }),
                   });
                   await loadManagerBilling(lobby.id);
                   loadUserWallet();
@@ -2783,7 +2826,7 @@
             renderLobbyBillingPanel();
             if (editingLobby()?.is_owner) loadLobbyPipeOffers(lobbyId);
           } catch (err) {
-            console.warn('Failed to load lobby billing settings:', err);
+            console.warn('Failed to load station billing settings:', err);
           }
         }
 
@@ -2802,7 +2845,7 @@
             billingState.userSessions = sessions.filter(s => s.user_email === state.userEmail);
             renderLobbyRobots();
           } catch (err) {
-            console.warn('Failed to load lobby pricing:', err);
+            console.warn('Failed to load station pricing:', err);
           }
         }
 
@@ -3226,7 +3269,7 @@
                   if (st === 'pending_approval' || st === 'scheduled') {
                     if (checkoutMsg) {
                       checkoutMsg.textContent = st === 'pending_approval'
-                        ? 'Wallet funds held! Waiting for lobby owner approval.'
+                        ? 'Wallet funds held! Waiting for station owner approval.'
                         : 'Time block reserved from wallet!';
                     }
                     await loadLobbyBilling(lid);
@@ -3253,7 +3296,7 @@
                   if (st === 'pending_approval' || st === 'scheduled') {
                     if (checkoutMsg) {
                       checkoutMsg.textContent = st === 'pending_approval'
-                        ? 'Reservation authorized! Waiting for lobby owner approval.'
+                        ? 'Reservation authorized! Waiting for station owner approval.'
                         : 'Time block reserved and confirmed!';
                     }
                     await loadLobbyBilling(lid);
@@ -3910,7 +3953,9 @@
             copyBtn.dataset.bound = '1';
             copyBtn.addEventListener('click', async () => {
               try {
-                await navigator.clipboard.writeText(window.location.href);
+                const url=new URL(window.stationDesktop?.webUrls?.[window.stationEnvironment] || location.href);
+                url.hash=location.hash;
+                await navigator.clipboard.writeText(url.href);
                 copyBtn.textContent = '✓ Link Copied!';
                 setTimeout(() => { copyBtn.textContent = '🔗 Copy Share Link'; }, 1800);
               } catch {}
@@ -3948,7 +3993,7 @@
               <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:0.5rem;flex-wrap:wrap;">
                 <div>
                   <h2 style="margin:0 0 0.25rem;">${escapeHtml(bot.name || botNamespace)}</h2>
-                  <div class="hint" style="font-size:0.84rem;">Lobby: <strong>${escapeHtml(lob.name || '')}</strong> • <code>${escapeHtml(botNamespace)}</code></div>
+                  <div class="hint" style="font-size:0.84rem;">Station: <strong>${escapeHtml(lob.name || '')}</strong> • <code>${escapeHtml(botNamespace)}</code></div>
                 </div>
                 <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
                   <span class="badge ${isPaid ? 'private' : 'public'}">${isPaid ? `From ${formatMoneyCents(quotes['15'].total_cents, cur)} / 15m` : 'Free'}</span>
@@ -4030,7 +4075,7 @@
             } else if (!isPaid || usr.is_owner) {
               const openBtn = document.createElement('button');
               openBtn.type = 'button';
-              openBtn.textContent = 'Open Lobby & Stream';
+              openBtn.textContent = 'Open Station & Stream';
               openBtn.addEventListener('click', async () => {
                 window.location.hash = '#home';
                 await openLobbyDetail(lobbyId);
@@ -4176,7 +4221,7 @@
             box.innerHTML = '';
             const title = document.createElement('div');
             title.style.cssText = 'font-size:0.84rem;font-weight:600;color:#c7d2fe;';
-            title.textContent = `📥 Incoming Cross-Lobby Pipe Offers (${pending.length})`;
+            title.textContent = `📥 Incoming Cross-Station Pipe Offers (${pending.length})`;
             box.appendChild(title);
             pending.forEach((o) => {
               const row = document.createElement('div');
@@ -4205,7 +4250,7 @@
                 await authFetch(`${apiBase()}/pipes/offers/${o.id}/reject`, {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ reason: 'Offer declined by lobby owner' }),
+                  body: JSON.stringify({ reason: 'Offer declined by station owner' }),
                 });
                 await loadLobbyPipeOffers(lobbyId);
               });
@@ -4425,7 +4470,7 @@
             addCard.addEventListener('click', () => createVirtualPlayer());
           } else {
             addCard.style.cssText = base + 'border:2px dashed rgba(148,163,184,0.25);cursor:not-allowed;opacity:0.5;';
-            addCard.title = 'Spawning players is not enabled for this lobby';
+            addCard.title = 'Spawning players is not enabled for this station';
             addCard.innerHTML = `
               <span style="font-size:2rem;color:#475569;">+</span>
               <span style="color:#64748b;font-size:0.9rem;">Add Player</span>
@@ -4543,7 +4588,7 @@
           const ws = state.lobbyStatusWs;
           if (ws && ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'subscribe_chat', lobby_id: lobbyId }));
-            console.log('[chat] Subscribed to lobby', lobbyId);
+            console.log('[chat] Subscribed to station', lobbyId);
           }
         }
 
@@ -4552,7 +4597,7 @@
           const ws = state.lobbyStatusWs;
           if (ws && ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'unsubscribe_chat', lobby_id: state.chatSubscribedLobbyId }));
-            console.log('[chat] Unsubscribed from lobby', state.chatSubscribedLobbyId);
+            console.log('[chat] Unsubscribed from station', state.chatSubscribedLobbyId);
           }
           state.chatSubscribedLobbyId = null;
         }
@@ -5704,7 +5749,7 @@
 
         function resolveWsBaseUrl() {
           try {
-            const parsed = new URL(apiBase(), window.location.origin);
+            const parsed = new URL(apiBase(), window.location.href);
             const wsProtocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
             const path = parsed.pathname.replace(/\/$/, '');
             return `${wsProtocol}//${parsed.host}${path}`;
@@ -7027,7 +7072,7 @@
             resetBotForm();
           } else {
             state.manageLobby = null;
-            manageTitle.textContent = 'Create lobby';
+            manageTitle.textContent = 'Create station';
             populateLobbyForm(null);
             renderManageRobots();
             showView('manage');
@@ -7233,7 +7278,7 @@
           if (state.manageLobby) return;  // Already exists, auto-save handles updates
           if (!state.authToken) return;
           if (!lobbyNameInput.value.trim()) {
-            lobbyMessage.textContent = 'Enter a lobby name';
+            lobbyMessage.textContent = 'Enter a station name';
             return;
           }
           lobbyMessage.textContent = 'Creating...';
@@ -7252,8 +7297,8 @@
             });
             if (!resp.ok) throw new Error(await resp.text());
             const created = await resp.json();
-            lobbyMessage.textContent = 'Lobby created. Key copied to clipboard.';
-            copyText(created.access_key, 'Lobby key copied');
+            lobbyMessage.textContent = 'Station created. Key copied to clipboard.';
+            copyText(created.access_key, 'Station key copied');
             const detail = await fetchLobbyDetail(created.id);
             state.manageLobby = detail;
             populateLobbyForm(detail);
@@ -7268,13 +7313,13 @@
 
         deleteLobbyBtn.addEventListener('click', async () => {
           if (!state.manageLobby) return;
-          if (!confirm('Delete this lobby?')) return;
+          if (!confirm('Delete this station?')) return;
           try {
             const resp = await authFetch(`${apiBase()}/lobbies/${state.manageLobby.id}`, {
               method: 'DELETE',
             });
             if (!resp.ok) throw new Error(await resp.text());
-            lobbyMessage.textContent = 'Lobby deleted.';
+            lobbyMessage.textContent = 'Station deleted.';
             const deletedId = state.manageLobby.id;
             state.manageLobby = null;
             if (state.currentLobby?.id === deletedId) {
@@ -7291,14 +7336,14 @@
 
         copyKeyBtn.addEventListener('click', () => {
           if (state.manageLobby?.access_key) {
-            copyText(state.manageLobby.access_key, 'Lobby key copied');
+            copyText(state.manageLobby.access_key, 'Station key copied');
           }
         });
 
         botForm.addEventListener('submit', async (event) => {
           event.preventDefault();
           if (!state.manageLobby) {
-            botMessage.textContent = 'Save the lobby first.';
+            botMessage.textContent = 'Save the station first.';
             return;
           }
           const payload = {

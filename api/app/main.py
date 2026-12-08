@@ -2311,6 +2311,7 @@ class LobbyOut(BaseModel):
     is_virtual: bool
     game_style: str
     game_listeners: list[str]
+    car_access: Optional[dict] = None
     is_deleted: bool
     is_owner: bool
     bot_count: int
@@ -2605,7 +2606,13 @@ async def list_lobbies(
     )
     result = await session.execute(stmt)
     lobbies = result.scalars().all()
+    _, riders = await occupants(session, current_user.id)
+    access = await station_access(session, riders, lobbies)
     items = [lobby_to_out(lobby, current_user) for lobby in lobbies]
+    editable_ids = set(await session.scalars(select(LobbyMembership.lobby_id).where(
+        LobbyMembership.user_id == current_user.id, LobbyMembership.role == "editor")))
+    for item in items:
+        item.car_access = {**access[item.id],"can_manage":item.is_owner or item.id in editable_ids}
 
     # Batch-compute live bot availability & effective rate metadata for search cards
     now_utc = datetime.utcnow()
@@ -2940,6 +2947,8 @@ async def get_lobby_detail(
         if rec and isinstance(rec.resolved_routes_json, dict):
             lobby_resolved_routes[lobby.id] = dict(rec.resolved_routes_json)
     detail = lobby_detail_to_out(lobby, current_user)
+    _, riders = await occupants(session,current_user.id)
+    detail.car_access = (await station_access(session,riders,[lobby]))[lobby.id]
     role = await lobby_role(session, lobby, current_user.id)
     detail.can_edit_settings = role in ("owner", "editor")
     detail.guest_room_enabled = await session.get(LobbyInvite, lobby_id) is not None
@@ -5453,6 +5462,9 @@ async def _settle_media_pipe(
     )
 
 
+from app.routers.car_routes import car_router, occupants, station_access, admit
+from app.models import StationEntryRule
+app.include_router(car_router(sys.modules[__name__]))
 from app.routers.table_routes import TableRooms, create_table_router
 table_rooms = TableRooms()
 app.include_router(create_table_router(sys.modules[__name__], table_rooms))
@@ -5480,6 +5492,7 @@ async def get_lobby_messages(
         raise HTTPException(status_code=404, detail="Lobby not found")
     if not lobby.is_public and await lobby_role(session, lobby, current_user.id) == "joiner":
         raise HTTPException(status_code=403, detail="Lobby is private")
+    await admit(session,current_user.id,lobby)
 
     query = (
         select(ChatMessage)
@@ -5522,6 +5535,7 @@ async def create_lobby_message(
         raise HTTPException(status_code=404, detail="Lobby not found")
     if not lobby.is_public and await lobby_role(session, lobby, current_user.id) == "joiner":
         raise HTTPException(status_code=403, detail="Lobby is private")
+    await admit(session,current_user.id,lobby)
 
     message = ChatMessage(
         lobby_id=lobby_id,
@@ -8270,6 +8284,10 @@ async def visible_lobby(lobby_id: int, user_id: int) -> Optional[Lobby]:
     async with AsyncSessionLocal() as session:
         lobby = await session.get(Lobby, lobby_id)
         if lobby and not lobby.is_deleted and (lobby.is_public or await lobby_role(session, lobby, user_id) != "joiner"):
+            try:
+                await admit(session, user_id, lobby)
+            except HTTPException:
+                return None
             return lobby
     return None
 

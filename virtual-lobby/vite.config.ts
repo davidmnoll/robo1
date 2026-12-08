@@ -14,7 +14,9 @@ export default defineConfig({
   },
   // Set envPrefix to expose env variables to the client
   envPrefix: ['VITE_', 'TAURI_'],
+  base:'./',
   build: {
+    outDir:'dist/host',
     // Tauri uses Chromium on Windows and WebKit on macOS/Linux
     target: process.env.TAURI_PLATFORM == 'windows' ? 'chrome105' : 'safari16',
     // Don't minify for debug builds

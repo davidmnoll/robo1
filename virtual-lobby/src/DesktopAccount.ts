@@ -16,7 +16,7 @@ let token='';
 export function login():Login|undefined {
   if (!token) return;
   const id=Number(by<HTMLSelectElement>('lobbies').value);
-  if (!id) throw Error('Select a lobby to host.');
+  if (!id) throw Error('Select a station to host.');
   return {token,lobby:id};
 }
 export function openHost(key:string, account?:Login) {
@@ -44,7 +44,7 @@ export function setupAccount(changeMode:()=>void) {
       if(!response.ok)throw Error('Sign-in failed. Check your username and password.');
       const auth=await response.json();
       const result=await fetch(origin+'/api/desktop/lobbies',{headers:{Authorization:'Bearer '+auth.access_token}});
-      if(!result.ok)throw Error('This server could not list desktop lobbies.');
+      if(!result.ok)throw Error('This server could not list desktop stations.');
       const rows=await result.json();
       list.replaceChildren(...rows.map((row:{id:number;name:string})=>new Option(row.name,String(row.id))));
       list.onchange=()=>{
@@ -53,7 +53,7 @@ export function setupAccount(changeMode:()=>void) {
         changeMode();
       };
       token=auth.access_token;password.value='';form.hidden=true;by('account').hidden=false;by('manual').hidden=true;
-      by('account-status').textContent=rows.length?'':'No desktop lobbies for this account. Create one or ask its owner for editor access.';
+      by('account-status').textContent=rows.length?'':'No desktop stations for this account. Create one or ask its owner for editor access.';
       if(rows.length)list.dispatchEvent(new Event('change'));
     }catch(e){by('account-status').textContent=String(e);}finally{button.disabled=false;}
   };

@@ -4,11 +4,11 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "tsc && vite build",
+    "dev": "vite --config client.config.ts --mode studio-dev",
+    "build": "tsc && vite build && vite build --config client.config.ts",
     "preview": "vite preview",
     "tauri": "tauri",
-    "build:dev": "tsc && vite build --mode studio-dev",
+    "build:dev": "tsc && vite build --mode studio-dev && vite build --config client.config.ts --mode studio-dev",
     "desktop:dev": "tauri build --config src-tauri/tauri.dev.conf.json"
   },
   "dependencies": {

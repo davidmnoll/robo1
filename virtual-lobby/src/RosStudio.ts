@@ -1,4 +1,4 @@
-import {invoke,isTauri} from '@tauri-apps/api/core';
+import {invoke,isTauri} from './NativeRuntime';
 import {by} from './DesktopAccount';
 export function setupRos(changed:()=>void) {
   const url=by<HTMLInputElement>('ros-url'),topic=by<HTMLSelectElement>('ros-topic'),sample=by('ros-sample'),status=by('ros-status');
@@ -50,7 +50,7 @@ export function setupRos(changed:()=>void) {
     }catch(e){status.textContent=String(e);}finally{start.disabled=false;}
   };
   stop.onclick=async()=>{try{await invoke('stop_ros');stop.hidden=true;disconnect();}catch(e){status.textContent=String(e);}};
-  return {disconnect,frame:()=>({type:'snapshot',revision:0,nodes:[
+  return {disconnect,dispose(){disconnect();if(localPort)invoke('stop_ros').catch(console.warn);},frame:()=>({type:'snapshot',revision:0,nodes:[
     {id:'topic',kind:'heading',group:'header',text:share.checked && subscribed ? subscribed:'No topic shared'},
     {id:'sample',kind:'text',group:'scores',text:share.checked?sample.textContent:''}
   ]})};

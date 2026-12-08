@@ -1238,3 +1238,18 @@ input, textarea, select {
 #table-chat-log {max-height:10rem;overflow:auto}
 #table-chat-form {display:flex;gap:.5rem}
 #guest-access-form {margin-block:1rem}
+
+#car-dialog {margin:auto;width:min(30rem,92vw);max-height:80vh;overflow:auto;padding:1.4rem;border:1px solid #42566d;border-radius:12px;background:#152130;color:#f0f3f5}
+#car-dialog::backdrop {background:#0009}
+#car-dialog header,#friend-form,.car-row {display:flex;align-items:center;gap:.5rem}
+#car-dialog header,.car-row {justify-content:space-between}
+#car-dialog h3 {margin:1.1rem 0 .5rem}
+.car-row {padding:.45rem 0;flex-wrap:wrap}
+.car-row span,#friend-form input {flex:1;min-width:6rem;overflow-wrap:anywhere}
+#station-rules fieldset {display:flex;flex-wrap:wrap;gap:.8rem;border:0;padding:.4rem 0}
+#station-rules label {display:inline-flex;align-items:center;gap:.25rem}
+#station-rules input {width:auto}
+
+#desktop-host {margin:.75rem 0}
+#desktop-host iframe {display:block;width:100%;height:min(65vh,680px);margin-top:.75rem;border:1px solid #42566d;border-radius:8px}
+#desktop-host[hidden],#desktop-host iframe[hidden],#desktop-environment[hidden],#car-open[hidden],#station-rules[hidden] {display:none}
