@@ -7043,12 +7043,8 @@ async def prepare_database(max_attempts: int = 60, delay: int = 5) -> None:
                         existing_cols = {row[1] for row in cols_res.fetchall()}
                         if existing_cols and col_name not in existing_cols:
                             await conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN {col_name} {col_def}"))
-                # Previous desktop formats described what the host was running. Preserve
-                # existing subscribed server maps and move other legacy formats to remote.
-                await conn.execute(text("""UPDATE lobbies SET game_style='server_raycast', is_virtual=true
-                    WHERE game_style='raycast' AND owner_id IN (SELECT user_id FROM user_subscriptions
-                    WHERE plan_id='on_demand' AND status='active' AND
-                    (current_period_end IS NULL OR current_period_end > CURRENT_TIMESTAMP))"""))
+                # Legacy maps could use either a desktop or an automatic gateway fallback.
+                # Server hosting now requires an explicit owner choice, including for subscribers.
                 await conn.execute(text("""UPDATE lobbies SET game_style='remote', is_virtual=false
                     WHERE game_style IN ('raycast','dom','ros','screen') OR (game_style='remote' AND is_virtual=true)"""))
             logger.info("Database connection established after %s attempt(s)", attempt + 1)
