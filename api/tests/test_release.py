@@ -58,10 +58,10 @@ class ReleaseChecks(unittest.IsolatedAsyncioTestCase):
     async def test_desktop_picker_requires_host_permission(self):
         async with self.sessions.begin() as db:
             lobby = await db.get(gw.Lobby, self.lobby.id)
-            lobby.game_style = "screen"
+            lobby.game_style = "remote"
             lobby.is_public = True
             await db.flush()
-            expected = [{"id": lobby.id, "name": lobby.name, "game_style": "screen"}]
+            expected = [{"id": lobby.id, "name": lobby.name, "game_style": "remote"}]
             self.assertEqual(await gw.desktop_lobbies(self.owner, db), expected)
             self.assertEqual(await gw.desktop_lobbies(self.other, db), [])
             member = gw.LobbyMembership(lobby_id=lobby.id, user_id=self.other.id, role="editor")
@@ -79,6 +79,12 @@ class ReleaseChecks(unittest.IsolatedAsyncioTestCase):
             db.add(player)
             sub = gw.UserSubscription(user_id=self.other.id, plan_id="on_demand", status="active")
             db.add(sub)
+        self.assertFalse(await gw.ensure_virtual_source("render-test"))
+        async with self.sessions.begin() as db:
+            with self.assertRaises(HTTPException) as denied:
+                await gw.hosting_style(db, self.owner.id, gw.SERVER_MAP)
+            self.assertEqual(denied.exception.status_code, 402)
+            (await db.get(gw.Lobby,self.lobby.id)).game_style = gw.SERVER_MAP
         with self.assertRaises(HTTPException) as denied:
             await gw.ensure_virtual_source("render-test")
         self.assertEqual(denied.exception.status_code, 402)
@@ -88,6 +94,12 @@ class ReleaseChecks(unittest.IsolatedAsyncioTestCase):
             row.user_id = self.owner.id
             row.current_period_end = datetime.utcnow() + timedelta(hours=1)
             row.cancel_at_period_end = True
+        async with self.sessions.begin() as db:
+            self.assertEqual(await gw.hosting_style(db,self.owner.id,gw.SERVER_MAP),gw.SERVER_MAP)
+            (await db.get(gw.Lobby,self.lobby.id)).game_style = "remote"
+        self.assertFalse(await gw.ensure_virtual_source("render-test"))
+        async with self.sessions.begin() as db:
+            (await db.get(gw.Lobby,self.lobby.id)).game_style = gw.SERVER_MAP
         self.assertTrue(await gw.ensure_virtual_source("render-test"))
         track = gw.robot_incoming_tracks["render-test"]
         async with self.sessions.begin() as db:

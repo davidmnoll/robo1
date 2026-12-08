@@ -405,13 +405,10 @@
               <option value="public">Public</option>
               <option value="private">Private</option>
             </select>
-            <label for="lobby-style">Style</label>
+            <label for="lobby-style">Hosting</label>
             <select id="lobby-style">
-              <option value="remote">Remote (external robots)</option>
-              <option value="screen">Screen or window sharing</option>
-              <option value="ros">ROS 2</option>
-              <option value="raycast">Raycast (first-person world)</option>
-              <option value="dom">DOM game (Yahtzee)</option>
+              <option value="remote">Remote host</option>
+              <option value="server_raycast">Server-rendered map · Membership</option>
             </select>
             <label id="spawn-toggle-row" style="display:none;align-items:center;gap:0.5rem;margin-top:0.5rem;">
               <input type="checkbox" id="lobby-allow-spawn">
@@ -979,7 +976,7 @@
         const lobbyStyleInput = document.getElementById('lobby-style');
         const lobbyAllowSpawnInput = document.getElementById('lobby-allow-spawn');
         const spawnToggleRow = document.getElementById('spawn-toggle-row');
-        const VIRTUAL_GAME_STYLES = ['raycast', 'dom', 'ros', 'screen'];
+        const VIRTUAL_GAME_STYLES = ['server_raycast'];
         function isVirtualStyle(style) { return VIRTUAL_GAME_STYLES.includes(style); }
         function updateSpawnToggleVisibility() {
           spawnToggleRow.style.display = isVirtualStyle(lobbyStyleInput.value) ? 'flex' : 'none';
@@ -1896,8 +1893,8 @@
           detailRosStatus.className = `status ${statusInfo.cls}`;
           detailEditBtn.style.display = lobby.can_edit_settings ? 'inline-flex' : 'none';
           const roomButton = document.getElementById('enter-table');
-          roomButton.hidden = !['dom','ros','screen'].includes(lobby.game_style) && !lobby.guest_room_enabled;
-          roomButton.textContent = ({dom:'Play Yahtzee',ros:'View ROS topic',screen:'Open shared screen'})[lobby.game_style] || 'Join lobby voice & chat';
+          roomButton.hidden = lobby.game_style !== 'remote' && !lobby.guest_room_enabled;
+          roomButton.textContent = lobby.game_style === 'remote' ? 'Open lobby room' : 'Join lobby voice & chat';
           renderVisibleServices(lobby);
           billingState.config = { ...lobby.billing_summary, summary: lobby.billing_summary };
           if (billingState.lobbyId !== lobby.id) billingState.userSessions = [];
@@ -4222,7 +4219,6 @@
         function renderLobbyRobots() {
           const lobby = state.currentLobby;
           detailRobots.innerHTML = '';
-          if (['dom','ros','screen'].includes(lobby?.game_style)) return;
 
           const hasBots = lobby?.bots?.length > 0;
           const hasVirtualPlayers = lobby?.virtual_players?.length > 0;
@@ -4408,7 +4404,7 @@
           const spawnCap = state.caps[`lobby:${lobby.id}/player/spawn`];
           const hasSpawnManifest = Boolean(spawnCap && spawnCap.manifest && !spawnCap.manifest.readOnly);
           const hasSpawnListener = (lobby.game_listeners || []).includes('spawn_player');
-          const enabled = hasSpawnManifest || (!!lobby.is_virtual && hasSpawnListener);
+          const enabled = hasSpawnManifest || (hasSpawnListener);
           const inProgress = !!state.spawnRequestInProgress;
 
           const addCard = document.createElement('div');
@@ -7185,6 +7181,15 @@
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(body),
             });
+            if (resp.status === 402) {
+              const problem = await resp.json();
+              const saved = await fetchLobbyDetail(lobbyId);
+              state.manageLobby = saved;
+              if (state.currentLobby?.id === lobbyId) { state.currentLobby = saved; renderLobbyDetail(); }
+              populateLobbyForm(saved);
+              lobbyMessage.textContent = problem.detail;
+              return;
+            }
             if (!resp.ok) throw new Error(await resp.text());
             lobbyMessage.textContent = 'Saved';
             removePendingLobbyChange(lobbyId);  // Clear any pending changes

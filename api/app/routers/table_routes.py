@@ -36,6 +36,7 @@ class Offer(BaseModel):
 class TableRooms:
     def __init__(self):
         self.hosts = {}
+        self.presentations = {}
         self.peers = {}
         self.mixers = {}
 
@@ -47,20 +48,24 @@ class TableRooms:
         host = self.hosts.get(peer.lid)
         if host and peer.dom:
             try:
+                if event == "sync":
+                    self.send(peer, {"type":"presentation", "view":self.presentations.get(peer.lid,"board")})
                 await host.send_json(dict(type="table_event", peer=peer.key, player=peer.player,
                                           name=peer.name, event=event, **fields))
             except (RuntimeError, OSError):
                 self.detach(peer.lid, host)
 
-    async def attach(self, lid, ws):
+    async def attach(self, lid, ws, presentation="board"):
         if lid in self.hosts and self.hosts[lid] is not ws:
             return False
         self.hosts[lid] = ws
+        self.presentations[lid] = presentation
         return True
 
     def detach(self, lid, ws):
         if self.hosts.get(lid) is ws:
             del self.hosts[lid]
+            self.presentations.pop(lid,None)
             for peer in self.peers.values():
                 if peer.lid == lid and peer.dom:
                     self.send(peer, {"type": "waiting"})
@@ -194,7 +199,7 @@ def create_table_router(gw, rooms):
         pc = RTCPeerConnection()
         key = secrets.token_urlsafe(12)
         peer = SimpleNamespace(pc=pc, key=key, lid=lid, guest=guest, account=account, player=player, name=name,
-                               screen=lobby.game_style=="screen", dom=lobby.game_style in ("dom", "ros", "screen"), channel=None, tasks=[], expiry=None)
+                               dom=lobby.game_style=="remote", channel=None, tasks=[], expiry=None)
         rooms.peers[key] = peer
         mixer = rooms.mixers.get(lid)
         if mixer is None:
@@ -228,7 +233,7 @@ def create_table_router(gw, rooms):
                         await rooms.host_event(peer, "sync")
                     elif peer.dom:
                         rooms.send(peer, {"type":"waiting"})
-                elif kind == "screen_input" and peer.screen and isinstance(msg.get("input"), dict):
+                elif kind == "screen_input" and rooms.presentations.get(lid) == "screen" and isinstance(msg.get("input"), dict):
                     await rooms.host_event(peer, "screen_input", input=msg["input"])
                 elif kind == "action" and isinstance(msg.get("id"), str) and isinstance(msg.get("revision"), int):
                     await rooms.host_event(peer, "action", action=msg["id"][:80], revision=msg["revision"])

@@ -75,15 +75,22 @@ export function installTableRoom({api, token, editing, copy, ice}) {
     const pc=new RTCPeerConnection({iceServers}), dc=pc.createDataChannel('table',{ordered:true});
     const sender=pc.addTransceiver('audio',{direction:'sendrecv'}).sender;
     active={pc,dc,sender,mic:null};
-    const board=new Board(by('table-board'),send);
-    const screen=room.style==='screen'?sharedScreen(by('table-board'),send):null;
-    by('table-board').hidden=!['dom','ros','screen'].includes(room.style);
+    const surface=by('table-board');
+    let board=null, screen=null;
+    function present(view){
+      surface.replaceChildren();board=null;screen=null;surface.hidden=false;
+      if(view==='board')board=new Board(surface,send);
+      else if(view==='screen')screen=sharedScreen(surface,send);
+      else surface.hidden=true;
+    }
+    present(null);
     pc.ontrack=e=>{by('table-audio').srcObject=new MediaStream([e.track]);by('table-audio').play().catch(()=>{});};
     dc.onopen=()=>{status.textContent=room.style==='dom'?'Waiting for the desktop host…':'';send({type:'sync'});};
     dc.onmessage=e=>{if(gen!==generation)return;const msg=JSON.parse(e.data);
-      if(msg.type==='snapshot'||msg.type==='patch'){board.frame(msg);status.textContent='';}
+      if(msg.type==='presentation')present(msg.view);
+      if(msg.type==='snapshot'||msg.type==='patch'){if(!board)present('board');board.frame(msg);status.textContent='';}
       if(screen && ['waiting','screen_frame','screen_access'].includes(msg.type)){screen(msg);if(msg.type==='screen_access')status.textContent=msg.sharing?(msg.allowed?'You can control this screen':'Viewing shared screen'):'Waiting for a shared screen…';}
-      if(msg.type==='waiting'){status.textContent='Waiting for the desktop host…';for(const b of by('table-board').querySelectorAll('button'))b.disabled=true;}
+      if(msg.type==='waiting'){present(null);status.textContent='Waiting for the desktop host…';for(const b of by('table-board').querySelectorAll('button'))b.disabled=true;}
       if(msg.type==='chat'){const line=document.createElement('p');line.textContent=msg.message.user_name+' · '+msg.message.content;const log=by('table-chat-log');log.append(line);if(log.childElementCount>100)log.firstChild.remove();log.scrollTop=log.scrollHeight;}
     };
     dc.onclose=()=>{if(gen===generation){screen?.({type:'waiting'});status.textContent='Disconnected. Rejoin to continue.';}};

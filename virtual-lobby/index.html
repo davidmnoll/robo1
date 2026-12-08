@@ -210,7 +210,7 @@
         <div class="sidebar-header">
           <h1>Virtual Lobby</h1>
           <label id="environment-field" hidden>Environment<select id="environment"><option value="dev">Development</option><option value="local">Local</option><option value="prod">Production</option></select></label>
-          <label>Lobby type<select id="lobby-type"><option value="raycast">Map Studio</option><option value="dom">Yahtzee</option><option value="ros">ROS 2</option><option value="screen">Screen or window sharing</option></select></label>
+          <label>Host activity<select id="lobby-type"><option value="raycast">Map Studio</option><option value="dom">Yahtzee</option><option value="ros">ROS 2</option><option value="screen">Screen or window sharing</option></select></label>
         </div>
         <div class="sidebar-content">
           <div class="tool-section">
@@ -219,7 +219,6 @@
             <details id="manual"><summary>Use a lobby key</summary><input id="lobby-key" type="password" placeholder="Lobby key" autocomplete="off"></details>
             <input id="api-url" type="hidden">
             <p id="account-status" role="status"></p>
-            <label class="map-tool" style="margin-bottom:.5rem" title="When enabled, this desktop renders and streams each map player’s camera. Server rendering requires the lobby owner’s On-Demand Membership."><input id="render-on-desktop" type="checkbox"> Render player cameras on this computer</label>
             <button id="connect-btn" class="tool-btn" style="width:100%;">Connect</button>
           </div>
           <div class="tool-section map-tool">

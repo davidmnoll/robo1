@@ -2235,7 +2235,7 @@ class LobbyOnlineRequest(BaseModel):
 
 # Game styles that are server-simulated "virtual" lobbies (is_virtual=True).
 # "remote" = robots/frames handled by an external machine (relay); not virtual.
-VIRTUAL_GAME_STYLES = {"raycast", "dom", "ros", "screen"}
+SERVER_MAP = "server_raycast"
 
 
 class LobbyCreate(BaseModel):
@@ -2567,7 +2567,7 @@ async def desktop_lobbies(current_user: User = Depends(get_current_user), sessio
         LobbyMembership.user_id == current_user.id, LobbyMembership.role == "editor")
     rows = await session.execute(select(Lobby.id, Lobby.name, Lobby.game_style).where(
         Lobby.is_deleted.is_(False), or_(Lobby.owner_id == current_user.id, Lobby.id.in_(editable)),
-        Lobby.game_style.in_(VIRTUAL_GAME_STYLES)).order_by(Lobby.name, Lobby.id))
+        Lobby.game_style == "remote").order_by(Lobby.name, Lobby.id))
     return [dict(row._mapping) for row in rows]
 
 
@@ -2668,7 +2668,7 @@ async def list_lobbies(
             else:
                 busy_ends.append(b_end)
         # Virtual spawnable lobbies with 0 bots still allow spawning right away
-        can_spawn = bool(lob and lob.is_virtual and "spawn_player" in (lob.game_listeners or []))
+        can_spawn = bool(lob and "spawn_player" in (lob.game_listeners or []))
         is_avail_now = (avail_count > 0) or (total_bots == 0 and (can_spawn or not is_paid))
         if bm == "reserved" and is_paid:
             is_avail_now = False
@@ -2805,8 +2805,8 @@ async def create_lobby(
     session: AsyncSession = Depends(get_session),
 ) -> LobbyOut:
     access_key = secrets.token_urlsafe(16)
-    style = payload.game_style or "remote"
-    is_virtual = style in VIRTUAL_GAME_STYLES
+    style = await hosting_style(session, current_user.id, payload.game_style)
+    is_virtual = style == SERVER_MAP
     # Seed the hardcoded spawn_player listener for virtual games when allowed.
     listeners = ["spawn_player"] if (is_virtual and payload.allow_spawn_players) else []
     lobby = Lobby(
@@ -2966,8 +2966,9 @@ async def update_lobby(
     if payload.is_public is not None and not await session.get(LobbyInvite, lobby_id):
         lobby.is_public = payload.is_public
     if payload.game_style is not None:
-        lobby.game_style = payload.game_style
-        lobby.is_virtual = payload.game_style in VIRTUAL_GAME_STYLES
+        if payload.game_style != lobby.game_style:
+            lobby.game_style = await hosting_style(session, current_user.id, payload.game_style)
+        lobby.is_virtual = lobby.game_style == SERVER_MAP
     if payload.allow_spawn_players is not None:
         listeners = list(lobby.game_listeners or [])
         if payload.allow_spawn_players and "spawn_player" not in listeners:
@@ -2980,7 +2981,7 @@ async def update_lobby(
     await session.refresh(lobby, attribute_names=["owner", "bots"])
     await _sync_lobby_spawn_capability(
         lobby.id,
-        bool(lobby.is_virtual and "spawn_player" in (lobby.game_listeners or [])),
+        bool("spawn_player" in (lobby.game_listeners or [])),
         is_virtual=lobby.is_virtual,
         lobby_name=lobby.name,
     )
@@ -3143,7 +3144,7 @@ async def settings_lobby(session, lobby_id, user_id):
 @app.post("/api/lobbies/{lobby_id}/capabilities", status_code=201)
 async def publish_lobby_capability_endpoint(lobby_id: int, payload: LobbyServicePublishIn, current_user: User = Depends(get_current_user), session: AsyncSession = Depends(get_session)):
     lobby = await settings_lobby(session, lobby_id, current_user.id)
-    _ensure_lobby_core_capabilities(lobby_id, bool(lobby.is_virtual and "spawn_player" in (lobby.game_listeners or [])), is_virtual=lobby.is_virtual, lobby_name=lobby.name)
+    _ensure_lobby_core_capabilities(lobby_id, bool("spawn_player" in (lobby.game_listeners or [])), is_virtual=lobby.is_virtual, lobby_name=lobby.name)
     sid = re.sub(r"[^a-zA-Z0-9_.-]+", "_", payload.service_id or f"{payload.service_type}_{secrets.token_hex(3)}").strip("_") or "service"
     fields = payload.model_dump(exclude={"audience", "service_id"})
     return await store_lobby_service(session, lobby, sid, fields, payload.audience)
@@ -5943,7 +5944,7 @@ def _ensure_lobby_core_capabilities(
     if "manifest" not in (capability_broker.facts.get(lobby_cap_path(lobby_id, SERVICE_PUBLISH)) or {}):
         bundle.add_subhandler(SERVICE_PUBLISH, SERVICE_PUBLISH_MANIFEST)
 
-    if is_virtual:
+    if is_virtual or spawn_enabled:
         if "manifest" not in (capability_broker.facts.get(lobby_cap_path(lobby_id, WORLD_ELEMENT_CREATE)) or {}):
             bundle.add_subhandler(WORLD_ELEMENT_CREATE, WORLD_ELEMENT_CREATE_MANIFEST)
         capability_broker.set_lobby_capability(
@@ -5976,7 +5977,7 @@ async def _sync_all_lobby_spawn_capabilities() -> None:
         result = await session.execute(select(Lobby).where(Lobby.is_deleted.is_(False)))
         lobbies = result.scalars().all()
     for lobby in lobbies:
-        enabled = bool(lobby.is_virtual and "spawn_player" in (lobby.game_listeners or []))
+        enabled = bool("spawn_player" in (lobby.game_listeners or []))
         _ensure_lobby_core_capabilities(
             lobby.id,
             enabled,
@@ -6319,16 +6320,28 @@ async def _random_spawn_for_lobby(session: AsyncSession, lobby_id: int) -> tuple
     return 0.0, 0.0, 0.0
 
 
-async def can_render_lobby(session: AsyncSession, lobby_id: int) -> bool:
-    subscription = await session.scalar(
-        select(UserSubscription.id).join(Lobby, Lobby.owner_id == UserSubscription.user_id)
-        .where(Lobby.id == lobby_id, Lobby.is_deleted.is_(False),
-               UserSubscription.plan_id == DEFAULT_SUBSCRIPTION_PLAN_ID,
-               UserSubscription.status == "active",
-               or_(UserSubscription.current_period_end.is_(None),
-                   UserSubscription.current_period_end > datetime.utcnow()))
-        .limit(1))
+async def owner_render_membership(session: AsyncSession, owner_id: int) -> bool:
+    subscription = await session.scalar(select(UserSubscription.id).where(
+        UserSubscription.user_id == owner_id, UserSubscription.plan_id == DEFAULT_SUBSCRIPTION_PLAN_ID,
+        UserSubscription.status == "active", or_(UserSubscription.current_period_end.is_(None),
+        UserSubscription.current_period_end > datetime.utcnow())).limit(1))
     return subscription is not None
+
+
+async def hosting_style(session, owner_id, value):
+    if value in ("remote", "dom", "screen", "ros", "raycast"):
+        return "remote"  # Also accept payloads from earlier dashboard versions.
+    if value != SERVER_MAP:
+        raise HTTPException(422, "Unknown lobby hosting option")
+    if not await owner_render_membership(session, owner_id):
+        raise HTTPException(402, RENDER_MEMBERSHIP_MESSAGE)
+    return SERVER_MAP
+
+
+async def can_render_lobby(session: AsyncSession, lobby_id: int) -> bool:
+    lobby = await session.get(Lobby, lobby_id)
+    return bool(lobby and not lobby.is_deleted and lobby.game_style == SERVER_MAP and
+                await owner_render_membership(session, lobby.owner_id))
 
 
 RENDER_MEMBERSHIP_MESSAGE = ("Server rendering requires the lobby owner's active On-Demand Membership. "
@@ -6392,6 +6405,9 @@ async def ensure_virtual_source(robot_id: str) -> bool:
                 )
                 return False
 
+            lobby = await session.get(Lobby, lobby_id)
+            if not lobby or lobby.game_style != SERVER_MAP:
+                return False
             if not await can_render_lobby(session, lobby_id):
                 raise HTTPException(status_code=402, detail=RENDER_MEMBERSHIP_MESSAGE)
 
@@ -7027,6 +7043,14 @@ async def prepare_database(max_attempts: int = 60, delay: int = 5) -> None:
                         existing_cols = {row[1] for row in cols_res.fetchall()}
                         if existing_cols and col_name not in existing_cols:
                             await conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN {col_name} {col_def}"))
+                # Previous desktop formats described what the host was running. Preserve
+                # existing subscribed server maps and move other legacy formats to remote.
+                await conn.execute(text("""UPDATE lobbies SET game_style='server_raycast', is_virtual=true
+                    WHERE game_style='raycast' AND owner_id IN (SELECT user_id FROM user_subscriptions
+                    WHERE plan_id='on_demand' AND status='active' AND
+                    (current_period_end IS NULL OR current_period_end > CURRENT_TIMESTAMP))"""))
+                await conn.execute(text("""UPDATE lobbies SET game_style='remote', is_virtual=false
+                    WHERE game_style IN ('raycast','dom','ros','screen') OR (game_style='remote' AND is_virtual=true)"""))
             logger.info("Database connection established after %s attempt(s)", attempt + 1)
             break
         except Exception as exc:  # pragma: no cover - startup diagnostics
@@ -7674,7 +7698,7 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
             async with AsyncSessionLocal() as session:
                 account = await get_current_user("Bearer " + auth["token"], session)
                 lobby = await settings_lobby(session, lobby_id, account.id)
-                if lobby.game_style != auth["style"] or lobby.game_style not in VIRTUAL_GAME_STYLES:
+                if lobby.game_style != "remote":
                     raise ValueError("Lobby type changed")
                 account_id = account.id
                 expires = jwt.decode(auth["token"], settings.secret_key, algorithms=[ALGORITHM])["exp"]
@@ -7687,6 +7711,10 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
     else:
         async with AsyncSessionLocal() as session:
             lobby_id = await require_internal_api_key(api_key or "", session)
+            lobby = await session.get(Lobby, lobby_id)
+            if not lobby or lobby.game_style != "remote":
+                await websocket.close(code=1008)
+                return
         await websocket.accept()
     peer = websocket.client or ("unknown", 0)
     # Use forwarded header if behind reverse proxy, else direct peer IP
@@ -7713,7 +7741,7 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
             await asyncio.sleep(5)
             async with AsyncSessionLocal() as session:
                 current = await session.get(Lobby, lobby_id)
-                if (_time.time() >= expires or not current or current.is_deleted or current.game_style != auth["style"] or
+                if (_time.time() >= expires or not current or current.is_deleted or current.game_style != "remote" or
                         await lobby_role(session, current, account_id) not in ("owner", "editor")):
                     await websocket.close(code=1008)
                     return
@@ -7724,7 +7752,7 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
             msg_type = message.get("type")
             if account_id is not None:
                 allowed = ({"register_virtual_host", "get_world_state", "cap", "webrtc_offer", "player_state", "register_virtual_players", "add_element", "update_element", "remove_element"}
-                           if auth["style"] == "raycast" else {"register_studio", "table_update"})
+                           | {"register_studio", "table_update"})
                 if msg_type not in allowed:
                     continue
             if msg_type == "register_robots":
@@ -7785,13 +7813,13 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                 await websocket.send_json({"type": "registered", "robots": robots})
                 logger.info("Bridge %s:%s registered robots: %s", peer[0], peer[1], robots)
             elif msg_type == "register_studio":
-                style = message.get("style")
+                presentation = message.get("presentation", "board")
                 async with AsyncSessionLocal() as session:
                     lobby = await session.get(Lobby, lobby_id)
-                    matches = lobby and not lobby.is_deleted and lobby.game_style == style
-                if style not in ("dom", "ros", "screen") or not matches:
-                    await websocket.send_json({"type": "studio_error", "detail": "Select the same lobby type in Edit Lobby and on this desktop."})
-                elif not await table_rooms.attach(lobby_id, websocket):
+                    matches = lobby and not lobby.is_deleted and lobby.game_style == "remote"
+                if presentation not in ("board", "screen") or not matches:
+                    await websocket.send_json({"type": "studio_error", "detail": "Choose a remote lobby for desktop hosting."})
+                elif not await table_rooms.attach(lobby_id, websocket, presentation):
                     await websocket.send_json({"type": "studio_error", "detail": "Another desktop is already hosting this lobby."})
                 else:
                     await websocket.send_json({"type": "studio_ready", "lobby_id": lobby_id})
@@ -7806,19 +7834,12 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                     if frame["type"] != "screen_frame" or (peer.channel and peer.channel.bufferedAmount < 100000):
                         table_rooms.send(peer, frame)
             elif msg_type == "register_virtual_host":
-                if message.get("style") == "raycast":
-                    async with AsyncSessionLocal() as session:
-                        map_lobby = await session.get(Lobby, lobby_id)
-                        if not map_lobby or map_lobby.game_style != "raycast":
-                            await websocket.send_json({"type":"studio_error","detail":"Select the lobby type configured in Edit Lobby."})
-                            continue
-                # Desktop virtual-lobby app registering as world_host role for this lobby
+                async with AsyncSessionLocal() as session:
+                    map_lobby = await session.get(Lobby, lobby_id)
+                    if not map_lobby or map_lobby.game_style != "remote":
+                        await websocket.send_json({"type":"studio_error","detail":"Choose a remote lobby for desktop hosting."})
+                        continue
                 render_video = message.get("render_video", True) is not False
-                if not render_video:
-                    async with AsyncSessionLocal() as session:
-                        if not await can_render_lobby(session, lobby_id):
-                            await websocket.send_json({"type":"studio_error", "detail":RENDER_MEMBERSHIP_MESSAGE})
-                            continue
                 async with command_ws_lock:
                     if not render_video:
                         world_editor_sockets.add(websocket)
@@ -7830,9 +7851,6 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                     if lobby_obj and not lobby_obj.is_deleted:
                         listeners = list(lobby_obj.game_listeners or [])
                         changed = False
-                        if not lobby_obj.is_virtual:
-                            lobby_obj.is_virtual = True
-                            changed = True
                         if "spawn_player" not in listeners:
                             listeners.append("spawn_player")
                             lobby_obj.game_listeners = listeners
@@ -7849,7 +7867,7 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                 await _sync_lobby_spawn_capability(
                     lobby_id,
                     True,
-                    is_virtual=True,
+                    is_virtual=False,
                     lobby_name=lobby_obj.name if lobby_obj else None,
                 )
                 capability_broker.attach_role(
@@ -7874,13 +7892,7 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                 for vp in vps:
                     if render_video and active_robot_streams.get(vp.namespace):
                         await websocket.send_json({"type": "start_stream", "robot": vp.namespace})
-                is_table = bool(lobby_obj and lobby_obj.game_style == "dom" and message.get("dom_host"))
-                hosting = await table_rooms.attach(lobby_id, websocket) if is_table else False
-                await websocket.send_json({"type": "registered_virtual_host" if render_video else "registered_virtual_editor", "lobby_id": lobby_id, "dom_host": hosting})
-                if hosting:
-                    for peer in list(table_rooms.peers.values()):
-                        if peer.lid == lobby_id and peer.channel:
-                            await table_rooms.host_event(peer, "sync")
+                await websocket.send_json({"type":"registered_virtual_host" if render_video else "registered_virtual_editor", "lobby_id":lobby_id})
                 logger.info("Desktop virtual host connected for lobby %s", lobby_id)
             elif msg_type == "attach_role":
                 # Generic role attachment (supports multi-agent obligation fulfillment, e.g. binaural_bot)
@@ -8076,7 +8088,7 @@ async def _handoff_virtual_players_to_server(lobby_id: int) -> None:
     try:
         async with AsyncSessionLocal() as session:
             lobby_obj = await session.get(Lobby, lobby_id)
-            if not lobby_obj or lobby_obj.is_deleted or not lobby_obj.is_virtual:
+            if not lobby_obj or lobby_obj.is_deleted:
                 return
             vp_res = await session.execute(
                 select(VirtualPlayer).where(
@@ -8090,7 +8102,7 @@ async def _handoff_virtual_players_to_server(lobby_id: int) -> None:
         return
 
     # Restore API-server raycast renderer proof when no desktop host owns sim/renderer
-    if lobby_cap_path(lobby_id, SIM_RENDERER) not in capability_broker.facts:
+    if eligible and lobby_cap_path(lobby_id, SIM_RENDERER) not in capability_broker.facts:
         capability_broker.emit_proof(
             lobby_cap_path(lobby_id, SIM_RENDERER),
             {
@@ -8372,8 +8384,7 @@ async def lobby_status_ws(websocket: WebSocket) -> None:
                     is_owner = lobby_obj.owner_id == user_id
                     if lobby_obj and not lobby_obj.is_deleted:
                         enabled = bool(
-                            lobby_obj.is_virtual
-                            and "spawn_player" in (lobby_obj.game_listeners or [])
+                            "spawn_player" in (lobby_obj.game_listeners or [])
                         )
                         _ensure_lobby_core_capabilities(
                             lobby_id,

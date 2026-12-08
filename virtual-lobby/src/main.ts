@@ -41,8 +41,6 @@ const pendingAddLocalIds: number[] = [];
 
 // UI elements
 const lobbyKeyInput = document.getElementById('lobby-key') as HTMLInputElement;
-const desktopVideo = document.getElementById('render-on-desktop') as HTMLInputElement;
-desktopVideo.checked = localStorage.getItem('studio-render-locally:'+origin) !== 'false';
 const connectBtn = document.getElementById('connect-btn') as HTMLButtonElement;
 const connectionStatus = document.getElementById('connection-status') as HTMLDivElement;
 const connectionLabel = document.getElementById('connection-label') as HTMLSpanElement;
@@ -371,15 +369,15 @@ function changeMode(){
   window.dispatchEvent(new Event('resize'));
 }
 by<HTMLSelectElement>('lobby-type').onchange=()=>{
-  const list=by<HTMLSelectElement>('lobbies');
-  const matching=Array.from(list.options).find(o=>o.dataset.mode===mode());
-  list.value=matching?.value || '';changeMode();
+  const id=by<HTMLSelectElement>('lobbies').value;
+  if(id)localStorage.setItem('studio-mode:'+origin+':'+id,mode());
+  changeMode();
 };
 setupAccount(changeMode);
 async function connectStudio(key:string,account:ReturnType<typeof login>){
   const ws=openHost(key,account);studioSocket=ws;
   return new Promise<void>((resolve,reject)=>{
-    ws.onopen=()=>ws.send(JSON.stringify({type:'register_studio',style:mode()}));
+    ws.onopen=()=>ws.send(JSON.stringify({type:'register_studio',presentation:mode()==='screen'?'screen':'board'}));
     ws.onmessage=event=>{
       if(studioSocket!==ws)return;
       const msg=JSON.parse(event.data);
@@ -468,9 +466,8 @@ connectBtn.addEventListener('click', async () => {
       },
     },account);
 
-    await apiClient.connect(desktopVideo.checked);
-    localStorage.setItem('studio-render-locally:'+origin, String(desktopVideo.checked));
-    if (desktopVideo.checked) cachedIceServers = await apiClient.fetchIceServers();
+    await apiClient.connect(true);
+    cachedIceServers = await apiClient.fetchIceServers();
 
     if(!account)localStorage.setItem(keyStore(),lobbyKey);
     updateConnectionUI(true);
@@ -490,7 +487,6 @@ function updateConnectionUI(connected: boolean) {
   by<HTMLSelectElement>('lobbies').disabled=connected;
   by<HTMLSelectElement>('environment').disabled=connected;
   by<HTMLFormElement>('signin').querySelector('button')!.disabled=connected;
-  desktopVideo.disabled = connected;
   connectionStatus.classList.toggle('connected', connected);
   connectionLabel.textContent = connected ? 'Connected' : 'Disconnected';
   connectBtn.textContent = connected ? 'Disconnect' : 'Connect';
@@ -562,7 +558,7 @@ function animate(now: number) {
   const dt = Math.min((now - lastFrameTime) / 1000, 0.1);
   lastFrameTime = now;
 
-  const moved = desktopVideo.checked && simulation.step(dt);
+  const moved = mode()==='raycast' && simulation.step(dt);
   if (moved) {
     editor.render();
   }

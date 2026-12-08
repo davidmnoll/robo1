@@ -40,3 +40,5 @@
 - [x] Connect to rosbridge or launch native ROS 2 without Docker. Verify topic discovery and a live message in the packaged macOS app.
 - [x] Share a screen or window and support individual control grants on a VNC source. Verify two Chrome guests can send mouse and keyboard input, then revoke one and stop sharing.
 - [x] Require the lobby owner's active On-Demand Membership for server-rendered map cameras. Keep desktop rendering available by default and stop gateway rendering when membership expires.
+
+- [x] Model desktop and robot hosts as remote lobbies. The desktop chooses its activity, and the gateway negotiates a board or screen presentation with viewers. Offer an explicitly server-hosted map only to subscribed owners and keep remote lobbies remote when their desktop disconnects.
