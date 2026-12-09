@@ -27,6 +27,7 @@ jobs:
           workspaces: device-cli
       - working-directory: device-cli
         run: |
+          cargo test --locked --release
           cargo build --locked --release
           target/release/robo1-device --help
           tar czf robo1-device.tgz -C target/release robo1-device

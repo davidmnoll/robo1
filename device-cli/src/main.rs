@@ -165,3 +165,12 @@ async fn main() -> Result<()> {
         Command::Listen(args)=>domain(args,true).await,
     }}=>result, _=tokio::signal::ctrl_c()=>Ok(())}
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn secure_gateway_has_a_tls_provider() {
+        // The WebSocket connector calls this on its first wss connection.
+        let _ = rustls::ClientConfig::builder();
+    }
+}
