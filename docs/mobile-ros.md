@@ -32,4 +32,12 @@ The project follows fos-mono's Tauri mobile pattern and generates platform proje
 
 - **Android** — `npm run tauri -- android build --debug --target aarch64 --apk --config src-tauri/tauri.mobile-dev.conf.json`. Install the debug APK on an ARM64 phone. The generated app requests the nearby-device permissions used by the BLE adapter and holds a Wi-Fi multicast lock while in the foreground.
 - **iOS simulator** — The **Mobile station hosts** workflow builds an unsigned arm64 simulator app. Unzip it and install it with `xcrun simctl install booted "Virtual Station.app"`.
-- **iPhone** — Configure your Apple development team, a signing certificate, and a provisioning profile for the app identifier. The generated project requests the multicast entitlement for ROS discovery. Apple must authorize that entitlement for physical devices. Run the generated project on the phone from Xcode after provisioning. [Apple multicast entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.networking.multicast)
+- **iPhone** — Configure your Apple development team, a signing certificate, and a provisioning profile for the app identifier. Set STATION_IOS_MULTICAST=1 during project generation to request the multicast entitlement for ROS discovery. Apple must authorize that entitlement for physical devices. Run the generated project on the phone from Xcode after provisioning. [Apple multicast entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.networking.multicast)
+
+## Store beta builds
+
+Both store identifiers are `app.robo1.app`. The **Store beta bundles** workflow builds an ARM64 Android release bundle and a physical iPhone archive against the dev gateway. Its initial iOS beta omits multicast and the embedded DDS node. Connecting to a rosbridge URL remains available. Set `STATION_IOS_MULTICAST=1` when generating an entitled iOS project after Apple approval.
+
+For Play upload signing, configure repository secrets `ANDROID_KEYSTORE_BASE64` (base64 of the upload keystore), `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` (same password for key and store). Back up the keystore and password in your credential manager. Upload the signed AAB in Play Console under Internal testing. Without signing the artifact is explicitly named `Virtual-Station-unsigned.aab`.
+
+For Apple cloud signing, configure `APPLE_TEAM_ID`, `APPLE_API_ISSUER`, `APPLE_API_KEY_ID`, and `APPLE_API_KEY_BASE64` (base64 of the App Store Connect .p8). The team must authorize the key to sign and distribute this app. With the secrets configured, CI exports an IPA. Manual dispatch with `upload_testflight` uploads it. Without credentials CI exports an unsigned device archive.
