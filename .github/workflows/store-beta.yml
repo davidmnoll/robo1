@@ -99,6 +99,8 @@ jobs:
             trap 'rm -f "$APPLE_API_KEY_PATH"' EXIT
             printf '%s' "$P8_BASE64" | base64 -D > "$APPLE_API_KEY_PATH"
             signing=(--export-method app-store-connect)
+          else
+            unset APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_PATH
           fi
           npm run tauri -- ios build --ci "${signing[@]}" --target aarch64 --build-number "$GITHUB_RUN_NUMBER"
           archive=$(find src-tauri/gen/apple -name '*.xcarchive' -print -quit)
