@@ -1,3 +1,4 @@
+import {setupDeviceNode} from './DeviceNode';
 import {invoke,isTauri} from './NativeRuntime';
 import {by} from './DesktopAccount';
 export function setupRos(changed:()=>void) {
@@ -15,7 +16,7 @@ export function setupRos(changed:()=>void) {
     generation++;socket?.close();socket=null;subscribed='';topic.replaceChildren();sample.textContent='';status.textContent='Disconnected';changed();
   }
   async function connect(address:string,retries=0){
-    disconnect();const version=generation;
+    await device.stop();disconnect();const version=generation;
     if(!/^wss?:\/\//i.test(address))throw Error('Enter a ws:// or wss:// rosbridge address.');
     for(let attempt=0;attempt<=retries && generation===version;attempt++){
       const ws=new WebSocket(address);socket=ws;
@@ -40,17 +41,24 @@ export function setupRos(changed:()=>void) {
       ws.onclose=()=>{if(socket===ws)disconnect();};status.textContent='Connected to '+address;refresh();return;
     }
   }
+  const device=setupDeviceNode(name=>{
+    disconnect();subscribed=name;topic.replaceChildren(new Option(name,name));topic.disabled=true;
+  },value=>{sample.textContent=value;changed();},()=>{
+    topic.disabled=false;disconnect();
+  });
   topic.onchange=subscribe;share.onchange=changed;by('ros-refresh').onclick=refresh;
   by('ros-connect').onclick=()=>connect(url.value.trim()).catch(e=>status.textContent=String(e));
   const start=by<HTMLButtonElement>('ros-local'),stop=by<HTMLButtonElement>('ros-stop');
-  start.hidden=!isTauri();start.onclick=async()=>{
+  start.hidden=true;
+  if(isTauri())void invoke<boolean>('mobile_host').then(mobile=>{start.hidden=mobile;});
+  start.onclick=async()=>{
     start.disabled=true;status.textContent='Preparing native ROS 2. The first launch downloads packages…';
     try{localPort=await invoke<number>('start_ros',{domain:Number(by<HTMLInputElement>('ros-domain').value)});
       stop.hidden=false;url.value='ws://127.0.0.1:'+localPort;await connect(url.value,45);
     }catch(e){status.textContent=String(e);}finally{start.disabled=false;}
   };
   stop.onclick=async()=>{try{await invoke('stop_ros');stop.hidden=true;disconnect();}catch(e){status.textContent=String(e);}};
-  return {disconnect,dispose(){disconnect();if(localPort)invoke('stop_ros').catch(console.warn);},frame:()=>({type:'snapshot',revision:0,nodes:[
+  return {disconnect(){void device.stop();disconnect();},dispose(){void device.stop();disconnect();if(localPort)invoke('stop_ros').catch(console.warn);},frame:()=>({type:'snapshot',revision:0,nodes:[
     {id:'topic',kind:'heading',group:'header',text:share.checked && subscribed ? subscribed:'No topic shared'},
     {id:'sample',kind:'text',group:'scores',text:share.checked?sample.textContent:''}
   ]})};

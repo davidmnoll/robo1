@@ -2,6 +2,7 @@ export function installDesktopHost({editing,token}){
   if(!window.stationDesktop)return {update(){},logout(){}};
   const by=id=>document.getElementById(id),panel=by('desktop-host'),toggle=by('host-toggle'),activity=by('host-activity'),status=by('host-status');
   const native=window.__TAURI_INTERNALS__,windows=new Map();
+  const mobile=native?native.invoke("mobile_host").catch(()=>false):Promise.resolve(false);
   const env=by('desktop-environment');
   env.hidden=!window.stationDesktop.developer;env.value=window.stationEnvironment;
   env.onchange=()=>{localStorage.setItem('studio-environment',env.value);location.reload();};
@@ -14,6 +15,11 @@ export function installDesktopHost({editing,token}){
     const version=++revision,station=editing();
     panel.hidden=!station?.can_edit_settings || station.game_style!=='remote';
     for(const [id,item] of windows)if(item.child.closed)windows.delete(id);
+    if(await mobile){
+      activity.value='ros';activity.hidden=true;
+      toggle.textContent='Start hosting';
+      return;
+    }
     const ids=native?await native.invoke('host_stations'):[...windows.keys()];
     if(version!==revision)return;
     const open=ids.includes(station?.id);
@@ -26,6 +32,11 @@ export function installDesktopHost({editing,token}){
     toggle.disabled=true;status.textContent='';
     try{
       const session={token:sessionToken,station:station.id,activity:activity.value};
+      if(await mobile){
+        sessionStorage.setItem('mobile-host-session',JSON.stringify({...session,activity:'ros'}));
+        location.assign('./host/index.html');
+        return;
+      }
       if(native)await native.invoke('open_host',{...session,name:station.name});
       else{
         const existing=windows.get(station.id)?.child;
@@ -40,7 +51,7 @@ export function installDesktopHost({editing,token}){
     }catch(e){status.textContent=String(e);}finally{toggle.disabled=false;}
   };
   function logout(){
-    if(native)native.invoke('close_hosts').catch(console.warn);
+    if(native)void mobile.then(isMobile=>{if(!isMobile)native.invoke('close_hosts').catch(console.warn);});
     for(const {child} of windows.values())child.close();
     windows.clear();
   }

@@ -486,13 +486,17 @@ async function toggleHost(session?:ReturnType<typeof login>) {
 }
 connectBtn.onclick=()=>toggleHost();
 async function startHostWindow(){
-  const session = isTauri()
+  const mobile=isTauri() && await invoke<boolean>('mobile_host');
+  const stored=mobile && sessionStorage.getItem('mobile-host-session');
+  if(mobile)sessionStorage.removeItem('mobile-host-session');
+  if(mobile && !stored){location.replace('../index.html');return;}
+  const session = stored ? JSON.parse(stored) : isTauri()
     ? await invoke<{token:string;station:number;activity:string}>('host_session')
     : await window.opener?.takeStationHost?.(window);
   if(!session)return;
   document.body.classList.add('embedded-host');
   by('host-window-bar').hidden=false;
-  by('end-host').onclick=()=>{stopHosting();ros.dispose();if(isTauri())void invoke('close_host');else window.close();};
+  by('end-host').onclick=()=>{stopHosting();ros.dispose();if(mobile)location.replace('../index.html');else if(isTauri())void invoke('close_host');else window.close();};
   by<HTMLSelectElement>('lobby-type').value=session.activity;changeMode();
   by('host-window-status').textContent='Connecting…';
   await toggleHost({token:session.token,lobby:session.station});

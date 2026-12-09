@@ -7,6 +7,10 @@ authors = ["Robot Gateway"]
 license = "MIT"
 repository = ""
 
+[lib]
+name = "virtual_station_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
 [build-dependencies]
 tauri-build = { version = "2.6", features = [] }
 
@@ -19,6 +23,8 @@ tauri-plugin-shell = "2.2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tokio = { version = "1", features = ["full"] }
-tokio-tungstenite = { version = "0.26", features = ["native-tls"] }
+tokio-tungstenite = { version = "0.26", features = ["handshake"], default-features = false }
 futures-util = "0.3"
 url = "2"
+ros2-client = "0.10.1"
+tauri-plugin-blec = "0.20"

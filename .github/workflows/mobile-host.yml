@@ -1,0 +1,58 @@
+name: Mobile station hosts
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev]
+    paths: ['virtual-lobby/**', '.github/workflows/mobile-host.yml']
+permissions:
+  contents: read
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: android
+            os: ubuntu-latest
+            target: aarch64-linux-android
+          - platform: ios
+            os: macos-26
+            target: aarch64-apple-ios-sim
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: virtual-lobby
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: virtual-lobby/src-tauri
+      - uses: actions/setup-java@v4
+        if: matrix.platform == 'android'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - if: matrix.platform == 'android'
+        run: echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+      - run: npm ci
+      - run: python3 scripts/mobile-init.py ${{ matrix.platform }}
+      - if: matrix.platform == 'android'
+        run: npm run tauri -- android build --ci --debug --target aarch64 --apk --config src-tauri/tauri.mobile-dev.conf.json
+      - if: matrix.platform == 'ios'
+        run: |
+          npm run tauri -- ios build --ci --debug --no-sign --archive-only --target aarch64-sim --config src-tauri/tauri.mobile-dev.conf.json
+          app=$(find src-tauri/gen/apple -path '*/Products/Applications/*.app' -print -quit)
+          ditto -c -k --keepParent "$app" station-simulator.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: station-${{ matrix.platform }}-dev
+          if-no-files-found: error
+          path: |
+            virtual-lobby/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+            virtual-lobby/station-simulator.zip

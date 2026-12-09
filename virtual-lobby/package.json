@@ -12,6 +12,7 @@
     "desktop:dev": "tauri build --config src-tauri/tauri.dev.conf.json"
   },
   "dependencies": {
+    "@mnlphlp/plugin-blec": "^0.20.0",
     "@novnc/novnc": "1.7.0",
     "@tauri-apps/api": "^2.5",
     "@tauri-apps/plugin-shell": "^2.2",
