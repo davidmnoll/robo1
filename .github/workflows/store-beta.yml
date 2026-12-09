@@ -38,6 +38,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+          components: ${{ matrix.platform == 'ios' && 'llvm-tools' || '' }}
       - name: Identify Apple toolchain for native dependency cache
         if: matrix.platform == 'ios'
         id: xcode
