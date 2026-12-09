@@ -1,0 +1,70 @@
+name: Store beta bundles
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev]
+    paths: ['.github/workflows/store-beta.yml']
+permissions:
+  contents: read
+env:
+  VITE_PROD_API_URL: https://136.112.250.36.sslip.io
+  VITE_PROD_WEB_URL: https://storage.googleapis.com/robo1-489405-dev-frontend/index.html
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: android
+            os: ubuntu-latest
+            target: aarch64-linux-android
+          - platform: ios
+            os: macos-26
+            target: aarch64-apple-ios
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: virtual-lobby
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: virtual-lobby/src-tauri
+      - uses: actions/setup-java@v4
+        if: matrix.platform == 'android'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - if: matrix.platform == 'android'
+        run: echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+      - run: npm ci
+      - run: python3 scripts/mobile-init.py ${{ matrix.platform }}
+      - if: matrix.platform == 'android'
+        run: |
+          npm run tauri -- android build --ci --aab --target aarch64
+          bundle=$(find src-tauri/gen/android -name '*.aab' -print -quit)
+          cp "$bundle" Virtual-Station.aab
+          unzip -p Virtual-Station.aab base/manifest/AndroidManifest.xml | strings | grep -Fx app.robo1
+      - if: matrix.platform == 'ios'
+        env:
+          VITE_DEVICE_NODE_DISABLED: '1'
+        run: |
+          npm run tauri -- ios build --ci --no-sign --archive-only --target aarch64 --build-number "$GITHUB_RUN_NUMBER"
+          archive=$(find src-tauri/gen/apple -name '*.xcarchive' -print -quit)
+          app=$(find "$archive/Products/Applications" -maxdepth 1 -name '*.app' -print -quit)
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = app.robo1.app
+          test "$(plutil -extract CFBundleSupportedPlatforms.0 raw "$app/Info.plist")" = iPhoneOS
+          ditto -c -k --keepParent "$archive" Virtual-Station.xcarchive.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: store-beta-${{ matrix.platform }}
+          if-no-files-found: error
+          path: |
+            virtual-lobby/Virtual-Station.aab
+            virtual-lobby/Virtual-Station.xcarchive.zip

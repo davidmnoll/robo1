@@ -8,7 +8,7 @@ export function setupDeviceNode(onStart:(name:string)=>void,onSample:(data:strin
   const status=by('ros-status'),bleStatus=by('ble-status');
   let running=false,version=0,timer:number|undefined,connection:BleConnection|undefined;
   let subscription:{id:string;service:string}|undefined;
-  controls.hidden=!isTauri();
+  controls.hidden=!isTauri() || import.meta.env.VITE_DEVICE_NODE_DISABLED==='1';
   async function stop(){
     version++;clearInterval(timer);timer=undefined;
     const wasRunning=running;

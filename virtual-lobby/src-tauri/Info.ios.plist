@@ -4,7 +4,11 @@
 <dict>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>Connect a selected Bluetooth sensor to the station ROS node.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Use your camera when you choose to share video in a station.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Discover ROS devices on shared Wi-Fi or a personal hotspot.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Use your microphone when you join station voice chat.</string>
 </dict>
 </plist>

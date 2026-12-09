@@ -1,4 +1,5 @@
 """Generate the Tauri mobile project and apply reproducible platform settings."""
+import os
 import plistlib
 import subprocess
 import sys
@@ -26,7 +27,10 @@ if platform == "ios":
     path, = (gen/"apple").glob("*/*.entitlements")
     with path.open("rb") as f:
         props = plistlib.load(f)
-    props["com.apple.developer.networking.multicast"] = True
+    if os.environ.get("STATION_IOS_MULTICAST", "0") == "1":
+        props["com.apple.developer.networking.multicast"] = True
+    else:
+        props.pop("com.apple.developer.networking.multicast", None)
     path.write_bytes(plistlib.dumps(props))
 else:
     src = gen/"android/app/src/main"
