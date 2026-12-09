@@ -50,7 +50,7 @@ jobs:
           npm run tauri -- android build --ci --aab --target aarch64
           bundle=$(find src-tauri/gen/android -name '*.aab' -print -quit)
           cp "$bundle" Virtual-Station.aab
-          unzip -p Virtual-Station.aab base/manifest/AndroidManifest.xml | strings | grep -Fx app.robo1
+          unzip -p Virtual-Station.aab base/manifest/AndroidManifest.xml | strings | grep -Fx app.robo1.app
       - if: matrix.platform == 'ios'
         env:
           VITE_DEVICE_NODE_DISABLED: '1'
