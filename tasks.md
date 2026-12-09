@@ -88,3 +88,8 @@
 - [ ] Verify multicast discovery over a physical phone hotspot and readings from a physical BLE peripheral on both platforms.
 - [x] Verify the phone-sized editor handoff and return path against a real gateway. Build CLI binaries for Linux ARM64, Linux x64, and Apple silicon.
 - [x] Connect the release CLI to the deployed dev gateway over TLS and verify both the initial and next device reading reach a browser rider.
+
+## Mobile store beta
+
+- [x] Build the first ARM64 Android release bundle locally for `app.robo1.app`, sign it with the dedicated Robo1 upload key, validate the bundle and signature, and configure GitHub Actions with the same key.
+- [ ] Upload version code 1000 to the Robo1 internal testing track and verify Play Console accepts it.
