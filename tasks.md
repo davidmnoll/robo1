@@ -93,3 +93,5 @@
 
 - [x] Build the first ARM64 Android release bundle locally for `app.robo1.app`, sign it with the dedicated Robo1 upload key, validate the bundle and signature, and configure GitHub Actions with the same key.
 - [ ] Upload version code 1000 to the Robo1 internal testing track and verify Play Console accepts it.
+- [x] Configure Apple signing and upload the first signed iPhone beta for `app.robo1.app` to TestFlight from GitHub Actions.
+- [ ] Update the iOS deployment target to at least 15 and build with the iOS 27 SDK before Apple's April 2027 upload deadline.
