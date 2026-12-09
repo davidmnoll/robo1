@@ -1,1 +1,8 @@
-{"identifier":"app.robo1.app"}
+{
+  "identifier": "app.robo1.app",
+  "bundle": {
+    "iOS": {
+      "minimumSystemVersion": "15.0"
+    }
+  }
+}

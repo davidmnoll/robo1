@@ -24,7 +24,7 @@ jobs:
             os: ubuntu-latest
             target: aarch64-linux-android
           - platform: ios
-            os: macos-26
+            os: xcode-27
             target: aarch64-apple-ios
     runs-on: ${{ matrix.os }}
     defaults:
@@ -107,6 +107,11 @@ jobs:
           app=$(find "$archive/Products/Applications" -maxdepth 1 -name '*.app' -print -quit)
           test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = app.robo1.app
           test "$(plutil -extract CFBundleSupportedPlatforms.0 raw "$app/Info.plist")" = iPhoneOS
+          minimum=$(plutil -extract MinimumOSVersion raw "$app/Info.plist")
+          sdk=$(plutil -extract DTSDKName raw "$app/Info.plist")
+          echo "Archived with $sdk for iOS $minimum and later"
+          [[ "$sdk" =~ ^iphoneos([0-9]+) && ${BASH_REMATCH[1]} -ge 27 ]]
+          [[ "${minimum%%.*}" -ge 15 ]]
           ditto -c -k --keepParent "$archive" Virtual-Station.xcarchive.zip
           if [[ -n "$P8_BASE64" ]]; then
             ipa=$(find src-tauri/gen/apple -name '*.ipa' -print -quit)
