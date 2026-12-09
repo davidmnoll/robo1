@@ -94,4 +94,11 @@
 - [x] Build the first ARM64 Android release bundle locally for `app.robo1.app`, sign it with the dedicated Robo1 upload key, validate the bundle and signature, and configure GitHub Actions with the same key.
 - [ ] Upload version code 1000 to the Robo1 internal testing track and verify Play Console accepts it.
 - [x] Configure Apple signing and upload the first signed iPhone beta for `app.robo1.app` to TestFlight from GitHub Actions.
-- [ ] Update the iOS deployment target to at least 15 and build with the iOS 27 SDK before Apple's April 2027 upload deadline.
+- [x] Upload iPhone build 0.1.0.15 to TestFlight with the iOS 27.1 SDK and iOS 15.0 deployment target. Verify both values in the archive before upload.
+- [x] Fix the login page's extra viewport-height scroll and verify the layout at 390 × 667 and 390 × 844 in Chrome.
+
+## First-time robot setup
+
+- [ ] Let the owner select a robot and pair over SSH. Verify a fingerprint from a setup QR code when available, or offer explicit first-use trust. Remember the host key and require re-pairing if it changes.
+- [ ] Use owner-provided credentials or an existing SSH key to read the running ROS service configuration. Suggest the domain, verify discovery with a participant or topic, and keep manual entry for ambiguous results.
+- [ ] Test on a freshly powered robot. Host a private station, join from a second account in a car, verify a changing sensor reading, and check recovery after locking and unlocking the phone.
