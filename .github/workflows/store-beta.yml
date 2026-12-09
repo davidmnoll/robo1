@@ -38,8 +38,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+      - name: Identify Apple toolchain for native dependency cache
+        if: matrix.platform == 'ios'
+        id: xcode
+        run: echo "build=$(xcodebuild -version | awk '/Build version/{print $3}')" >> "$GITHUB_OUTPUT"
       - uses: Swatinem/rust-cache@v2
         with:
+          key: ${{ steps.xcode.outputs.build }}
           workspaces: virtual-lobby/src-tauri
       - uses: actions/setup-java@v4
         if: matrix.platform == 'android'
