@@ -58,7 +58,7 @@ web:
 # Run local dashboard against cloud API
 cloud-web:
 	@echo "Starting Vite dev server pointing to cloud API..."
-	VITE_API_BASE_URL=https://34.42.43.54.sslip.io/api ./web/run.sh
+	VITE_API_BASE_URL=https://www.robo1.app/api ./web/run.sh
 
 controller:
 	$(ROS_SETUP) && python3 bots/turtlebot3/simple_controller.py
@@ -105,16 +105,11 @@ dev:
 	@if ! command -v tmux >/dev/null 2>&1; then \
 		echo "tmux required. Install with: sudo apt install tmux"; exit 1; \
 	fi
-	@DEV_IP=$$($(MAKE) -s --no-print-directory dev-ip); \
-	if [ -z "$$DEV_IP" ] || [ "$$DEV_IP" = "Dev VM not found. Run deployment first." ]; then \
-		echo "Error: Could not get dev VM IP. Is the dev environment deployed?"; \
-		exit 1; \
-	fi; \
-	tmux kill-session -t dev 2>/dev/null || true; \
+	@tmux kill-session -t dev 2>/dev/null || true; \
 	tmux new-session -d -s dev -n ros-bridge "cd $(CURDIR) && $(MAKE) dev-cloud-ros; read"; \
-	tmux new-window -t dev -n web "cd $(CURDIR) && VITE_API_BASE_URL=https://$$DEV_IP.sslip.io/api ./web/run.sh; read"; \
+	tmux new-window -t dev -n web "cd $(CURDIR) && VITE_API_BASE_URL=https://dev.robo1.app/api ./web/run.sh; read"; \
 	echo "Started tmux session 'dev' with [ros-bridge -> dev] [web -> dev]"; \
-	echo "Dev API: https://$$DEV_IP.sslip.io/api"; \
+	echo "Dev API: https://dev.robo1.app/api"; \
 	tmux attach -t dev
 
 # Run local api + ros-bridge + web (fully local stack)
@@ -177,7 +172,7 @@ cloud-ros:
 	docker run --rm --net=host \
 		-v $(CURDIR)/ros-bridge:/ros-bridge \
 		-e ROS_DOMAIN_ID=$(ROS_DOMAIN_ID) \
-		-e API_BASE_URL=https://34.42.43.54.sslip.io/api \
+		-e API_BASE_URL=https://www.robo1.app/api \
 		-e LOBBY_KEY=G-lV6Jrg0DW-m78AClMySQ \
 		ros-bridge-humble
 
@@ -276,13 +271,13 @@ sim-gui-bare:
 ifeq ($(OS),Windows_NT)
 	MSYS_NO_PATHCONV=1 wsl.exe -d Ubuntu-24.04 -e bash -c "\
 		export LOBBY_KEY=LPy6XgmZ_RayuekaA6CPsA; \
-		export API_BASE_URL=https://34.42.43.54.sslip.io/api; \
+		export API_BASE_URL=https://www.robo1.app/api; \
 		export ROS_VENV=/home/dmn/robo1-ros-venv; \
 		cd /mnt/c/Users/dmn32/main/code/project/robo1; \
 		python3 scripts/run_sim_gui_bare.py"
 else
 	LOBBY_KEY=LPy6XgmZ_RayuekaA6CPsA \
-	API_BASE_URL=https://34.42.43.54.sslip.io/api \
+	API_BASE_URL=https://www.robo1.app/api \
 	python3 scripts/run_sim_gui_bare.py
 endif
 
@@ -349,34 +344,24 @@ dev-status:
 		--command="echo '--- Docker containers ---' && sudo docker ps && echo '' && echo '--- API Health ---' && curl -s localhost:8080/api/health | head -c 200"
 
 dev-url:
-	@echo "https://storage.googleapis.com/$(DEV_FRONTEND_BUCKET)/index.html"
+	@echo "https://dev.robo1.app/"
 
 # Run local dashboard against dev API
 dev-cloud-web:
-	@DEV_IP=$$($(MAKE) -s --no-print-directory dev-ip); \
-	if [ -z "$$DEV_IP" ] || [ "$$DEV_IP" = "Dev VM not found. Run deployment first." ]; then \
-		echo "Error: Could not get dev VM IP. Is the dev environment deployed?"; \
-		exit 1; \
-	fi; \
-	echo "Starting Vite dev server pointing to dev API at https://$$DEV_IP.sslip.io..."; \
-	VITE_API_BASE_URL="https://$$DEV_IP.sslip.io/api" ./web/run.sh
+	@echo "Starting Vite dev server pointing to dev API at https://dev.robo1.app..."; \
+	VITE_API_BASE_URL="https://dev.robo1.app/api" ./web/run.sh
 
 # Run ros-bridge connected to dev API
 dev-cloud-ros:
-	@DEV_IP=$$($(MAKE) -s --no-print-directory dev-ip); \
-	if [ -z "$$DEV_IP" ] || [ "$$DEV_IP" = "Dev VM not found. Run deployment first." ]; then \
-		echo "Error: Could not get dev VM IP. Is the dev environment deployed?"; \
-		exit 1; \
-	fi; \
-	if ! docker image inspect ros-bridge-humble >/dev/null 2>&1; then \
+	@if ! docker image inspect ros-bridge-humble >/dev/null 2>&1; then \
 		echo "Building ros-bridge-humble image..."; \
 		$(MAKE) dev-ros-build; \
 	fi; \
-	echo "Starting ros-bridge connected to dev API at https://$$DEV_IP.sslip.io..."; \
+	echo "Starting ros-bridge connected to dev API at https://dev.robo1.app..."; \
 	docker run --rm --net=host \
 		-v $(CURDIR)/ros-bridge:/ros-bridge \
 		-e ROS_DOMAIN_ID=$(ROS_DOMAIN_ID) \
-		-e API_BASE_URL="https://$$DEV_IP.sslip.io/api" \
+		-e API_BASE_URL="https://dev.robo1.app/api" \
 		-e LOBBY_KEY=G-lV6Jrg0DW-m78AClMySQ \
 		ros-bridge-humble
 
@@ -411,7 +396,7 @@ virtual-lobby:
 virtual-lobby-dev:
 	@cd virtual-lobby && \
 	if [ ! -d node_modules ]; then npm install; fi && \
-	VITE_API_BASE_URL=https://136.112.250.36.sslip.io npm run tauri dev
+	VITE_API_BASE_URL=https://dev.robo1.app npm run tauri dev
 
 virtual-lobby-local:
 	@cd virtual-lobby && \

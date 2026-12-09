@@ -21,7 +21,7 @@ robo1-device listen --domain 0 --topic /robo1/device
 To host a station directly, supply the remote station key in the `ROBO1_STATION_KEY` environment variable. Pipe newline-delimited readings into the command. Each rider gets the last reading on arrival and subsequent updates. End-of-input preserves the last sample until you stop the host with Ctrl-C. A second host attempting to use an occupied station receives an error.
 
 ```sh
-your-sensor-command | robo1-device host --server https://136.112.250.36.sslip.io --name Temperature
+your-sensor-command | robo1-device host --server https://dev.robo1.app --name Temperature
 ```
 
 The input limit is 8192 bytes per line. Each station has one active host. To forward an existing string topic from a headless machine, pipe `robo1-device listen` into `robo1-device host`.

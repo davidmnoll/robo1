@@ -10,6 +10,7 @@ on:
       - 'api/**'
       - 'ros-bridge/**'
       - 'web/**'
+      - 'scripts/site/**'
   workflow_dispatch:
 
 env:
@@ -50,6 +51,7 @@ jobs:
               - '.github/workflows/terraform-dev.yml'
             web:
               - 'web/**'
+              - 'scripts/site/**'
 
       - name: Set change outputs
         id: results
@@ -197,7 +199,6 @@ jobs:
       - name: Deploy API container via SSH
         env:
           API_URL: ${{ steps.tf_outputs.outputs.api_url }}
-          FRONTEND_URL: ${{ steps.tf_outputs.outputs.frontend_url }}
           API_VM_NAME: ${{ steps.tf_outputs.outputs.api_vm_name }}
           API_VM_ZONE: ${{ steps.tf_outputs.outputs.api_vm_zone }}
           IMAGE: ${{ steps.ensure_image.outputs.api_image }}
@@ -214,13 +215,12 @@ jobs:
           set -euo pipefail
           echo "Syncing runtime secrets & deploying ${IMAGE} to ${API_VM_NAME} in ${API_VM_ZONE}..."
           TWITCH_CB="${TWITCH_REDIRECT_URI:-${API_URL%/}/api/streaming/oauth/twitch/callback}"
-          PUB_BASE="${FRONTEND_URL:-https://storage.googleapis.com/${DEV_FRONTEND_BUCKET}}"
           SECRETS_FILE=$(mktemp)
           chmod 600 "${SECRETS_FILE}"
           trap 'rm -f "${SECRETS_FILE}"' EXIT
           {
             printf 'BILLING_MODE=%s\n' "${BILLING_MODE}"
-            printf 'STRIPE_PUBLIC_BASE_URL=%s\n' "${PUB_BASE%/}/index.html"
+            printf 'STRIPE_PUBLIC_BASE_URL=%s\n' "https://dev.robo1.app"
             [ -n "${STRIPE_TEST_SECRET_KEY:-}" ] && printf 'STRIPE_TEST_SECRET_KEY=%s\n' "${STRIPE_TEST_SECRET_KEY}"
             [ -n "${STRIPE_TEST_PUBLISHABLE_KEY:-}" ] && printf 'STRIPE_TEST_PUBLISHABLE_KEY=%s\n' "${STRIPE_TEST_PUBLISHABLE_KEY}"
             [ -n "${STRIPE_TEST_WEBHOOK_SECRET:-}" ] && printf 'STRIPE_TEST_WEBHOOK_SECRET=%s\n' "${STRIPE_TEST_WEBHOOK_SECRET}"
@@ -271,7 +271,7 @@ jobs:
     needs:
       - changes
       - terraform
-    if: (needs.terraform.result == 'success' || needs.terraform.result == 'skipped') &&
+    if: always() && !cancelled() && (needs.terraform.result == 'success' || needs.terraform.result == 'skipped') &&
         (needs.changes.outputs.web == 'true' || needs.changes.outputs.api_or_tf == 'true' || github.event_name == 'workflow_dispatch')
     permissions:
       contents: read
@@ -290,54 +290,19 @@ jobs:
         with:
           project_id: ${{ env.PROJECT_ID }}
 
-      - name: Setup Terraform
-        uses: hashicorp/setup-terraform@v3
-        with:
-          terraform_version: 1.7.5
-          terraform_wrapper: false
-
-      - name: Fetch API URL
-        id: fetch_url
-        env:
-          TERRAFORM_OUTPUT_URL: ${{ needs.terraform.outputs.api_url }}
-        working-directory: ${{ env.TF_WORKING_DIR }}
-        run: |
-          set -euo pipefail
-          if [ -n "${TERRAFORM_OUTPUT_URL}" ]; then
-            echo "Using API URL from terraform job: ${TERRAFORM_OUTPUT_URL}"
-            echo "GATEWAY_URL=${TERRAFORM_OUTPUT_URL}" >> "${GITHUB_ENV}"
-            echo "gateway_url=${TERRAFORM_OUTPUT_URL}" >> "${GITHUB_OUTPUT}"
-            exit 0
-          fi
-          echo "Terraform job was skipped, fetching URL from state..."
-          terraform init -input=false -reconfigure -backend-config="prefix=env/dev" >/dev/null
-          GATEWAY_URL=$(terraform output -raw api_url)
-          echo "Fetched API URL from state: ${GATEWAY_URL}"
-          echo "GATEWAY_URL=${GATEWAY_URL}" >> "${GITHUB_ENV}"
-          echo "gateway_url=${GATEWAY_URL}" >> "${GITHUB_OUTPUT}"
-
       - name: Install dashboard dependencies
         working-directory: web
         run: npm ci
 
-      - name: Build dashboard for GCS
+      - name: Build dashboard
         working-directory: web
         env:
-          GATEWAY_URL: ${{ steps.fetch_url.outputs.gateway_url }}
-        run: |
-          set -euo pipefail
-          if [ -z "${GATEWAY_URL:-}" ]; then
-            echo "Gateway URL missing; cannot build dashboard" >&2
-            exit 1
-          fi
-          # Validate URL format
-          if [[ "${GATEWAY_URL}" != https://*.sslip.io ]]; then
-            echo "Warning: Gateway URL doesn't match expected format (https://*.sslip.io)"
-            echo "Got: ${GATEWAY_URL}"
-          fi
-          API_BASE="${GATEWAY_URL%/}/api"
-          echo "Building dashboard with API base: ${API_BASE}"
-          VITE_API_BASE_URL="${API_BASE}" npm run build
+          VITE_API_BASE_URL: https://dev.robo1.app/api
+          VITE_BASE_PATH: ./
+        run: npm run build
+
+      - name: Publish dashboard to dev.robo1.app
+        run: bash scripts/site/deploy.sh dev.robo1.app
 
       - name: Upload to GCS bucket
         run: |

@@ -10,6 +10,7 @@ on:
       - 'api/**'
       - 'ros-bridge/**'
       - 'web/**'
+      - 'scripts/site/**'
   workflow_dispatch:
 
 env:
@@ -49,6 +50,7 @@ jobs:
               - '.github/workflows/terraform.yml'
             web:
               - 'web/**'
+              - 'scripts/site/**'
 
       - name: Set change outputs
         id: results
@@ -202,7 +204,7 @@ jobs:
           API_VM_ZONE: ${{ steps.tf_outputs.outputs.api_vm_zone }}
           IMAGE: ${{ steps.ensure_image.outputs.api_image }}
           BILLING_MODE: ${{ env.PRODUCTION_BILLING_MODE }}
-          STRIPE_PUBLIC_BASE_URL: ${{ secrets.STRIPE_PUBLIC_BASE_URL || 'https://davidmnoll.github.io/robo1' }}
+          STRIPE_PUBLIC_BASE_URL: https://www.robo1.app
           STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
           STRIPE_PUBLISHABLE_KEY: ${{ secrets.STRIPE_PUBLISHABLE_KEY }}
           STRIPE_WEBHOOK_SECRET: ${{ secrets.STRIPE_WEBHOOK_SECRET }}
@@ -280,7 +282,7 @@ jobs:
     needs:
       - changes
       - terraform
-    if: github.ref == 'refs/heads/main' &&
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' &&
         (needs.terraform.result == 'success' || needs.terraform.result == 'skipped') &&
         (needs.changes.outputs.web == 'true' || needs.changes.outputs.api_or_tf == 'true' || github.event_name == 'workflow_dispatch')
     permissions:
@@ -290,8 +292,6 @@ jobs:
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
-    env:
-      GATEWAY_URL: ${{ needs.terraform.outputs.api_url }}
     concurrency:
       group: pages
       cancel-in-progress: true
@@ -305,25 +305,7 @@ jobs:
         with:
           credentials_json: ${{ secrets.GCP_TERRAFORM_TOKEN }}
 
-      - name: Setup Terraform
-        uses: hashicorp/setup-terraform@v3
-        with:
-          terraform_version: 1.7.5
-
-      - name: Fetch gateway URL
-        id: fetch_url
-        env:
-          TERRAFORM_OUTPUT_URL: ${{ needs.terraform.outputs.api_url }}
-        working-directory: ${{ env.TF_WORKING_DIR }}
-        run: |
-          set -euo pipefail
-          if [ -n "${TERRAFORM_OUTPUT_URL}" ]; then
-            echo "GATEWAY_URL=${TERRAFORM_OUTPUT_URL}" >> "${GITHUB_ENV}"
-            exit 0
-          fi
-          terraform init -input=false >/dev/null
-          GATEWAY_URL=$(terraform output -raw api_url)
-          echo "GATEWAY_URL=${GATEWAY_URL}" >> "${GITHUB_ENV}"
+      - uses: google-github-actions/setup-gcloud@v2
 
       - name: Install dashboard dependencies
         working-directory: web
@@ -332,19 +314,12 @@ jobs:
       - name: Build dashboard
         working-directory: web
         env:
-          GATEWAY_URL: ${{ env.GATEWAY_URL }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          if [ -z "${GATEWAY_URL:-}" ]; then
-            echo "Gateway URL missing; cannot build dashboard" >&2
-            exit 1
-          fi
-          API_BASE="${GATEWAY_URL%/}/api"
-          REPO_NAME="${GITHUB_REPOSITORY#*/}"
-          BASE_PATH="/${REPO_NAME}/"
-          echo "Building dashboard with API base ${API_BASE} and base path ${BASE_PATH}"
-          VITE_API_BASE_URL="${API_BASE}" VITE_BASE_PATH="${BASE_PATH}" npm run build
+          VITE_API_BASE_URL: https://www.robo1.app/api
+          VITE_BASE_PATH: ./
+        run: npm run build
+
+      - name: Publish dashboard to www.robo1.app
+        run: bash scripts/site/deploy.sh www.robo1.app
 
       - name: Prepare dashboard artifact
         run: |

@@ -102,3 +102,7 @@
 - [ ] Let the owner select a robot and pair over SSH. Verify a fingerprint from a setup QR code when available, or offer explicit first-use trust. Remember the host key and require re-pairing if it changes.
 - [ ] Use owner-provided credentials or an existing SSH key to read the running ROS service configuration. Suggest the domain, verify discovery with a participant or topic, and keep manual entry for ambiguous results.
 - [ ] Test on a freshly powered robot. Host a private station, join from a second account in a car, verify a changing sensor reading, and check recovery after locking and unlocking the phone.
+
+## Public domains
+
+- [x] Serve the production dashboard and API at `www.robo1.app` and development at `dev.robo1.app`. Use the respective dashboard origin for checkout and sign-in returns.

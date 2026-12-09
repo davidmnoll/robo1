@@ -5,7 +5,7 @@ services:
     environment:
       # - API_BASE_URL=${CLOUD_RUN_API_URL:?Set CLOUD_RUN_API_URL (App Engine base e.g. https://robot-gateway-.../api)}
       # - LOBBY_KEY=${CLOUD_RUN_LOBBY_KEY:?Set CLOUD_RUN_LOBBY_KEY to lobby access key}
-      - API_BASE_URL=https://34.42.43.54.sslip.io/api
+      - API_BASE_URL=https://www.robo1.app/api
       - LOBBY_KEY=0Qwnn2YcqcHpnB9YNcBcbw
 
   sim:
