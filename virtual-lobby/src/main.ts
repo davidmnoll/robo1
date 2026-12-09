@@ -59,7 +59,15 @@ const overviewBtn = document.getElementById('overview-btn') as HTMLButtonElement
 
 // Initialize editor and renderer
 const editor = new Editor2D(editorCanvas, worldState);
-const scene = new Scene3D(rendererCanvas, worldState);
+let scene: Scene3D | undefined;
+let animation = 0;
+function updateRenderer(){
+  cancelAnimationFrame(animation);
+  if(mode()!=='raycast')return;
+  scene ??= new Scene3D(rendererCanvas,worldState);
+  scene?.resize();
+  animation=requestAnimationFrame(animate);
+}
 
 // Persist player poses back to API while moving
 simulation.setPersistCallback((ns, x, y, z, yaw) => {
@@ -188,8 +196,8 @@ async function startPlayerStream(namespace: string) {
   canvas.height = STREAM_H;
 
   // Render an initial frame immediately so captureStream produces live video right away
-  scene.sync();
-  scene.renderPlayerView(namespace, canvas);
+  scene?.sync();
+  scene?.renderPlayerView(namespace, canvas);
 
   const stream = new VideoStream(
     namespace,
@@ -199,7 +207,7 @@ async function startPlayerStream(namespace: string) {
         if (data?.type === 'joy' && Array.isArray(data.axes)) {
           simulation.setCommandFromJoy(namespace, data.axes);
         } else if (data?.type === 'camera_ptz') {
-          scene.moveCamera(namespace, data.pan_delta, data.tilt_delta);
+          scene?.moveCamera(namespace, data.pan_delta, data.tilt_delta);
         }
       },
       onCapOpen: () => {
@@ -343,7 +351,7 @@ resetViewBtn.addEventListener('click', () => {
 });
 
 overviewBtn?.addEventListener('click', () => {
-  scene.setActivePlayer(null);
+  scene?.setActivePlayer(null);
   renderPlayersList();
 });
 
@@ -367,6 +375,7 @@ function changeMode(){
   by('studio-panel').hidden=mode()==='raycast';by('table-host').hidden=mode()!=='dom';
   by('ros-panel').hidden=mode()!=='ros';by('screen-panel').hidden=mode()!=='screen';
   lobbyKeyInput.value=localStorage.getItem(keyStore())||'';
+  updateRenderer();
   window.dispatchEvent(new Event('resize'));
 }
 by<HTMLSelectElement>('lobby-type').onchange=()=>{
@@ -462,7 +471,7 @@ async function toggleHost(session?:ReturnType<typeof login>) {
           worldState.replaceElementId(localId, elementId);
         }
       },
-      onCameraPose: (ns, pan, tilt) => scene.setCameraAngles(ns, pan, tilt),
+      onCameraPose: (ns, pan, tilt) => scene?.setCameraAngles(ns, pan, tilt),
       onDisconnect: () => {
         stopAllStreams();
         updateConnectionUI(false);
@@ -496,13 +505,13 @@ async function startHostWindow(){
   if(!session)return;
   document.body.classList.add('embedded-host');
   by('host-window-bar').hidden=false;
-  by('end-host').onclick=()=>{stopHosting();ros.dispose();if(mobile)location.replace('../index.html');else if(isTauri())void invoke('close_host');else window.close();};
+  by('end-host').onclick=async()=>{stopHosting();await ros.dispose();if(mobile)location.replace('../index.html');else if(isTauri())void invoke('close_host');else window.close();};
   by<HTMLSelectElement>('lobby-type').value=session.activity;changeMode();
   by('host-window-status').textContent='Connecting…';
   await toggleHost({token:session.token,lobby:session.station});
   if(!connectionStatus.classList.contains('connected'))by('host-window-status').textContent=by('account-status').textContent || 'Disconnected';
 }
-void startHostWindow().catch(error=>{by('account-status').textContent=String(error);});
+
 function updateConnectionUI(connected: boolean) {
   by<HTMLSelectElement>('lobby-type').disabled=connected;
   by<HTMLSelectElement>('lobbies').disabled=connected;
@@ -541,7 +550,7 @@ function renderPlayersList() {
     return;
   }
 
-  const previewNs = scene.getActivePlayer();
+  const previewNs = scene?.getActivePlayer();
   playersList.innerHTML = '';
 
   for (const player of worldState.players) {
@@ -561,10 +570,10 @@ function renderPlayersList() {
     `;
     item.title = 'Click to preview first-person view (click again for overview)';
     item.addEventListener('click', () => {
-      if (scene.getActivePlayer() === player.namespace) {
-        scene.setActivePlayer(null);
+      if (scene?.getActivePlayer() === player.namespace) {
+        scene?.setActivePlayer(null);
       } else {
-        scene.setActivePlayer(player.namespace);
+        scene?.setActivePlayer(player.namespace);
       }
       renderPlayersList();
     });
@@ -586,11 +595,11 @@ function animate(now: number) {
   }
 
   // Sync Three.js scene once per frame
-  scene.sync();
+  scene?.sync();
 
   // Render each active streaming player's first-person view to its offscreen canvas
   for (const [ns, stream] of activeStreams) {
-    scene.renderPlayerView(ns, stream.canvas);
+    scene?.renderPlayerView(ns, stream.canvas);
   }
 
   // Periodically send telemetry for streaming players
@@ -614,20 +623,19 @@ function animate(now: number) {
   }
 
   // Render preview window (overview or selected player first-person)
-  scene.renderPreview();
+  scene?.renderPreview();
 
-  requestAnimationFrame(animate);
+  animation=requestAnimationFrame(animate);
 }
 
 // Handle window resize
 window.addEventListener('resize', () => {
   editor.resize();
-  scene.resize();
+  scene?.resize();
 });
 
 // Initialize
 editor.resize();
-scene.resize();
-requestAnimationFrame(animate);
+void startHostWindow().catch(error=>{by('account-status').textContent=String(error);}).finally(updateRenderer);
 
 console.log('Virtual Station initialized');

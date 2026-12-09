@@ -1,0 +1,36 @@
+name: Device CLI
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev]
+    paths: ['device-cli/**', '.github/workflows/device-cli.yml']
+permissions:
+  contents: read
+jobs:
+  binary:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04-arm
+            arch: linux-arm64
+          - os: ubuntu-latest
+            arch: linux-x64
+          - os: macos-26
+            arch: macos-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: device-cli
+      - working-directory: device-cli
+        run: |
+          cargo build --locked --release
+          target/release/robo1-device --help
+          tar czf robo1-device.tgz -C target/release robo1-device
+      - uses: actions/upload-artifact@v4
+        with:
+          name: robo1-device-${{ matrix.arch }}
+          path: device-cli/robo1-device.tgz

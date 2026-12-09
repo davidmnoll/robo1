@@ -78,3 +78,11 @@
 - [x] Support consent-based Robo1 game sign-in with PKCE, scoped game identities, car visits, and role lookup.
 - [x] Verify two-rider contention, browser session reuse, shared room launch, one-time code exchange, and role release in Chrome.
 - [x] Verify the packaged macOS client opens the car's room in the default browser. Hide robot controls on website stations.
+
+## Mobile ROS hosts and device CLI
+
+- [x] Open the native ROS host from the remote station editor on iOS and Android. Keep the gateway connection independent of local DDS discovery.
+- [x] Add an embedded ROS 2 publisher/subscriber for Wi-Fi and hotspot networks and a BLE notification adapter for mobile and desktop.
+- [x] Add a standalone device CLI for ROS publishing, listening, and direct server hosting. Verify communication between native ROS participants and live readings in a Chrome rider session.
+- [ ] Verify the iOS simulator and Android dev packages.
+- [ ] Verify multicast discovery over a physical phone hotspot and readings from a physical BLE peripheral on both platforms.

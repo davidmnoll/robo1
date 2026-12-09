@@ -58,7 +58,7 @@ export function setupRos(changed:()=>void) {
     }catch(e){status.textContent=String(e);}finally{start.disabled=false;}
   };
   stop.onclick=async()=>{try{await invoke('stop_ros');stop.hidden=true;disconnect();}catch(e){status.textContent=String(e);}};
-  return {disconnect(){void device.stop();disconnect();},dispose(){void device.stop();disconnect();if(localPort)invoke('stop_ros').catch(console.warn);},frame:()=>({type:'snapshot',revision:0,nodes:[
+  return {disconnect(){void device.stop();disconnect();},async dispose(){await device.stop();disconnect();if(localPort)await invoke('stop_ros').catch(console.warn);},frame:()=>({type:'snapshot',revision:0,nodes:[
     {id:'topic',kind:'heading',group:'header',text:share.checked && subscribed ? subscribed:'No topic shared'},
     {id:'sample',kind:'text',group:'scores',text:share.checked?sample.textContent:''}
   ]})};

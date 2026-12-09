@@ -47,7 +47,8 @@ jobs:
       - if: matrix.platform == 'ios'
         run: |
           npm run tauri -- ios build --ci --debug --no-sign --archive-only --target aarch64-sim --config src-tauri/tauri.mobile-dev.conf.json
-          app=$(find src-tauri/gen/apple -path '*/Products/Applications/*.app' -print -quit)
+          app=$(find src-tauri/gen/apple -type d -name 'Virtual Station.app' -print -quit)
+          test -n "$app"
           ditto -c -k --keepParent "$app" station-simulator.zip
       - uses: actions/upload-artifact@v4
         with:

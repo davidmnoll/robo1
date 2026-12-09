@@ -1,0 +1,35 @@
+# Mobile ROS station hosts
+
+Sign in, edit a remote station you own or can edit, and choose **Start hosting**. The mobile app opens one foreground ROS host. Keep the host view open while riders visit. **End hosting** returns to the dashboard. Dev builds include the environment picker. Hosting and rider access use the same station permissions as the desktop client.
+
+## Connect a device
+
+- **Shared Wi-Fi or hotspot** — Join the phone and device to the same network, or turn on Personal Hotspot / Mobile Hotspot in phone settings and join it from the device. Choose the same ROS domain and topic on both endpoints. Tap **Start device node**. The embedded ROS 2 participant publishes and subscribes to `std_msgs/msg/String`. The default is domain 0 and topic `/robo1/device`. Discovery requires network interfaces that pass DDS multicast and allow peer traffic. Internet access is separately required for hosting on the gateway.
+- **Bluetooth LE** — Start the device node, open **Bluetooth sensor**, scan, select a peripheral, and connect. Pick a notification or indication characteristic and tap **Read notifications**. The node publishes each GATT payload as a JSON string with its characteristic UUID and byte array. Device-specific units and decoding belong to the sensor integration. The desktop host supports this same flow.
+- **Existing ROS systems** — Use the rosbridge URL in the editor to discover other message types, subscribe, and inspect a sample. Full desktop ROS launch remains available on desktop. Local HTTP and WebSocket support from a WebView varies with platform transport policy. A TLS-enabled rosbridge endpoint avoids this constraint.
+- **Share with riders** — Select **Share selected topic with station**. Riders see the latest sample through the existing station connection. Device-node data stays on the ROS domain until sharing is enabled. The domain itself is accessible to its network peers.
+
+## Headless devices
+
+Download a binary from the **Device CLI** workflow artifacts or run `cargo install --locked --path device-cli`. The binary includes its ROS 2 client. On the same LAN as the phone, with the device node already listening:
+
+```sh
+printf '%s\n' '{"temperature_c":22.4}' | robo1-device publish --domain 0
+robo1-device listen --domain 0 --topic /robo1/device
+```
+
+To host a station directly, supply the remote station key in the `ROBO1_STATION_KEY` environment variable. Pipe newline-delimited readings into the command. Each rider gets the last reading on arrival and subsequent updates. End-of-input preserves the last sample until you stop the host with Ctrl-C. A second host attempting to use an occupied station receives an error.
+
+```sh
+your-sensor-command | robo1-device host --server https://136.112.250.36.sslip.io --name Temperature
+```
+
+The input limit is 8192 bytes per line. Each station has one active host. To forward an existing string topic from a headless machine, pipe `robo1-device listen` into `robo1-device host`.
+
+## Build and install
+
+The project follows fos-mono's Tauri mobile pattern and generates platform projects before building. From `virtual-lobby`, run `npm ci`, then `python3 scripts/mobile-init.py android` or `python3 scripts/mobile-init.py ios`. Use the Tauri Android SDK/NDK toolchain or Xcode with CocoaPods. [Reference project](https://github.com/fosforescent/fos-mono/tree/eee153e/desktop)
+
+- **Android** — `npm run tauri -- android build --debug --target aarch64 --apk --config src-tauri/tauri.mobile-dev.conf.json`. Install the debug APK on an ARM64 phone. The generated app requests the nearby-device permissions used by the BLE adapter and holds a Wi-Fi multicast lock while in the foreground.
+- **iOS simulator** — The **Mobile station hosts** workflow builds an unsigned arm64 simulator app. Unzip it and install it with `xcrun simctl install booted "Virtual Station.app"`.
+- **iPhone** — Configure your Apple development team, a signing certificate, and a provisioning profile for the app identifier. The generated project requests the multicast entitlement for ROS discovery. Apple must authorize that entitlement for physical devices. Run the generated project on the phone from Xcode after provisioning. [Apple multicast entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.networking.multicast)

@@ -67,6 +67,18 @@ pub async fn device_start(
     domain: u16,
     topic: String,
 ) -> Result<(), String> {
+    let device = tauri::async_runtime::spawn_blocking(move || open(domain, &topic))
+        .await
+        .map_err(|e| e.to_string())??;
+    devices
+        .0
+        .lock()
+        .unwrap()
+        .insert(window.label().into(), device);
+    Ok(())
+}
+
+fn open(domain: u16, topic: &str) -> Result<Device, String> {
     if domain > 101 || !topic.starts_with('/') || topic.len() > 200 {
         return Err("Choose a domain from 0–101 and an absolute ROS topic.".into());
     }
@@ -116,13 +128,34 @@ pub async fn device_start(
         }
         drop(node);
     });
-    devices.0.lock().unwrap().insert(
-        window.label().into(),
-        Device {
-            publisher: tx,
-            sample,
-            worker,
-        },
-    );
-    Ok(())
+    Ok(Device {
+        publisher: tx,
+        sample,
+        worker,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn device_nodes_exchange_notifications_over_dds() {
+        let sender = open(75, "/robo1/fixture").unwrap();
+        let receiver = open(75, "/robo1/fixture").unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(25), async {
+            loop {
+                sender
+                    .publisher
+                    .send("sensor reading".into())
+                    .await
+                    .unwrap();
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                if receiver.sample.lock().unwrap().as_deref() == Some("sensor reading") {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+    }
 }
