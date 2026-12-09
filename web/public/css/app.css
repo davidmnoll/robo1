@@ -4,7 +4,9 @@
 }
 body {
   margin: 0;
+  box-sizing: border-box;
   min-height: 100vh;
+  min-height: 100dvh;
   background: radial-gradient(circle at top, #1b1f2b, #0d1117 55%);
   color: #f8fafc;
   padding: 2rem 1rem 4rem;
@@ -1112,8 +1114,8 @@ input, textarea, select {
 .vent { inset: 64% 22% 14%; border-radius: 5px; background: repeating-linear-gradient(0deg, #284a40 0 3px, #8cb89f 4px 5px); }
 @media (max-width: 640px) {
   #account-card:not([hidden]) { grid-template-columns: 1fr; max-width: 27rem; margin: .5rem auto; }
-  .rover-print { height: 9rem; }
-  .rover-orbit { width: 8rem; }
+  .rover-print { height: clamp(5rem, calc(100vh - 36rem), 9rem); }
+  .rover-orbit { width: auto; height: 85%; }
   #auth-form { padding: 1.5rem; }
 }
 
