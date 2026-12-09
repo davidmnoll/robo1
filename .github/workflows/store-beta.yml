@@ -49,7 +49,9 @@ jobs:
       - if: matrix.platform == 'android'
         run: echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
       - run: npm ci
-      - run: python3 scripts/mobile-init.py ${{ matrix.platform }}
+      - run: |
+          if [[ -z "$APPLE_DEVELOPMENT_TEAM" ]]; then unset APPLE_DEVELOPMENT_TEAM; fi
+          python3 scripts/mobile-init.py ${{ matrix.platform }}
         env:
           APPLE_DEVELOPMENT_TEAM: ${{ matrix.platform == 'ios' && secrets.APPLE_TEAM_ID || '' }}
       - if: matrix.platform == 'android'
@@ -59,7 +61,7 @@ jobs:
           bundle=$(find src-tauri/gen/android -name '*.aab' -print -quit)
           cp "$bundle" Virtual-Station.aab
           unzip -p Virtual-Station.aab base/manifest/AndroidManifest.xml > "$RUNNER_TEMP/android-manifest.pb"
-          strings "$RUNNER_TEMP/android-manifest.pb" | grep -Fx app.robo1.app
+          python3 -c 'import pathlib, sys; assert b"\x0dapp.robo1.app" in pathlib.Path(sys.argv[1]).read_bytes()' "$RUNNER_TEMP/android-manifest.pb"
       - name: Sign Google Play bundle
         if: matrix.platform == 'android'
         env:
@@ -87,6 +89,7 @@ jobs:
           P8_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
           UPLOAD: ${{ inputs.upload_testflight }}
         run: |
+          if [[ -z "$APPLE_DEVELOPMENT_TEAM" ]]; then unset APPLE_DEVELOPMENT_TEAM; fi
           signing=(--no-sign --archive-only)
           if [[ -n "$APPLE_API_KEY$APPLE_API_ISSUER$P8_BASE64" || "$UPLOAD" == "true" ]]; then
             : "${APPLE_DEVELOPMENT_TEAM:?missing team}" "${APPLE_API_KEY:?missing key ID}" "${APPLE_API_ISSUER:?missing issuer}" "${P8_BASE64:?missing API key}"
