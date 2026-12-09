@@ -12,8 +12,8 @@ on:
 permissions:
   contents: read
 env:
-  VITE_PROD_API_URL: https://136.112.250.36.sslip.io
-  VITE_PROD_WEB_URL: https://storage.googleapis.com/robo1-489405-dev-frontend/index.html
+  VITE_PROD_API_URL: https://dev.robo1.app
+  VITE_PROD_WEB_URL: https://dev.robo1.app/
 jobs:
   build:
     strategy:

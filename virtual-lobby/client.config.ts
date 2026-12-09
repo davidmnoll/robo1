@@ -8,13 +8,13 @@ const dashboard=resolve(studio,'../web/public');
 export default defineConfig(({mode,command})=>{
   const env=loadEnv(mode,studio,'VITE_');
   const endpoints={
-    prod:env.VITE_PROD_API_URL || 'https://34.42.43.54.sslip.io',
-    dev:env.VITE_DEV_API_URL || 'https://136.112.250.36.sslip.io',
+    prod:env.VITE_PROD_API_URL || 'https://www.robo1.app',
+    dev:env.VITE_DEV_API_URL || 'https://dev.robo1.app',
     local:env.VITE_LOCAL_API_URL || 'http://localhost:8080',
   };
   const webUrls={
-    prod:env.VITE_PROD_WEB_URL || 'https://davidmnoll.github.io/robo1/',
-    dev:env.VITE_DEV_WEB_URL || 'https://storage.googleapis.com/robo1-489405-dev-frontend/index.html',
+    prod:env.VITE_PROD_WEB_URL || 'https://www.robo1.app/',
+    dev:env.VITE_DEV_WEB_URL || 'https://dev.robo1.app/',
     local:env.VITE_LOCAL_WEB_URL || 'http://localhost:4173/',
   };
   const developer=mode==='studio-dev' || command==='serve';

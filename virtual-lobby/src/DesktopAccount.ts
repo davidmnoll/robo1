@@ -1,8 +1,8 @@
 export const by = <T extends HTMLElement=HTMLElement>(id:string) => document.getElementById(id) as T;
 export const mode = () => by<HTMLSelectElement>('lobby-type').value;
 const destinations:Record<string,string> = {
-  prod:import.meta.env.VITE_PROD_API_URL || 'https://34.42.43.54.sslip.io',
-  dev:import.meta.env.VITE_DEV_API_URL || 'https://136.112.250.36.sslip.io',
+  prod:import.meta.env.VITE_PROD_API_URL || 'https://www.robo1.app',
+  dev:import.meta.env.VITE_DEV_API_URL || 'https://dev.robo1.app',
   local:import.meta.env.VITE_LOCAL_API_URL || 'http://localhost:8080',
 };
 const developer = import.meta.env.MODE === 'studio-dev' || import.meta.env.DEV;
