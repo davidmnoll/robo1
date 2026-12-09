@@ -9,7 +9,7 @@ import secrets
 import struct
 import time as _time
 import urllib.parse
-from collections import defaultdict
+from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 from fractions import Fraction
 from enum import Enum
@@ -17,8 +17,10 @@ from typing import Annotated, Any, Dict, Literal, Optional, Set, TypeVar
 
 import numpy as np
 from aiortc import AudioStreamTrack, MediaStreamTrack, RTCDataChannel, RTCPeerConnection, RTCSessionDescription
+from aiortc.sdp import SessionDescription
+from aiortc.mediastreams import MediaStreamError
 from aiortc.contrib.media import MediaBlackhole, MediaRelay
-from av import AudioFrame
+from av import AudioFrame, AudioResampler
 
 from app.billing import (
     BILLING_DIMENSIONS,
@@ -456,10 +458,21 @@ def _on_audio_routes_changed(lobby_id: int, active_routes: Dict[str, dict]) -> N
         entry["routes"].append(route)
         if cons.startswith(pilot_prefix):
             entry["to_group"] = True
+            entry.setdefault("listeners", set()).add(cons[len(pilot_prefix):-len("/audio/consume")])
         elif cons.startswith(bot_prefix):
             entry["to_robot"] = True
 
+    for inst, previous in list(user_audio_routing.items()):
+        if previous.get("lobby_id") == lobby_id and inst not in next_routing:
+            del user_audio_routing[inst]
+            for relay in browser_audio_relay_tracks.values():
+                relay.remove_source(inst)
+
     for inst, routing in next_routing.items():
+        routing["lobby_id"] = lobby_id
+        if user_audio_routing.get(inst, {}).get("to_robot") and not routing["to_robot"]:
+            for relay in browser_audio_relay_tracks.values():
+                relay.remove_source(inst)
         user_audio_routing[inst] = routing
 
 
@@ -908,125 +921,50 @@ class AudioLoggingTrack(AudioStreamTrack):
 
 
 class BrowserAudioRelayTrack(AudioStreamTrack):
-    """Relay track that receives audio from browser and sends to ros-bridge.
+    """Paced 48 kHz robot speaker mix, with a bounded jitter buffer per rider."""
 
-    This track is added to Hop 1 (API -> ros-bridge) to send browser audio.
-    Audio frames are pushed from Hop 2 when browser sends mic data.
-    Splits incoming frames into 20ms chunks (960 samples) for Opus compatibility.
-    """
+    SAMPLES_PER_FRAME = 960
 
-    kind = "audio"
-    SAMPLES_PER_FRAME = 960  # 20ms at 48kHz - required for Opus
-
-    def __init__(self, robot_id: str, sample_rate: int = 48000, channels: int = 1) -> None:
+    def __init__(self, robot_id: str) -> None:
         super().__init__()
         self.robot_id = robot_id
-        self.sample_rate = sample_rate
-        self.channels = channels
-        self._queue: asyncio.Queue = asyncio.Queue(maxsize=100)
+        self._queues: dict[str, deque] = {}
+        self._resamplers: dict[str, AudioResampler] = {}
         self._pts = 0
-        self._running = True
+        self._deadline = 0.0
         self._push_count = 0
-        self._recv_count = 0
-        self._buffer = np.array([], dtype=np.int16)  # Buffer for splitting frames
 
-    def push_frame(self, frame: AudioFrame) -> None:
-        """Push an audio frame to the relay queue (called from Hop 2 track handler).
+    def remove_source(self, user_key: str) -> None:
+        self._queues.pop(user_key, None)
+        self._resamplers.pop(user_key, None)
 
-        Normalizes frame to mono 48kHz s16 format and splits into 20ms chunks.
-        """
-        try:
-            # Convert frame to numpy
-            arr = frame.to_ndarray()  # shape depends on format
-
-            self._push_count += 1
-            # Log RMS for first few frames and periodically
-            if self._push_count <= 5 or self._push_count % 100 == 0:
-                rms = np.sqrt(np.mean(arr.astype(np.float32)**2))
-                logger.info("BrowserAudioRelay push_frame %d for %s: shape=%s, dtype=%s, rms=%.1f, min=%d, max=%d, frame.samples=%d",
-                            self._push_count, self.robot_id, arr.shape, arr.dtype, rms, arr.min(), arr.max(), frame.samples)
-
-            # Handle different audio formats
-            # aiortc AudioFrame.to_ndarray() can return different formats:
-            # - (2, N): planar stereo - 2 channels, N samples each
-            # - (1, N): mono - 1 channel, N samples
-            # - (1, N*2): interleaved stereo - 1 row with L,R,L,R,... samples
-            # - (N,): 1D mono array
-            if len(arr.shape) == 1:
-                # Already 1D mono audio
-                samples = arr.astype(np.int16)
-            elif arr.shape[0] == 2:
-                # Planar stereo (2, N): take left channel
-                samples = arr[0].astype(np.int16)
-            elif arr.shape[0] == 1 and arr.shape[1] > frame.samples:
-                # Interleaved stereo (1, N*2): extract left channel (every other sample)
-                samples = arr.flatten()[::2].astype(np.int16)
-            else:
-                # Mono (1, N) or unknown - flatten
-                samples = arr.flatten().astype(np.int16)
-
-            self._buffer = np.concatenate([self._buffer, samples])
-
-            # Split buffer into 20ms chunks (960 samples)
-            while len(self._buffer) >= self.SAMPLES_PER_FRAME:
-                chunk = self._buffer[:self.SAMPLES_PER_FRAME]
-                self._buffer = self._buffer[self.SAMPLES_PER_FRAME:]
-
-                # Create interleaved stereo to work around Opus sample duplication
-                # PyAV packed stereo expects shape (1, samples*2) with L,R,L,R pattern
-                chunk_interleaved = np.empty(len(chunk) * 2, dtype=np.int16)
-                chunk_interleaved[0::2] = chunk  # Left channel
-                chunk_interleaved[1::2] = chunk  # Right channel (same data)
-                audio_frame = AudioFrame.from_ndarray(
-                    chunk_interleaved.reshape(1, -1), format="s16", layout="stereo"
-                )
-                audio_frame.sample_rate = self.sample_rate
-
-                try:
-                    self._queue.put_nowait(audio_frame)
-                except asyncio.QueueFull:
-                    # Drop oldest frame if queue is full
-                    try:
-                        self._queue.get_nowait()
-                        self._queue.put_nowait(audio_frame)
-                    except (asyncio.QueueEmpty, asyncio.QueueFull):
-                        pass
-        except Exception as e:
-            logger.warning("BrowserAudioRelay push_frame error for %s: %s", self.robot_id, e)
+    def push_frame(self, user_key: str, frame: AudioFrame) -> None:
+        if user_key not in self._queues:
+            self._queues[user_key] = deque(maxlen=4)
+            self._resamplers[user_key] = AudioResampler(
+                format="s16", layout="mono", rate=48000, frame_size=self.SAMPLES_PER_FRAME
+            )
+        for chunk in self._resamplers[user_key].resample(frame):
+            self._queues[user_key].append(chunk.to_ndarray()[0])
+        self._push_count += 1
 
     async def recv(self) -> AudioFrame:
-        """Receive the next audio frame to send to ros-bridge."""
-        while self._running:
-            try:
-                frame = await asyncio.wait_for(self._queue.get(), timeout=0.1)
-                # Update pts for proper timing
-                frame.pts = self._pts
-                self._pts += frame.samples
-
-                self._recv_count += 1
-                # Log RMS for first few frames and periodically
-                if self._recv_count <= 5 or self._recv_count % 100 == 0:
-                    try:
-                        arr = frame.to_ndarray()
-                        rms = np.sqrt(np.mean(arr.astype(np.float32)**2))
-                        logger.info("BrowserAudioRelay recv %d for %s: rms=%.1f, samples=%d, shape=%s, qsize=%d",
-                                    self._recv_count, self.robot_id, rms, frame.samples, arr.shape, self._queue.qsize())
-                    except Exception as e:
-                        logger.warning("BrowserAudioRelay recv logging error: %s", e)
-
-                return frame
-            except asyncio.TimeoutError:
-                # Generate silence in stereo to match push_frame format
-                silence = np.zeros(1920, dtype=np.int16)  # 20ms stereo at 48kHz (interleaved)
-                frame = AudioFrame.from_ndarray(silence.reshape(1, -1), format="s16", layout="stereo")
-                frame.sample_rate = self.sample_rate
-                frame.pts = self._pts
-                self._pts += frame.samples
-                return frame
+        loop = asyncio.get_running_loop()
+        period = self.SAMPLES_PER_FRAME / 48000
+        self._deadline = max(self._deadline + period, loop.time())
+        await asyncio.sleep(max(0, self._deadline - loop.time()))
+        chunks = [queue.popleft() for queue in self._queues.values() if queue]
+        mixed = np.mean(chunks, axis=0).astype(np.int16) if chunks else np.zeros(self.SAMPLES_PER_FRAME, dtype=np.int16)
+        frame = AudioFrame.from_ndarray(mixed.reshape(1, -1), format="s16", layout="mono")
+        frame.sample_rate = 48000
+        frame.time_base = Fraction(1, 48000)
+        frame.pts = self._pts
+        self._pts += self.SAMPLES_PER_FRAME
+        return frame
 
     def stop(self) -> None:
-        """Stop the relay track."""
-        self._running = False
+        self._queues.clear()
+        self._resamplers.clear()
         super().stop()
 
 
@@ -1560,40 +1498,33 @@ user_audio_relays: Dict[str, Dict[str, MediaStreamTrack]] = {}
 pending_relayed_audio: Dict[str, list] = {}  # {target_user_key: [(source_user_key, relayed_track)]}
 
 
-class LoggingRelayTrack(AudioStreamTrack):
-    """Wrapper around a MediaRelay track that logs RMS values for debugging."""
+class GroupVoiceTrack(AudioStreamTrack):
+    """Apply the rider's current group route at the last hop to each listener."""
 
-    kind = "audio"
-
-    def __init__(self, source_track: MediaStreamTrack, source_user: str, target_user: str) -> None:
+    def __init__(self, source: MediaStreamTrack, user_key: str, listener_key: str) -> None:
         super().__init__()
-        self._source = source_track
-        self._source_user = source_user
-        self._target_user = target_user
-        self._frame_count = 0
-        self._last_log_time = 0
-        logger.info("LoggingRelayTrack created: %s -> %s", source_user, target_user)
+        self._listener_key = listener_key
+        self._mic = source
+        self._user_key = user_key
+        self._subscription = media_relay.subscribe(source, buffered=False)
 
     async def recv(self) -> AudioFrame:
-        frame = await self._source.recv()
-        self._frame_count += 1
+        frame = await self._subscription.recv()
+        listeners = user_audio_routing.get(self._user_key, {}).get("listeners", ())
+        if (user_incoming_audio_tracks.get(self._user_key) is self._mic
+                and ("group" in listeners or self._listener_key in listeners)):
+            return frame
+        silence = AudioFrame(format=frame.format.name, layout=frame.layout.name, samples=frame.samples)
+        for plane in silence.planes:
+            plane.update(bytes(plane.buffer_size))
+        silence.sample_rate = frame.sample_rate
+        silence.pts = frame.pts
+        silence.time_base = frame.time_base
+        return silence
 
-        # Log RMS periodically or when audio is loud
-        import time
-        now = time.time()
-        try:
-            arr = frame.to_ndarray()
-            rms = np.sqrt(np.mean(arr.astype(np.float32)**2))
-
-            # Log every 5 seconds or if RMS > 100 (actual speech)
-            if now - self._last_log_time >= 5.0 or (rms > 100 and now - self._last_log_time >= 0.5):
-                logger.info("LoggingRelayTrack %s->%s: frame %d, rms=%.1f, samples=%d",
-                           self._source_user, self._target_user, self._frame_count, rms, frame.samples)
-                self._last_log_time = now
-        except Exception:
-            pass
-
-        return frame
+    def stop(self) -> None:
+        self._subscription.stop()
+        super().stop()
 
 
 async def relay_new_user_audio_to_existing_users(robot_id: str, new_user_key: str) -> None:
@@ -1614,7 +1545,8 @@ async def relay_new_user_audio_to_existing_users(robot_id: str, new_user_key: st
     # Find all other users connected to this robot
     other_users = [
         key for key in browser_user_pcs.keys()
-        if key.startswith(f"{robot_id}:") and key != new_user_key
+        if key != new_user_key and key in user_audio_broadcasters
+        and user_audio_broadcasters[key].robot_id == robot_id
     ]
 
     if not other_users:
@@ -1638,7 +1570,7 @@ async def relay_new_user_audio_to_existing_users(robot_id: str, new_user_key: st
 
         try:
             # Create a relayed copy via MediaRelay (this is what makes aiortc properly consume the track)
-            relayed_track = media_relay.subscribe(source_track)
+            relayed_track = GroupVoiceTrack(source_track, new_user_key, target_user_key)
             user_audio_relays[target_user_key][new_user_key] = relayed_track
             logger.info("Created MediaRelay subscription: %s -> %s (track_id=%s)",
                        new_user_key, target_user_key, relayed_track.id)
@@ -1656,7 +1588,7 @@ async def relay_new_user_audio_to_existing_users(robot_id: str, new_user_key: st
                         new_user_key, target_user_key, e)
 
 
-def add_pending_relayed_audio_to_pc(user_pc_key: str, pc: RTCPeerConnection) -> int:
+def add_pending_relayed_audio_to_pc(user_pc_key: str, pc: RTCPeerConnection, offer_sdp: str) -> int:
     """Add pending relayed audio tracks to a PC during renegotiation.
 
     Called AFTER setRemoteDescription when browser sends a renegotiation offer.
@@ -1671,9 +1603,14 @@ def add_pending_relayed_audio_to_pc(user_pc_key: str, pc: RTCPeerConnection) -> 
 
     # Find audio transceivers with empty senders (browser's recvonly transceivers)
     # After setRemoteDescription, these exist but have no track on the sender
+    offered = {
+        section.rtp.muxId: section.direction or "sendrecv"
+        for section in SessionDescription.parse(offer_sdp).media
+        if section.kind == "audio" and section.port
+    }
     available_transceivers = []
     for trans in pc.getTransceivers():
-        if trans.kind == "audio" and trans.sender.track is None:
+        if trans.sender.track is None and offered.get(trans.mid) in ("recvonly", "sendrecv"):
             available_transceivers.append(trans)
             logger.info("Found available audio transceiver: direction=%s, mid=%s",
                        trans.direction, trans.mid)
@@ -1699,7 +1636,7 @@ def add_pending_relayed_audio_to_pc(user_pc_key: str, pc: RTCPeerConnection) -> 
             trans.sender.replaceTrack(relayed_track)
             # Set direction to sendonly so aiortc will actually send frames
             # Browser's recvonly means we (server) should send
-            trans.direction = "sendonly"
+            trans.direction = "sendrecv" if offered[trans.mid] == "sendrecv" else "sendonly"
             logger.info("Attached relayed audio track %s -> %s via replaceTrack (mid=%s, track_id=%s, dir=%s)",
                        source_user_key, user_pc_key, trans.mid, relayed_track.id, trans.direction)
             added += 1
@@ -8977,7 +8914,7 @@ async def _handle_browser_offer_inner(
             await pc.setRemoteDescription(RTCSessionDescription(sdp=offer.sdp, type=offer.type))
 
             # Now bind pending relayed audio tracks to the transceivers browser created
-            added_relayed = add_pending_relayed_audio_to_pc(user_pc_key, pc)
+            added_relayed = add_pending_relayed_audio_to_pc(user_pc_key, pc, offer.sdp)
             if added_relayed > 0:
                 logger.info("SFU Hop2: bound %d pending relayed audio tracks during renegotiation for %s",
                            added_relayed, user_pc_key)
@@ -9413,6 +9350,8 @@ async def _handle_browser_offer_inner(
             capability_broker.remove_audio_route(stream_lobby_id, f"group:{user_pc_key}")
             capability_broker.remove_audio_route(stream_lobby_id, f"robot:{user_pc_key}")
             capability_broker.detach_conn(user_pc_key)
+            user_audio_routing.pop(user_pc_key, None)
+            user_incoming_audio_tracks.pop(user_pc_key, None)
             old_task = browser_audio_forward_tasks.pop(user_pc_key, None)
             if old_task and not old_task.done():
                 old_task.cancel()
@@ -9486,7 +9425,8 @@ async def _handle_browser_offer_inner(
     # Find other users who have incoming audio tracks for this robot
     other_user_audio_tracks = [
         (key, track) for key, track in user_incoming_audio_tracks.items()
-        if key.startswith(f"{robot_id}:") and key != user_pc_key
+        if key != user_pc_key and key in user_audio_broadcasters
+        and user_audio_broadcasters[key].robot_id == robot_id
     ]
     logger.info("SFU Hop2: found %d other users with audio tracks for %s", len(other_user_audio_tracks), user_pc_key)
 
@@ -9498,7 +9438,7 @@ async def _handle_browser_offer_inner(
     for source_user_key, source_track in other_user_audio_tracks[:NUM_GROUP_AUDIO_SLOTS]:
         try:
             # Create a relayed copy via MediaRelay
-            relayed_track = media_relay.subscribe(source_track)
+            relayed_track = GroupVoiceTrack(source_track, source_user_key, user_pc_key)
             user_audio_relays[user_pc_key][source_user_key] = relayed_track
             pc.addTrack(relayed_track)
             logger.info("SFU Hop2: added relayed audio track %s -> %s (track_id=%s)",
@@ -9607,53 +9547,24 @@ def _relay_control_to_robot(robot_id: str, message: str) -> None:
         logger.warning("Failed to relay control to robot %s: %s", robot_id, e)
 
 
-async def _forward_browser_audio(robot_id: str, track: MediaStreamTrack, user_key: str = None) -> None:
-    """Forward audio frames from browser to the robot and user broadcaster."""
-    relay = browser_audio_relay_tracks.get(robot_id)
-    if not relay:
-        logger.warning("No browser audio relay track for %s", robot_id)
-        return
-
-    # Get this user's broadcaster for group audio
-    broadcaster = user_audio_broadcasters.get(user_key) if user_key else None
-
-    logger.info("Starting browser audio forwarding for %s (user=%s, broadcaster=%s)",
-               robot_id, user_key, broadcaster is not None)
-    frame_count = 0
+async def _forward_browser_audio(robot_id: str, track: MediaStreamTrack, user_key: str) -> None:
+    """Take a separate subscription so robot and group outputs receive the same input."""
+    subscription = media_relay.subscribe(track, buffered=True)
     try:
         while True:
-            frame = await track.recv()
-            frame_count += 1
-
-            # Log RMS for first few frames and periodically to trace audio levels
-            if frame_count <= 5 or frame_count % 100 == 0:
-                try:
-                    arr = frame.to_ndarray()
-                    rms = np.sqrt(np.mean(arr.astype(np.float32)**2))
-                    logger.info("_forward_browser_audio frame %d for %s: dtype=%s, shape=%s, rms=%.1f, samples=%d",
-                                frame_count, robot_id, arr.dtype, arr.shape, rms, frame.samples)
-                except Exception:
-                    pass
-
-            # Check routing preferences for this user
-            routing = user_audio_routing.get(user_key, {"to_group": False, "to_robot": False})
-
-            # Log routing state periodically
-            if frame_count % 100 == 1:
-                logger.info("_forward_browser_audio %s: frame %d, routing=%s",
-                           user_key, frame_count, routing)
-
-            # Forward to robot if enabled
-            if routing.get("to_robot", False):
-                relay.push_frame(frame)
-
-            # Push to user's broadcaster for other users to hear if enabled
-            if broadcaster and routing.get("to_group", False):
+            frame = await subscription.recv()
+            routing = user_audio_routing.get(user_key, {})
+            relay = browser_audio_relay_tracks.get(robot_id)
+            if relay and routing.get("to_robot"):
+                relay.push_frame(user_key, frame)
+            broadcaster = user_audio_broadcasters.get(user_key)
+            if broadcaster and routing.get("to_group"):
                 broadcaster.push_frame(frame)
-                if frame_count % 200 == 1:
-                    logger.info("Pushed frame %d to broadcaster for %s (to_group=True)", frame_count, user_key)
-    except Exception as e:
-        logger.info("Browser audio forwarding ended for %s (user=%s): %s", robot_id, user_key, e)
-        # Clean up routing when they disconnect (broadcaster cleanup in PC handler)
-        if user_key:
-            user_audio_routing.pop(user_key, None)
+    except MediaStreamError:
+        pass
+    finally:
+        subscription.stop()
+        if user_incoming_audio_tracks.get(user_key) is track:
+            relay = browser_audio_relay_tracks.get(robot_id)
+            if relay:
+                relay.remove_source(user_key)

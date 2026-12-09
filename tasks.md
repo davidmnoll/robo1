@@ -110,6 +110,6 @@
 ## Audio routing and first paid pilot
 
 - [x] Exercise two simulated station inputs and two riders over WebRTC, including group mute transitions, robot speaker voting and simultaneous talkback. Reproduced on the dev API image in isolation. The listener measured approximately 5,000 PCM amplitude units with group routing both off and on. Zero sampled robot output frames contained both rider tones before encoding.
-- [ ] Enforce group mute on forwarded rider tracks for initial subscriptions and renegotiation. Verify that a rider sending robot-only audio is inaudible to every other rider before, during and after speaker votes.
-- [ ] Mix concurrent rider talkback into one paced robot speaker stream. Verify both steady tones coexist in the same outgoing PCM frames and remain audible after Opus decoding.
+- [x] Enforce group mute on forwarded rider tracks for initial subscriptions and renegotiation. Verify that a rider sending robot-only audio is inaudible to every other rider before, during and after speaker votes.
+- [x] Mix concurrent rider talkback into one paced robot speaker stream. Verify both steady tones coexist in the same outgoing PCM frames and remain audible after Opus decoding.
 - [x] Create the one-robot paid pilot and fleet expansion plan in `commercializaiton/README.md`.

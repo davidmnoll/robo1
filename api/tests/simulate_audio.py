@@ -39,9 +39,12 @@ class Tone(AudioStreamTrack):
         self.frequency = frequency
         self.pts = 0
         self.enabled = True
+        self.deadline = 0.0
 
     async def recv(self):
-        await asyncio.sleep(SAMPLES / RATE)
+        loop = asyncio.get_running_loop()
+        self.deadline = max(self.deadline + SAMPLES / RATE, loop.time())
+        await asyncio.sleep(max(0, self.deadline - loop.time()))
         phase = (np.arange(SAMPLES) + self.pts) * (2 * np.pi * self.frequency / RATE)
         pcm = (np.sin(phase) * (7000 if self.enabled else 0)).astype(np.int16)
         frame = AudioFrame.from_ndarray(pcm.reshape(1, -1), format="s16", layout="mono")
@@ -97,6 +100,9 @@ class Peer:
         self.pc.addTransceiver("video", direction="recvonly")
         self.pc.addTransceiver("audio", direction="recvonly")
         self.pc.addTransceiver(mic, direction="sendrecv" if receive_group else "sendonly")
+        await self.negotiate()
+
+    async def negotiate(self):
         await self.pc.setLocalDescription(await self.pc.createOffer())
         offer = self.gw.WebRTCOffer(sdp=self.pc.localDescription.sdp, type="offer", client_id="sim")
         answer = await self.gw.start_webrtc(ROBOT, offer, self.user)
@@ -238,6 +244,21 @@ async def simulate(gw):
                   f"robot relay received {forwarded} mic frames, decoded speaker amplitude={amplitude}")
             check(label+" preserves group mute", max(levels[:,2]) < 100, f"listener mic amplitude={max(levels[:,2])}")
         other_path = f"lobby:{station.id}/role/pilot/{ROBOT}:{users[1].email}:sim/audio/produce"
+        # Bind the late-joining listener's mic to the original talker's new receive slot.
+        talker.pc.addTransceiver("audio", direction="recvonly")
+        await talker.negotiate()
+        for enabled in (False, True, False):
+            listener.goal(other_path, dict(channels="mono", sample_rate=RATE, active=enabled,
+                          allow=[f"lobby:{station.id}/role/pilot/*"] if enabled else []))
+            await asyncio.sleep(.45)
+            for probe in talker.probes:
+                probe.frames.clear()
+            async with asyncio.timeout(10):
+                while len(talker.probes) < 2 or min(len(p.frames) for p in talker.probes) < 12:
+                    await asyncio.sleep(.05)
+            level = max(p.levels()[3] for p in talker.probes)
+            check(f"renegotiated group route enabled={enabled}", level > 400 if enabled else level < 100,
+                  f"original rider received late rider amplitude={level}")
         listener.goal(other_path, dict(channels="mono", sample_rate=RATE, active=True,
                                       allow=[f"lobby:{station.id}/role/bot/{ROBOT}/audio/consume"]))
         listener.goal(vote, True)
