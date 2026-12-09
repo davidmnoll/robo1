@@ -86,3 +86,4 @@
 - [x] Add a standalone device CLI for ROS publishing, listening, and direct server hosting. Verify communication between native ROS participants and live readings in a Chrome rider session.
 - [ ] Verify the iOS simulator and Android dev packages.
 - [ ] Verify multicast discovery over a physical phone hotspot and readings from a physical BLE peripheral on both platforms.
+- [x] Verify the phone-sized editor handoff and return path against a real gateway. Build CLI binaries for Linux ARM64, Linux x64, and Apple silicon.

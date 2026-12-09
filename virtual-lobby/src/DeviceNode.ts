@@ -41,6 +41,7 @@ export function setupDeviceNode(onStart:(name:string)=>void,onSample:(data:strin
   by('ble-scan').onclick=async()=>{
     const current=version;
     try{
+      await invoke('enable_ble');
       if(!await checkPermissions(true))throw Error('Bluetooth permission is required to scan.');
       bleStatus.textContent='Scanning…';
       await startScan(rows=>{

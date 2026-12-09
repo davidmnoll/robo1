@@ -5,7 +5,6 @@ mod hosts;
 mod ros;
 #[cfg(desktop)]
 mod vnc;
-#[cfg(desktop)]
 use tauri::Manager;
 
 #[tauri::command]
@@ -13,12 +12,38 @@ fn mobile_host() -> bool {
     cfg!(mobile)
 }
 
+#[derive(Default)]
+struct Bluetooth(std::sync::Mutex<bool>);
+
+#[tauri::command]
+async fn enable_ble(app: tauri::AppHandle) -> Result<(), String> {
+    // Android's JNI bridge needs the application Ready event. Other platforms
+    // open the adapter on demand so Bluetooth availability never blocks launch.
+    if cfg!(target_os = "android") {
+        return Ok(());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Bluetooth>();
+        let mut initialized = state.0.lock().map_err(|_| "Bluetooth is unavailable")?;
+        if !*initialized {
+            let plugin = tauri_plugin_blec::try_init().map_err(|e| e.to_string())?;
+            app.plugin(plugin).map_err(|e| e.to_string())?;
+            *initialized = true;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
-        .plugin(tauri_plugin_blec::init())
+        .manage(Bluetooth::default())
         .manage(device::Devices::default())
         .plugin(tauri_plugin_shell::init());
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(tauri_plugin_blec::init());
     #[cfg(desktop)]
     let builder = builder
         .manage(ros::Ros::default())
@@ -48,6 +73,7 @@ pub fn run() {
             ros::start_ros,
             ros::stop_ros,
             mobile_host,
+            enable_ble,
             device::device_start,
             device::device_sample,
             device::device_publish,
@@ -57,6 +83,7 @@ pub fn run() {
     #[cfg(mobile)]
     let builder = builder.invoke_handler(tauri::generate_handler![
         mobile_host,
+        enable_ble,
         device::device_start,
         device::device_sample,
         device::device_publish,
