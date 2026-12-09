@@ -11,6 +11,18 @@ if platform not in ("ios", "android"):
 subprocess.run(["npm","run","tauri","--",platform,"init","--ci"],cwd=root,check=True)
 gen = root / "src-tauri/gen"
 if platform == "ios":
+    project = gen/"apple/project.yml"
+    source = project.read_text()
+    if "sdk: CoreBluetooth.framework" not in source:
+        anchor = "      - sdk: UIKit.framework"
+        if anchor not in source:
+            sys.exit("Generated Xcode project is missing its SDK dependencies.")
+        project.write_text(source.replace(anchor, anchor+"\n      - sdk: CoreBluetooth.framework",1))
+        subprocess.run(["xcodegen","generate"],cwd=project.parent,check=True)
+    info, = (gen/"apple").glob("*_iOS/Info.plist")
+    props = plistlib.loads(info.read_bytes())
+    props.update(plistlib.loads((root/"src-tauri/Info.ios.plist").read_bytes()))
+    info.write_bytes(plistlib.dumps(props))
     path, = (gen/"apple").glob("*/*.entitlements")
     with path.open("rb") as f:
         props = plistlib.load(f)
