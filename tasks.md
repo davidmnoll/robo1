@@ -84,7 +84,7 @@
 - [x] Open the native ROS host from the remote station editor on iOS and Android. Keep the gateway connection independent of local DDS discovery.
 - [x] Add an embedded ROS 2 publisher/subscriber for Wi-Fi and hotspot networks and a BLE notification adapter for mobile and desktop.
 - [x] Add a standalone device CLI for ROS publishing, listening, and direct server hosting. Verify communication between native ROS participants and live readings in a Chrome rider session.
-- [ ] Verify the iOS simulator and Android dev packages.
+- [x] Build and inspect the iOS simulator and ARM64 Android dev packages, including their native libraries and network and Bluetooth permission declarations.
 - [ ] Verify multicast discovery over a physical phone hotspot and readings from a physical BLE peripheral on both platforms.
 - [x] Verify the phone-sized editor handoff and return path against a real gateway. Build CLI binaries for Linux ARM64, Linux x64, and Apple silicon.
 - [x] Connect the release CLI to the deployed dev gateway over TLS and verify both the initial and next device reading reach a browser rider.
