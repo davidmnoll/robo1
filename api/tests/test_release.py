@@ -399,6 +399,72 @@ class ReleaseChecks(unittest.IsolatedAsyncioTestCase):
             await gw.confirm_booking_payment(db,valid,valid.quoted_cents,"pi_sim_new")
             self.assertEqual(valid.status,"scheduled")
 
+    async def test_guest_booking_migration_preserves_existing_reservations(self):
+        from app.routers.public_bookings import migrate_guest_bookings
+        if self.engine.dialect.name != "sqlite":
+            self.skipTest("SQLite rebuild path")
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        self.addAsyncCleanup(engine.dispose)
+        async with engine.begin() as conn:
+            await conn.exec_driver_sql("CREATE TABLE billing_sessions (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL)")
+            await conn.exec_driver_sql("CREATE INDEX ix_booked_user ON billing_sessions(user_id)")
+            await conn.exec_driver_sql("INSERT INTO billing_sessions VALUES(1, 42)")
+            await migrate_guest_bookings(conn)
+            await migrate_guest_bookings(conn)
+            await conn.exec_driver_sql("INSERT INTO billing_sessions(id, user_id, guest_key_hash) VALUES(2, NULL, 'example')")
+            self.assertEqual(await conn.scalar(text("SELECT user_id FROM billing_sessions WHERE id=1")), 42)
+            self.assertTrue(await conn.scalar(text("SELECT sql FROM sqlite_master WHERE name='ix_booked_user'")))
+
+    async def test_public_booking_link_lifecycle(self):
+        from datetime import timezone
+        from fastapi import Request
+        from app.routers.public_bookings import Page, ReservationRequest, booking_router
+
+        routes = {r.name: r.endpoint for r in booking_router(gw).routes}
+        lid = self.lobby.id
+        request = Request({"type":"http", "headers":[], "client":("127.0.0.1", 1234)})
+        page = Page(enabled=True, robot="fixture", location="Test course")
+        async with self.sessions.begin() as db:
+            (await db.get(gw.Lobby, lid)).is_public = True
+        async with self.sessions() as db:
+            with self.assertRaises(HTTPException) as denied:
+                await routes["configure"](lid, page, self.other, db)
+            self.assertEqual(denied.exception.status_code, 403)
+            await routes["configure"](lid, page, self.owner, db)
+            cfg = await db.scalar(select(gw.LobbyBillingConfig).where(gw.LobbyBillingConfig.lobby_id == lid))
+            cfg.require_reservation_approval = True
+            await db.commit()
+            slot = ReservationRequest(start=datetime.now(timezone.utc)+timedelta(minutes=2),
+                                      minutes=5, total_cents=500, currency="usd")
+            self.assertEqual(await routes["quote"](lid, slot, db), {"total_cents":500, "currency":"usd"})
+            result = await routes["reserve"](lid, slot, request, db)
+            _, sid, token = result["fragment"].split("/")
+            sid = int(sid)
+            bearer = "Bearer " + token
+            with self.assertRaises(HTTPException) as conflict:
+                await routes["reserve"](lid, slot, request, db)
+            self.assertEqual(conflict.exception.status_code, 409)
+            self.assertEqual(len((await routes["details"](lid, db))["busy"]), 1)
+            with self.assertRaises(HTTPException):
+                await routes["status"](sid, request, "Bearer invalid", db)
+            self.assertFalse((await routes["status"](sid, request, bearer, db))["operate"])
+            self.assertEqual((await routes["simulate"](sid, bearer, db))["status"], "pending_approval")
+            await gw.approve_billing_reservation_endpoint(sid, self.owner, db)
+            self.assertFalse((await routes["status"](sid, request, bearer, db))["operate"])
+            bs = await db.get(gw.BillingSession, sid)
+            self.assertIsNone(bs.user_id)
+            bs.scheduled_start = datetime.utcnow()-timedelta(minutes=1)
+            await db.commit()
+            self.assertTrue((await routes["status"](sid, request, bearer, db))["operate"])
+            bs.scheduled_end = datetime.utcnow()
+            await db.commit()
+            self.assertFalse((await routes["status"](sid, request, bearer, db))["operate"])
+            (await db.get(gw.Lobby, lid)).is_public = False
+            await db.commit()
+            with self.assertRaises(HTTPException) as unavailable:
+                await routes["details"](lid, db)
+            self.assertEqual(unavailable.exception.status_code, 404)
+
     async def test_production_configuration(self):
         with patch.object(gw,"stripe_gateway",StripeGateway(billing_mode="production")):
             with self.assertRaises(RuntimeError):

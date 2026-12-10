@@ -225,7 +225,9 @@ class BillingSession(Base):
     id = Column(Integer, primary_key=True, index=True)
     lobby_id = Column(Integer, ForeignKey("lobbies.id", ondelete="CASCADE"), nullable=False, index=True)
     bot_namespace = Column(String(255), nullable=False, index=True)
-    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
+    guest_key_hash = Column(String(64), nullable=True)
+    guest_checkout_url = Column(Text, nullable=True)
     user_email = Column(String(255), nullable=False, default="")
     status = Column(String(32), nullable=False, default="pending_payment", index=True)
     booking_type = Column(String(16), nullable=False, default="on_demand")  # on_demand | reserved
@@ -499,3 +501,10 @@ class StationAuthorization(Base):
     code_hash = Column(String(64), nullable=True, unique=True)
     token_hash = Column(String(64), nullable=True, unique=True)
     expires = Column(DateTime, nullable=False,index=True)
+
+
+class StationBookingPage(Base):
+    __tablename__ = "station_booking_pages"
+
+    lobby_id = Column(Integer, ForeignKey("lobbies.id"), primary_key=True)
+    settings = Column(JSON, nullable=False)

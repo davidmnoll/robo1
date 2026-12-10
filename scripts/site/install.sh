@@ -10,6 +10,8 @@ install -d -m 755 "$root"
 exec 9>/run/lock/robo1-dashboard.lock
 flock 9
 cp -R "$2/assets" "$root/"
+install -m 644 "$2/booking.html" "$root/booking.html.next"
+mv -f "$root/booking.html.next" "$root/booking.html"
 install -m 644 "$2/index.html" "$root/index.html.next"
 mv -f "$root/index.html.next" "$root/index.html"
 cat >/var/lib/caddy/robo1-dashboard.caddy <<CADDY
@@ -20,7 +22,7 @@ $domain {
     }
     handle {
         root * /data/robo1-dashboard
-        @entry path / /index.html
+        @entry path / /index.html /booking.html
         header @entry Cache-Control "no-cache"
         file_server
     }

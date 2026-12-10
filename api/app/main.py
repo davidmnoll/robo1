@@ -2178,7 +2178,7 @@ SERVER_MAP = "server_raycast"
 
 from urllib.parse import urlsplit
 from app.station_options import Website, save_website, role_state
-from app.models import StationOptions
+from app.models import StationOptions, StationBookingPage
 
 
 class LobbyCreate(BaseModel):
@@ -2284,6 +2284,7 @@ class BotOut(BaseModel):
 
 
 class LobbyDetailOut(LobbyOut):
+    booking_page: Optional[dict] = None
     website: Optional[Website] = None
     studio_presentation: Optional[str] = None
     can_edit_settings: bool = False
@@ -2915,6 +2916,9 @@ async def get_lobby_detail(
     detail.car_access = (await station_access(session,riders,[lobby]))[lobby.id]
     role = await lobby_role(session, lobby, current_user.id)
     detail.can_edit_settings = role in ("owner", "editor")
+    page = await session.get(StationBookingPage, lobby_id)
+    if page and (detail.can_edit_settings or (lobby.is_public and page.settings.get("enabled"))):
+        detail.booking_page = page.settings
     detail.guest_room_enabled = await session.get(LobbyInvite, lobby_id) is not None
     detail.published_capabilities = await role_services(session, lobby_id, role)
     return detail
@@ -4150,7 +4154,11 @@ async def get_shareable_bot_reserve_info_endpoint(
         wallet = await _get_or_create_wallet(session, current_user.id)
         user_ctx["wallet"] = _wallet_to_dict(wallet)
 
+    booking_page = await session.get(StationBookingPage, lobby_id)
+    guest_booking = bool(lobby.is_public and booking_page and booking_page.settings.get("enabled")
+                         and booking_page.settings.get("robot") == bot_namespace)
     return {
+        "guest_booking": guest_booking,
         "lobby": {
             "id": lobby.id,
             "name": lobby.name,
@@ -4225,10 +4233,16 @@ async def create_billing_checkout_endpoint(
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
+    return await _create_booking(lobby_id, payload, current_user, session)
+
+
+async def _create_booking(lobby_id, payload, current_user, session, *, guest_key=None):
+    user_id = current_user.id if current_user else None
+    user_email = current_user.email if current_user else ""
     lobby = await session.get(Lobby, lobby_id)
     if not lobby or lobby.is_deleted:
         raise HTTPException(status_code=404, detail="Lobby not found")
-    if not await can_view_station(session,lobby,current_user.id):
+    if not (lobby.is_public if guest_key else await can_view_station(session, lobby, user_id)):
         raise HTTPException(status_code=403, detail="Lobby is private")
 
     res = await session.execute(
@@ -4285,7 +4299,7 @@ async def create_billing_checkout_endpoint(
     ]
     if conflicts:
         avail = await _compute_bot_availability(
-            session, lobby_id, payload.bot_namespace, booking_mode, current_user_id=current_user.id
+            session, lobby_id, payload.bot_namespace, booking_mode, current_user_id=user_id
         )
         raise HTTPException(
             status_code=409,
@@ -4342,8 +4356,9 @@ async def create_billing_checkout_endpoint(
     bs = BillingSession(
         lobby_id=lobby_id,
         bot_namespace=payload.bot_namespace,
-        user_id=current_user.id,
-        user_email=current_user.email,
+        user_id=user_id,
+        user_email=user_email,
+        guest_key_hash=guest_key.digest if guest_key else None,
         status="pending_payment",
         booking_type=req_booking_type,
         payment_source=pay_source,
@@ -4424,11 +4439,14 @@ async def create_billing_checkout_endpoint(
         lobby_id=lobby_id,
         lobby_name=lobby.name,
         bot_namespace=payload.bot_namespace,
-        user_email=current_user.email,
+        user_email=user_email,
         quote=quote,
         destination_account_id=cfg.stripe_account_id,
         capture_method=capture_method,
+        return_fragment=guest_key.fragment(bs.id) if guest_key else None,
     )
+    if guest_key:
+        bs.guest_checkout_url = checkout["checkout_url"]
     bs.stripe_checkout_session_id = checkout["checkout_session_id"]
     bs.stripe_payment_intent_id = checkout.get("payment_intent_id")
     await session.commit()
@@ -4692,7 +4710,7 @@ async def broadcast_billing_event(
     }
     if extra:
         payload.update(extra)
-    await send_lobby_event(bs.lobby_id, payload, owner_and_user=bs.user_id)
+    await send_lobby_event(bs.lobby_id, payload, owner_and_user=bs.user_id, owner_only=bs.user_id is None)
 
 
 
@@ -5437,6 +5455,8 @@ app.include_router(car_router(sys.modules[__name__]))
 from app.routers.table_routes import TableRooms, create_table_router
 table_rooms = TableRooms()
 app.include_router(create_table_router(sys.modules[__name__], table_rooms))
+from app.routers.public_bookings import booking_router, migrate_guest_bookings
+app.include_router(booking_router(sys.modules[__name__]))
 app.include_router(create_wallet_router(sys.modules[__name__]))
 app.include_router(create_streaming_router(sys.modules[__name__]))
 app.include_router(create_media_pipes_router(sys.modules[__name__]))
@@ -7027,6 +7047,7 @@ async def prepare_database(max_attempts: int = 60, delay: int = 5) -> None:
                         existing_cols = {row[1] for row in cols_res.fetchall()}
                         if existing_cols and col_name not in existing_cols:
                             await conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN {col_name} {col_def}"))
+                await migrate_guest_bookings(conn)
                 # Legacy maps could use either a desktop or an automatic gateway fallback.
                 # Server hosting now requires an explicit owner choice, including for subscribers.
                 await conn.execute(text("""UPDATE lobbies SET game_style='remote', is_virtual=false
@@ -8286,7 +8307,7 @@ async def visible_lobby(lobby_id: int, user_id: int) -> Optional[Lobby]:
 
 
 async def send_lobby_event(lobby_id: int, message: dict, *, owner_and_user: Optional[int] = None,
-                           exclude_ws: Optional[WebSocket] = None) -> None:
+                           exclude_ws: Optional[WebSocket] = None, owner_only: bool = False) -> None:
     if not lobby_status_subscribers:
         return
     async with AsyncSessionLocal() as session:
@@ -8295,9 +8316,9 @@ async def send_lobby_event(lobby_id: int, message: dict, *, owner_and_user: Opti
             return
         for ws in tuple(lobby_status_subscribers):
             user_id = ws.state.user_id
-            allowed = user_id == lobby.owner_id or (
+            allowed = user_id == lobby.owner_id or (not owner_only and (
                 user_id == owner_and_user if owner_and_user is not None else await can_view_station(session,lobby,user_id)
-            )
+            ))
             if allowed and ws is not exclude_ws:
                 try:
                     await ws.send_json(message)

@@ -452,6 +452,23 @@
             <p id="lobby-message" class="hint"></p>
           </form>
 
+          <details id="booking-editor" class="telemetry-panel" hidden>
+            <summary>Public booking page</summary>
+            <form id="booking-settings">
+              <label><input type="checkbox" name="enabled"> Publish booking page</label>
+              <label>Location<input name="location" maxlength="180" placeholder="Venue or site name"></label>
+              <label>Robot<select name="robot"></select></label>
+              <label>Station time zone<input name="timezone" placeholder="America/Los_Angeles"></label>
+              <div class="form-row"><label>Opening hour (0–23)<input name="opens" type="number" min="0" max="23" required></label>
+              <label>Closing hour (1–24)<input name="closes" type="number" min="1" max="24" required></label></div>
+              <label>Live preview URL (optional)<input name="preview" type="url" placeholder="https://…"></label>
+              <small>Use a browser-playable video stream. Leave blank for a booking-only page.</small>
+              <button type="submit">Save booking page</button>
+              <a id="public-booking-link" target="_blank" rel="noopener" hidden>Open public booking page</a>
+              <span role="status" id="booking-message"></span>
+            </form>
+          </details>
+
           <section id="bot-management" class="telemetry-panel">
             <h3 style="margin-top:0;">Robots in station</h3>
             <div id="manage-robot-list" class="robot-grid"></div>
@@ -2725,7 +2742,7 @@
                 const slotTxt = req.booking_type === 'reserved' && req.scheduled_start
                   ? `Reserved ${new Date(req.scheduled_start).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
                   : 'On-Demand';
-                info.innerHTML = `<strong>${escapeHtml(req.user_email)}</strong> → <code>${escapeHtml(req.bot_namespace)}</code> • ${slotTxt} (${req.authorized_minutes} min) • <strong>${formatMoneyCents(req.quoted_cents, req.currency)}</strong> <span class="hint">(held)</span>`;
+                info.innerHTML = `<strong>${escapeHtml(req.user_email || 'Guest')}</strong> → <code>${escapeHtml(req.bot_namespace)}</code> • ${slotTxt} (${req.authorized_minutes} min) • <strong>${formatMoneyCents(req.quoted_cents, req.currency)}</strong> <span class="hint">(held)</span>`;
                 const btns = document.createElement('div');
                 btns.style.cssText = 'display:flex;gap:0.35rem;';
                 const approveBtn = document.createElement('button');
@@ -2826,7 +2843,7 @@
                   const payoutTag = s.status === 'completed' && s.owner_payout_cents > 0
                     ? ` • payout ${formatMoneyCents(s.owner_payout_cents, s.currency)} (${escapeHtml(s.owner_payout_status || 'none')})`
                     : '';
-                  return `<div class="hint" style="font-size:0.76rem;padding:0.2rem 0;">#${s.id} • ${escapeHtml(s.user_email)} • ${escapeHtml(s.bot_namespace)} • ${s.payment_source || 'stripe'} • ${Math.round((s.duration_seconds || 0) / 60)}m • ${formatMoneyCents(s.billed_cents || s.quoted_cents, s.currency)} • <strong>${escapeHtml(s.status)}</strong>${payoutTag}</div>`;
+                  return `<div class="hint" style="font-size:0.76rem;padding:0.2rem 0;">#${s.id} • ${escapeHtml(s.user_email || 'Guest')} • ${escapeHtml(s.bot_namespace)} • ${s.payment_source || 'stripe'} • ${Math.round((s.duration_seconds || 0) / 60)}m • ${formatMoneyCents(s.billed_cents || s.quoted_cents, s.currency)} • <strong>${escapeHtml(s.status)}</strong>${payoutTag}</div>`;
                 }).join('');
             }
           }
@@ -3995,6 +4012,7 @@
               throw new Error(txt || `HTTP ${resp.status}`);
             }
             const info = await resp.json();
+            if (info.guest_booking && !state.authToken) { location.replace(publicBookingUrl(lobbyId)); return; }
             const lob = info.lobby || {};
             const bot = info.bot || {};
             const bill = info.billing || {};
@@ -4376,6 +4394,7 @@
             shareBtn.style.cssText = 'padding:0.25rem 0.5rem;font-size:0.9rem;';
             shareBtn.addEventListener('click', (e) => {
               e.stopPropagation();
+              if (lobby.booking_page?.enabled && lobby.booking_page.robot === bot.ros_namespace) { window.open(publicBookingUrl(lobby.id), "_blank", "noopener"); return; }
               window.location.hash = `#reserve/${lobby.id}/${encodeURIComponent(bot.ros_namespace)}`;
             });
             actions.appendChild(shareBtn);
@@ -7116,7 +7135,51 @@
           return resp.json();
         }
 
+        const bookingSettings = document.getElementById('booking-settings');
+        function publicBookingUrl(id) {
+          const url = new URL('booking.html', window.stationDesktop?.webUrls?.[window.stationEnvironment] || location.href);
+          url.hash = 'station/' + id;
+          return url.href;
+        }
+        function showBookingSettings(lobby) {
+          document.getElementById('booking-editor').hidden = !lobby?.can_edit_settings;
+          if (!lobby?.can_edit_settings) return;
+          const page = lobby.booking_page || {};
+          const fields = bookingSettings.elements;
+          fields.enabled.checked = !!page.enabled;
+          fields.location.value = page.location || '';
+          fields.timezone.value = page.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+          fields.opens.value = page.opens ?? 0;
+          fields.closes.value = page.closes ?? 24;
+          fields.preview.value = page.preview || '';
+          const robots = [...(lobby.bots || []), ...(lobby.virtual_players || [])].filter(b => !b.is_deleted);
+          fields.robot.replaceChildren(...robots.map(b => new Option(b.name, b.ros_namespace || b.namespace)));
+          if (page.robot) fields.robot.value = page.robot;
+          const link = document.getElementById('public-booking-link');
+          link.href = publicBookingUrl(lobby.id);
+          link.hidden = !lobby.is_public || !page.enabled;
+          document.getElementById('booking-message').textContent = '';
+        }
+        bookingSettings.onsubmit = async event => {
+          event.preventDefault();
+          const lobby = state.manageLobby;
+          if (!lobby?.can_edit_settings) return;
+          const f = bookingSettings.elements;
+          const body = {enabled:f.enabled.checked, location:f.location.value.trim(), robot:f.robot.value,
+            opens:Number(f.opens.value), closes:Number(f.closes.value), timezone:f.timezone.value.trim(), preview:f.preview.value.trim()};
+          const msg = document.getElementById('booking-message');
+          try {
+            const res = await authFetch(apiBase() + '/lobbies/' + lobby.id + '/booking-page', {
+              method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+            const data = await res.json();
+            if (!res.ok) throw Error(typeof data.detail === 'string' ? data.detail : data.detail?.[0]?.msg || 'Could not save booking page.');
+            lobby.booking_page = data;
+            showBookingSettings(lobby); msg.textContent = 'Saved.';
+          } catch(error) { msg.textContent = error.message; }
+        };
+
         function populateLobbyForm(lobby) {
+          showBookingSettings(lobby);
           // Apply any pending offline changes on top of server data
           let pendingChanges = null;
           if (lobby?.id) {
