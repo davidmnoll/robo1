@@ -198,6 +198,9 @@ class PlayerState:
     camera_pan: float = 0.0
     camera_tilt: float = 0.0
     score: int = 0
+    target: Optional[Tuple[float, float]] = None
+    target_writer: str = ""
+    target_until: float = 0.0
     nearby_note: Optional[str] = None
 
 
@@ -312,10 +315,48 @@ class VirtualWorld:
         self.players.pop(ns, None)
         self.active_streams.discard(ns)
 
+    def aim_at_view(self, ns: str, writer: str, u: float, v: float) -> bool:
+        """Project a pixel onto the floor or stop short of the first visible wall."""
+        p = self.players.get(ns)
+        if not p or not all(type(k) in (int, float) and 0 <= k <= 1 for k in (u, v)):
+            return False
+        col = min(FRAME_W - 1, int(u * FRAME_W))
+        depth, _ = _cast_all_rays(self, p.x, p.y, p.yaw + math.radians(p.camera_pan))
+        rel = _COL_REL_ANGLES[col]
+        row = v - 0.5 - math.sin(math.radians(p.camera_tilt)) / 2
+        wall = depth[col]
+        floor = WALL_SCREEN_SCALE / (2 * row * math.cos(rel)) if row > 0 else math.inf
+        pixel_row = (row + 0.5) * FRAME_H
+        sprite_depth = min((z for left, right, top, bottom, z, _ in _visible_sprite_bounds(self, p)
+                            if left <= col < right and top <= pixel_row < bottom), default=math.inf)
+        if sprite_depth < wall * math.cos(rel):
+            distance = sprite_depth / math.cos(rel) - 2 * PLAYER_RADIUS
+        elif floor < wall:
+            distance = floor
+        elif wall < MAX_DEPTH and row >= -WALL_SCREEN_SCALE / (2 * max(wall, 0.05) * math.cos(rel)):
+            distance = wall - PLAYER_RADIUS * 2
+        else:
+            return False
+        if not 0.1 < distance <= 12:
+            return False
+        yaw = p.yaw + math.radians(p.camera_pan) + rel
+        dx, dy = math.cos(yaw), math.sin(yaw)
+        # Check the whole footprint along the segment, including oblique walls.
+        steps = math.ceil(distance / (PLAYER_RADIUS / 2))
+        if any(self._blocked(p.x + dx * distance * i / steps, p.y + dy * distance * i / steps)
+               for i in range(1, steps + 1)):
+            return False
+        p.target = (p.x + dx * distance, p.y + dy * distance)
+        p.target_writer = writer
+        p.target_until = time.monotonic() + 0.4
+        return True
+
     def set_command(self, ns: str, lin: float, ang: float) -> None:
         p = self.players.get(ns)
         if p is None:
             return
+        if lin or ang:
+            p.target = None
         p.lin = max(-1.0, min(1.0, float(lin)))
         p.ang = max(-1.0, min(1.0, float(ang)))
 
@@ -383,11 +424,25 @@ class VirtualWorld:
     def tick(self, dt: float) -> None:
         collected: List[Tuple[str, Prop]] = []
         for p in self.players.values():
-            if p.ang:
-                p.yaw += p.ang * TURN_SPEED * dt
+            lin, ang = p.lin, p.ang
+            if p.target:
+                tx, ty = p.target
+                distance = math.hypot(tx - p.x, ty - p.y)
+                error = math.remainder(math.atan2(ty - p.y, tx - p.x) - p.yaw, 2 * math.pi)
+                if distance < 0.1 or time.monotonic() >= p.target_until:
+                    p.target = None
+                else:
+                    ang = max(-0.6, min(0.6, error / max(dt * TURN_SPEED, 0.01)))
+                    lin = min(0.35, distance / max(dt * MOVE_SPEED, 0.01)) if abs(error) < 0.1 else 0
+                    step = lin * MOVE_SPEED * dt
+                    if self._blocked(p.x + math.cos(p.yaw) * step, p.y + math.sin(p.yaw) * step):
+                        p.target = None
+                        lin = ang = 0
+            if ang:
+                p.yaw += ang * TURN_SPEED * dt
                 p.yaw = (p.yaw + math.pi) % (2 * math.pi) - math.pi
-            if p.lin:
-                step = p.lin * MOVE_SPEED * dt
+            if lin:
+                step = lin * MOVE_SPEED * dt
                 nx = p.x + math.cos(p.yaw) * step
                 ny = p.y + math.sin(p.yaw) * step
                 # simple slide: try full move, then axis-only fallbacks
@@ -572,14 +627,8 @@ def render_view(world: VirtualWorld, ns: str) -> np.ndarray:
     return buf
 
 
-def _draw_billboards(
-    world: VirtualWorld,
-    ns: str,
-    me: PlayerState,
-    buf: np.ndarray,
-    z_buf: np.ndarray,
-) -> None:
-    """Draw depth-tested billboards for props (fruits/notes) and other players."""
+def _visible_sprite_bounds(world: VirtualWorld, me: PlayerState):
+    """Projected bounds in draw order, used for rendering and camera hit testing."""
     sprites: List[Tuple[float, float, float, Tuple[int, int, int], float]] = []
 
     for prop in world.props:
@@ -591,7 +640,7 @@ def _draw_billboards(
             sprites.append((dist, dx, dy, color, 0.35))
 
     for other in world.players.values():
-        if other.ns == ns:
+        if other.ns == me.ns:
             continue
         dx = other.x - me.x
         dy = other.y - me.y
@@ -624,6 +673,18 @@ def _draw_billboards(
         right = min(FRAME_W, col_center + size // 2)
         if right <= left or bottom <= top:
             continue
+        yield left, right, top, bottom, perp_dist, rgb
+
+
+def _draw_billboards(
+    world: VirtualWorld,
+    ns: str,
+    me: PlayerState,
+    buf: np.ndarray,
+    z_buf: np.ndarray,
+) -> None:
+    """Draw depth-tested billboards for props (fruits/notes) and other players."""
+    for left, right, top, bottom, perp_dist, rgb in _visible_sprite_bounds(world, me):
         shade = max(0.3, 1.0 - perp_dist / MAX_DEPTH)
         shaded_rgb = (int(rgb[0] * shade), int(rgb[1] * shade), int(rgb[2] * shade))
         # Depth-test each column against the wall z-buffer

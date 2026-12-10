@@ -1866,6 +1866,18 @@ class ControlAggregator:
         try:
             cmd = json.loads(message)
 
+            world = virtual_ns_world.get(self.robot_id)
+            if world and cmd.get("type") in ("aim_point", "aim_hold", "aim_cancel"):
+                player = world.players.get(self.robot_id)
+                if player and cmd["type"] == "aim_point":
+                    player.target = None
+                    world.aim_at_view(self.robot_id, user_key, cmd.get("u"), cmd.get("v"))
+                elif player and cmd["type"] == "aim_cancel":
+                    player.target = None
+                elif player and player.target_writer == user_key and player.target_until > _time.monotonic():
+                    player.target_until = _time.monotonic() + 0.4
+                return
+
             # Non-joy commands (camera_ptz, etc.) should be forwarded immediately
             if cmd.get("type") != "joy":
                 channel = hop1_control_channels.get(self.robot_id)
@@ -1902,6 +1914,10 @@ class ControlAggregator:
     def remove_user(self, user_key: str) -> None:
         """Remove a user's commands when they disconnect."""
         self._user_commands.pop(user_key, None)
+        world = virtual_ns_world.get(self.robot_id)
+        player = world.players.get(self.robot_id) if world else None
+        if player and player.target_writer == user_key:
+            player.target = None
         logger.info("ControlAggregator %s: removed user %s", self.robot_id, user_key)
 
     async def _send_loop(self) -> None:
@@ -6287,6 +6303,14 @@ def _register_virtual_game_capabilities(world: VirtualWorld, robot_id: str) -> N
     async def _provider(path: str, writer: str, body: Any, goal_hash: str) -> None:
         await _handle_virtual_game_cap_goal(world, robot_id, path, writer, body, goal_hash)
 
+    dependencies = ("camera/stream", "motion/drive", "perception/scene_depth", "perception/object_detection")
+    status = {"mode": "PERSISTENT", "key": "CONST", "schema": {"type": "BOOL"}, "readOnly": True}
+    for suffix in dependencies:
+        capability_broker.declare_local_capability(robot_id, suffix, status, True)
+    capability_broker.declare_local_capability(robot_id, "navigation/aim_point", {
+        **status, "description": "Drive to a point in the camera view",
+        "requires": [cap_path(robot_id, suffix) for suffix in dependencies],
+    }, {"ready": True})
     capability_broker.register_local_provider(robot_id, _provider)
     capability_broker.declare_local_capability(
         robot_id, GAME_SCORE, GAME_SCORE_MANIFEST, p.score if p else 0

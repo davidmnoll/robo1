@@ -335,6 +335,7 @@
               <!-- full-width video with HUD overlay -->
               <div class="video-wrapper" id="video-wrapper">
                 <video id="robot-video" autoplay playsinline controls controlsList="nofullscreen"></video>
+                <span id="aim-reticle" aria-hidden="true" hidden>+</span>
                 <div class="video-controls-top-left">
                   <button id="video-back-btn" class="ghost" type="button" aria-label="Exit stream">←</button>
                 </div>
@@ -5236,7 +5237,53 @@
         // presence-driven: no manifest, no widget. Renders both active
         // robot capabilities (bot:<ns>/...) and dynamic role-scoped
         // capabilities (lobby:<id>/role/<role>/<inst>/...).
+        function canAim() {
+          return !state.viewOnly && state.caps[capPrefix() + 'navigation/aim_point']?.value?.ready === true;
+        }
+
+        let aimTimer;
+        function stopAiming() {
+          clearInterval(aimTimer);
+          aimTimer = null;
+        }
+
+        function aimAt(u, v) {
+          const dc = state.controlChannel;
+          if (!canAim() || dc?.readyState !== 'open' || videoElement.readyState < 2) return false;
+          stopAiming();
+          const lease = crypto.randomUUID();
+          dc.send(JSON.stringify({type: 'aim_point', u, v, lease}));
+          const deadline = performance.now() + 15000;
+          aimTimer = setInterval(() => {
+            if (dc !== state.controlChannel || dc.readyState !== 'open' || !canAim() ||
+                videoElement.paused || document.hidden || performance.now() >= deadline) {
+              stopAiming();
+              return;
+            }
+            dc.send(JSON.stringify({type: 'aim_hold', lease}));
+          }, 120);
+          return true;
+        }
+
+        function aimAtPointer(event) {
+          const rect = videoElement.getBoundingClientRect();
+          if (!videoElement.videoWidth || !videoElement.videoHeight) return;
+          const scales = [rect.width / videoElement.videoWidth, rect.height / videoElement.videoHeight];
+          const fit = getComputedStyle(videoElement).objectFit;
+          const scale = fit === 'cover' ? Math.max(...scales) : Math.min(...scales);
+          const width = fit === 'fill' ? rect.width : videoElement.videoWidth * scale;
+          const height = fit === 'fill' ? rect.height : videoElement.videoHeight * scale;
+          const u = 0.5 + (event.clientX - rect.left - rect.width / 2) / width;
+          const v = 0.5 + (event.clientY - rect.top - rect.height / 2) / height;
+          if (u >= 0 && u <= 1 && v >= 0 && v <= 1 && aimAt(u, v)) event.preventDefault();
+        }
+        videoElement.addEventListener('contextmenu', aimAtPointer);
+        videoElement.addEventListener('pointerup', event => {
+          if (event.pointerType === 'touch') aimAtPointer(event);
+        });
+
         function renderCapWidgets() {
+          document.getElementById('aim-reticle').hidden = !canAim();
           const container = document.getElementById('cap-widgets');
           const prefix = capPrefix();
           const rolePrefix = state.currentLobby ? `lobby:${state.currentLobby.id}/role/` : null;
@@ -5852,6 +5899,7 @@
           let fwdBack = 0;
           if (keys['w'] || keys['arrowup']) fwdBack = 1;
           if (keys['s'] || keys['arrowdown']) fwdBack = -1;
+          if (!keys.shift) fwdBack *= 0.65;
 
           // Turn on axes[3] (positive = left, negative = right)
           let turn = 0;
@@ -6462,6 +6510,17 @@
           if (!window.__teleopKeysEnabled) return;
           const key = event.key.toLowerCase();
 
+          if (event.altKey && event.code === 'KeyW' && isKeyDown && canAim()) {
+            event.preventDefault();
+            if (!event.repeat) aimAt(0.5, 0.5);
+            return;
+          }
+          if (key === 'shift') {
+            state.keysPressed.shift = event.shiftKey;
+            if (anyMovementKeyHeld()) updateAxesFromKeyboard();
+            return;
+          }
+
           // Movement keys (WASD / arrows)
           if (MOVEMENT_KEYS.includes(key)) {
             event.preventDefault();
@@ -6607,6 +6666,10 @@
         }
 
         function resetJoy(sendCommands = true) {
+          if (aimTimer && sendCommands && state.controlChannel?.readyState === 'open') {
+            state.controlChannel.send(JSON.stringify({type: 'aim_cancel'}));
+          }
+          stopAiming();
           stopKeySending();
           stopCameraPtz();
           state.joyAxes = [0, 0, 0, 0, 0, 0];
@@ -6676,6 +6739,8 @@
           state.joyAxes[3] = applyDeadzone(gp.axes[2] || 0);  // right stick X
           state.joyAxes[4] = -applyDeadzone(gp.axes[3] || 0); // right stick Y (inverted)
           state.joyAxes[5] = gp.buttons[7] ? gp.buttons[7].value : 0;  // right trigger
+
+          if (gp.buttons[10]?.pressed && !state.joyButtons[10]) aimAt(0.5, 0.5);
 
           // Map buttons
           for (let i = 0; i < Math.min(gp.buttons.length, state.joyButtons.length); i++) {

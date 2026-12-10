@@ -116,10 +116,16 @@
 
 ## Public station booking pages
 
+- [ ] Set up Postmark integration for transactional email. Verify the sending domain and test delivery of a guest’s reservation confirmation and session link.
+
 - [x] Let station editors publish a location, daily hours, a bookable robot and an optional video preview.
 - [x] Support account-free Stripe reservations and a private session link that opens WebRTC driving during the paid slot.
 
 ## Simulator adapters and real-hardware acceptance
+
+- [x] Run Webots Apartment as a private dev station, verify browser camera and wheel control, and share its Linux GUI locally through authenticated macOS Screen Sharing.
+- [x] Document a repeatable camera-based cruise and turn calibration trial in `sim/README.md`.
+- [ ] Measure the same calibration course on the physical rover and save the validated gains for its camera setup.
 
 - [x] Exercise the production Rosmaster joystick and motor callbacks with a recording driver. Verify command loss, normal release and restart, input limits, and wall-clock jumps. Run `python3 -m unittest discover -s bots/rosmaster-a1_pi/tests -v`.
 - [x] Measure end-to-end command loss on the guest drive page through WebRTC, the ROS 2 bridge, DDS and the Rosmaster controller. Five of six baseline Chrome disconnects exceeded 500 ms. After the gateway sent neutral on input expiry, ten alternating forward/reverse trials reached motor zero in 337–386 ms. See `api/tests/drive_disconnect/README.md`.

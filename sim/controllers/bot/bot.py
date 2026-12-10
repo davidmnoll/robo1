@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import sys
 import os
+import math
+import json
+import queue
 import threading
 import time
 
@@ -36,7 +39,7 @@ try:
     from rclpy.node import Node
     from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
     from geometry_msgs.msg import Twist
-    from sensor_msgs.msg import Image
+    from sensor_msgs.msg import Image, Joy
     from std_msgs.msg import String
     debug("rclpy import OK")
 except ImportError as e:
@@ -73,7 +76,7 @@ def build_logger(robot_id: str) -> Callable[[str], None]:
 class ROS2Bridge:
     """Native ROS2 bridge for camera publishing and cmd_vel subscription."""
 
-    def __init__(self, robot_id: str, log_fn: Callable[[str], None]):
+    def __init__(self, robot_id: str, log_fn: Callable[[str], None], aim_queue=None):
         self.robot_id = robot_id
         self.log = log_fn
         self.node = None
@@ -100,9 +103,9 @@ class ROS2Bridge:
 
         self.node = rclpy.create_node(f"{robot_id}_controller")
 
-        # QoS for camera - BEST_EFFORT for video
+        # Offer reliable delivery for the ROS camera forwarder.
         camera_qos = QoSProfile(
-            reliability=ReliabilityPolicy.BEST_EFFORT,
+            reliability=ReliabilityPolicy.RELIABLE,
             history=HistoryPolicy.KEEP_LAST,
             depth=1
         )
@@ -127,6 +130,18 @@ class ROS2Bridge:
         )
         self.log(f"Subscribed to {cmd_topic}")
 
+        self.joy_sub = self.node.create_subscription(Joy, f"/{robot_id}/joy", self._joy_callback, 10)
+
+        if aim_queue is not None:
+            def enqueue(msg):
+                try:
+                    data = json.loads(msg.data)
+                    if isinstance(data, dict):
+                        aim_queue.put_nowait((time.monotonic(), data))
+                except (ValueError, queue.Full):
+                    pass
+            self.aim_sub = self.node.create_subscription(String, f"/{robot_id}/aim_control", enqueue, 10)
+
         # Spin in background thread
         self._spin_thread = threading.Thread(target=self._spin, daemon=True)
         self._spin_thread.start()
@@ -140,11 +155,16 @@ class ROS2Bridge:
 
     def _cmd_callback(self, msg: Twist):
         """Handle incoming cmd_vel messages."""
-        self.latest_cmd["linear"] = msg.linear.x
-        self.latest_cmd["angular"] = msg.angular.z
-        self.latest_cmd["timestamp"] = time.time()
-        self._cmd_count += 1
-        self.log(f"CMD #{self._cmd_count}: linear={msg.linear.x:.3f} angular={msg.angular.z:.3f}")
+        self._store_command(msg.linear.x, msg.angular.z)
+
+    def _joy_callback(self, msg: Joy):
+        if len(msg.axes) >= 4:
+            self._store_command(msg.axes[1] * 0.22, msg.axes[3] * 2.75)
+
+    def _store_command(self, linear, angular):
+        if not math.isfinite(linear) or not math.isfinite(angular):
+            linear = angular = 0.0
+        self.latest_cmd = {"linear": linear, "angular": angular, "timestamp": time.monotonic()}
 
     def get_cmd(self) -> Dict[str, float]:
         """Get latest command."""
@@ -237,7 +257,7 @@ def main() -> None:
     if args:
         os.environ.update(args)
 
-    robot_id = args.get("ROBOT_ID", robot.getName())
+    robot_id = os.getenv("ROBOT_NAMESPACE_PREFIX", "") + args.get("ROBOT_ID", robot.getName())
     log = build_logger(robot_id)
 
     log(f"Starting controller for {robot_id}")
@@ -278,11 +298,23 @@ def main() -> None:
         except Exception as e:
             log(f"Error getting camera '{camera_name}': {e}")
 
+    aim = None
+    if camera and camera.hasRecognition():
+        depth = robot.getDevice("navigation depth")
+        gps = robot.getDevice("navigation gps")
+        attitude = robot.getDevice("navigation attitude")
+        if depth and gps and attitude:
+            from waypoint import Waypoint
+            for device in (depth, gps, attitude):
+                device.enable(timestep)
+            camera.recognitionEnable(timestep)
+            aim = Waypoint(depth, gps, attitude)
+
     # Initialize ROS2 bridge
     ros_bridge: ROS2Bridge | None = None
     if rclpy is not None:
         try:
-            ros_bridge = ROS2Bridge(robot_id, log)
+            ros_bridge = ROS2Bridge(robot_id, log, aim.events if aim else None)
         except Exception as exc:
             log(f"ROS2 bridge init failed: {exc}")
     else:
@@ -295,7 +327,6 @@ def main() -> None:
     log("Keyboard enabled — click Webots 3D view, then use WASD/arrows to drive")
 
     # Settings
-    command_timeout = 2.0  # Increased timeout
     frame_interval = max(1, int(100 / timestep))  # ~10 fps
     frame_tick = 0
     motor_log_interval = 100  # Log motor state every N iterations
@@ -312,7 +343,7 @@ def main() -> None:
     current_left = 0.0
     current_right = 0.0
     last_cmd_time = 0.0
-    stop_timeout = 5.0  # Stop after 5 seconds of no commands
+    stop_timeout = 0.4
 
     step_count = 0
     while robot.step(timestep) != -1:
@@ -324,7 +355,7 @@ def main() -> None:
         # Move when commands received
         if ros_bridge:
             cmd = ros_bridge.get_cmd()
-            now = time.time()
+            now = time.monotonic()
             time_since_cmd = now - cmd["timestamp"] if cmd["timestamp"] > 0 else 999
 
             # Debug every 100 loops
@@ -338,8 +369,8 @@ def main() -> None:
                 angular = cmd["angular"]
                 # Convert twist to differential drive
                 # TurtleBot3 Burger: max ~6.67 rad/s, wheel_separation ~0.16m
-                base_speed = linear * 6.67
-                turn = angular * 3.0
+                base_speed = linear / 0.033
+                turn = angular * 0.08 / 0.033
                 current_left = base_speed - turn
                 current_right = base_speed + turn
                 log(f"MOTOR: L={current_left:.2f} R={current_right:.2f} (age={time_since_cmd:.2f}s)")
@@ -349,9 +380,15 @@ def main() -> None:
                 current_left = 0.0
                 current_right = 0.0
 
-        # Use current velocities
-        left_speed = current_left
-        right_speed = current_right
+        if aim:
+            manual = bool(current_left or current_right)
+            speeds = aim.update(manual)
+            if speeds is not None:
+                left_speed, right_speed = speeds
+            else:
+                left_speed, right_speed = current_left, current_right
+        else:
+            left_speed, right_speed = current_left, current_right
 
         # Clamp speeds to motor max (TurtleBot3 Burger max ~6.67 rad/s)
         max_speed = 6.67
@@ -373,8 +410,8 @@ def main() -> None:
                 # Convert wheel speeds back to linear/angular for telemetry
                 # Linear = (left + right) / 2, Angular = (right - left) / wheel_base
                 # Using simplified conversion (inverse of what we use to convert twist to wheel speeds)
-                linear_cmd = (left_speed + right_speed) / 2.0 / 20.0
-                angular_cmd = (right_speed - left_speed) / 2.0 / 10.0
+                linear_cmd = (left_speed + right_speed) * 0.033 / 2
+                angular_cmd = (right_speed - left_speed) * 0.033 / 0.16
                 ros_bridge.publish_telemetry(linear_cmd, angular_cmd)
 
     # Cleanup

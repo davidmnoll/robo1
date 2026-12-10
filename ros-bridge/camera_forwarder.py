@@ -269,6 +269,7 @@ class RobotBridgeNode(Node):
         # Capability channel state (goal/proof envelopes; shared/capability.proto).
         # The bridge is the provider of the audio capabilities: it applies
         # goals to _audio_state and emits proofs of the applied values.
+        self.aim_publishers = {}
         self._cap_channels: Dict[str, RTCDataChannel] = {}
         self._cap_heads: Dict[str, str] = {}  # path -> our proof-chain head
         self._audio_state: Dict[str, dict] = {}  # robot -> {gain, muted, speaker_enabled}
@@ -324,6 +325,17 @@ class RobotBridgeNode(Node):
 
         new_robots = found - self.discovered_robots
         gone_robots = self.discovered_robots - found
+
+        for robot in found:
+            # The Webots controller subscribes only when registered depth and pose are available.
+            topic = f"/{robot}/aim_control"
+            if robot not in self.aim_publishers and self.count_subscribers(topic):
+                self.aim_publishers[robot] = self.create_publisher(String, topic, 10)
+                self._send_cap_declarations(robot)
+        for robot in set(self.aim_publishers):
+            if robot not in found or not self.count_subscribers(f"/{robot}/aim_control"):
+                self.destroy_publisher(self.aim_publishers.pop(robot))
+                self._cap_send(robot, "navigation/aim_point", {"value": {"active": False, "ready": False}})
 
         for robot in new_robots:
             self.get_logger().info(f"Discovered robot: {robot}")
@@ -881,6 +893,15 @@ class RobotBridgeNode(Node):
         for suffix, manifest in self._CAP_MANIFESTS.items():
             self._cap_send(robot, suffix, {"manifest": manifest, "value": values[suffix]})
 
+        if robot in self.aim_publishers:
+            deps = ("camera/stream", "motion/drive", "perception/scene_depth", "perception/object_detection")
+            status = {"mode": "PERSISTENT", "key": "CONST", "schema": {"type":"BOOL"}, "readOnly": True}
+            for suffix in deps:
+                self._cap_send(robot, suffix, {"manifest":status, "value":True})
+            self._cap_send(robot, "navigation/aim_point", {"manifest":{
+                **status, "requires":[f"bot:{robot}/{suffix}" for suffix in deps]
+            }, "value":{"ready": True, "active": True}})
+
     def _handle_cap_message(self, robot: str, message: str) -> None:
         try:
             msg = json.loads(message)
@@ -948,6 +969,10 @@ class RobotBridgeNode(Node):
                         f"axes[3]={axes[3] if len(axes) > 3 else 0:.2f}"
                     )
 
+            elif msg_type in ("aim_point", "aim_hold", "aim_cancel"):
+                publisher = self.aim_publishers.get(robot_id)
+                if publisher:
+                    publisher.publish(String(data=message))
             elif msg_type == "camera_ptz":
                 publisher = self.ptz_publishers.get(robot_id)
                 if not publisher:
@@ -1045,7 +1070,7 @@ class RobotBridgeNode(Node):
         websocket.enableTrace(False)
         while True:
             url = self._build_command_ws_url()
-            self.get_logger().info(f"Connecting to command websocket at {url}")
+            self.get_logger().info(f"Connecting to command websocket at {url.partition('?')[0]}")
             ws_app = websocket.WebSocketApp(
                 url,
                 on_open=self._ws_on_open,

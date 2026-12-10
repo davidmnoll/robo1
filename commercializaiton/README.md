@@ -12,6 +12,10 @@ Start with a single supervised rover in a repeatable indoor course. Sell a sched
 
 ## What one session earns
 
+### A vendor demo pilot to explore
+
+A robot vendor might pay to let a prospective buyer drive its hardware before arranging a site visit. Ask vendors who runs demos today, what a qualified lead means to their sales team, and whether they would pay for a completed demonstration. For a first trial, ask one vendor to invite three prospects to supervised appointments on one robot. Track completed drives, operator time, buyer consent to a sales follow-up, and whether the vendor pays for a second batch. Compare a flat hosting fee with a fee per completed demo before committing to either.
+
 Keep a row per booking with the date, station, price collected, refund, payment fee, operator time, viewer-minutes, measured billable traffic, venue cost and maintenance provision. Use the cost of the actual media path, including TURN when used. Reconcile the estimate with the cloud bill. Exclude taxes collected on behalf of the government from revenue.
 
 **Contribution per session** = collected price − refunds − payment fees − operator labor − network/compute usage − venue share − consumables and repair allowance.

@@ -12,7 +12,7 @@ EXTERNPROTO "https://raw.githubusercontent.com/cyberbotics/webots/R2025a/project
 EXTERNPROTO "https://raw.githubusercontent.com/cyberbotics/webots/R2025a/projects/objects/living_room_furniture/protos/Sofa.proto"
 EXTERNPROTO "https://raw.githubusercontent.com/cyberbotics/webots/R2025a/projects/objects/living_room_furniture/protos/Carpet.proto"
 EXTERNPROTO "https://raw.githubusercontent.com/cyberbotics/webots/R2025a/projects/objects/plants/protos/PottedTree.proto"
-EXTERNPROTO "../protos/TurtleBot3Burger.proto"
+EXTERNPROTO "https://raw.githubusercontent.com/cyberbotics/webots/R2025a/projects/robots/robotis/turtlebot/protos/TurtleBot3Burger.proto"
 EXTERNPROTO "https://raw.githubusercontent.com/cyberbotics/webots/R2025a/projects/devices/robotis/protos/RobotisLds01.proto"
 
 WorldInfo {
@@ -160,10 +160,21 @@ DEF BOT_ALPHA TurtleBot3Burger {
   controllerArgs ["ROBOT_ID=bot_alpha"]
   extensionSlot [
     RobotisLds01 { }
+    GPS { name "navigation gps" }
+    InertialUnit { name "navigation attitude" }
+    RangeFinder {
+      translation 0.03 0 0.22
+      name "navigation depth"
+      width 320
+      height 240
+      fieldOfView 2
+      minRange 0.04
+      maxRange 8
+    }
     Camera {
       translation 0.03 0 0.22
-      rotation 0 -1 0 -1.5708
       name "camera"
+      recognition Recognition { }
       fieldOfView 2
       width 320
       height 240
@@ -181,10 +192,21 @@ DEF BOT_BETA TurtleBot3Burger {
   controllerArgs ["ROBOT_ID=bot_beta"]
   extensionSlot [
     RobotisLds01 { }
+    GPS { name "navigation gps" }
+    InertialUnit { name "navigation attitude" }
+    RangeFinder {
+      translation 0.03 0 0.22
+      name "navigation depth"
+      width 320
+      height 240
+      fieldOfView 2
+      minRange 0.04
+      maxRange 8
+    }
     Camera {
       translation 0.03 0 0.22
-      rotation 0 -1 0 -1.5708
       name "camera"
+      recognition Recognition { }
       fieldOfView 2
       width 320
       height 240
