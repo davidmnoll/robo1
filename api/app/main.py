@@ -91,6 +91,7 @@ from app.capabilities import (
     make_lobby_manifest,
     role_audio_path,
 )
+from app.station_feed import StationFeed, video_only
 from app.virtual_world import RaycastCameraTrack, VirtualWorld
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -7715,6 +7716,56 @@ async def broadcast_telemetry(robot_id: str, data: Dict[str, Any]) -> None:
 
 
 
+station_feeds: dict[int, StationFeed] = {}
+
+
+@app.websocket("/api/lobbies/{lobby_id}/feed")
+async def watch_station_feed(websocket: WebSocket, lobby_id: int):
+    await websocket.accept()
+    peer = track = feed = None
+    try:
+        identity = await authenticate_socket(websocket)
+        if identity is None:
+            return
+        user_id, expires = identity
+        if not await station_stream_access(lobby_id, user_id):
+            await websocket.close(code=1008)
+            return
+        feed = station_feeds.get(lobby_id)
+        offer = await asyncio.wait_for(websocket.receive_json(), 12)
+        if not feed or not isinstance(offer, dict) or not video_only(offer.get("sdp")):
+            await websocket.close(code=1003)
+            return
+        peer = RTCPeerConnection()
+        await peer.setRemoteDescription(RTCSessionDescription(type="offer", sdp=offer["sdp"]))
+        track = await feed.subscribe(websocket)
+        transceiver = peer.getTransceivers()[0]
+        transceiver.direction = "sendonly"
+        transceiver.sender.replaceTrack(track)
+        await peer.setLocalDescription(await peer.createAnswer())
+        await websocket.send_json({"type": "answer", "sdp": peer.localDescription.sdp})
+        while _time.time() < expires and await station_stream_access(lobby_id, user_id):
+            try:
+                await asyncio.wait_for(websocket.receive_text(), timeout=8)
+                break
+            except asyncio.TimeoutError:
+                if peer.connectionState in ("failed", "closed"):
+                    break
+    except (WebSocketDisconnect, HTTPException, RuntimeError, ValueError, asyncio.TimeoutError):
+        pass
+    finally:
+        if track:
+            track.stop()
+        if feed:
+            await feed.release(websocket)
+        if peer:
+            await peer.close()
+        try:
+            await websocket.close()
+        except (RuntimeError, OSError):
+            pass
+
+
 @app.websocket("/api/internal/ws/lobbies")
 async def robot_command_bridge(websocket: WebSocket) -> None:
     api_key = websocket.query_params.get("api_key") or websocket.headers.get("x-api-key", "")
@@ -7784,6 +7835,25 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                            | {"register_studio", "table_update"})
                 if msg_type not in allowed:
                     continue
+            if msg_type == "station_feed":
+                current = station_feeds.get(lobby_id)
+                path = lobby_cap_path(lobby_id, "video/feed")
+                if message.get("available") is True and current is None:
+                    station_feeds[lobby_id] = StationFeed(websocket)
+                    capability_broker.emit_proof(path, {
+                        "manifest": {"mode":"PERSISTENT", "key":"CONST", "schema":{"type":"BOOL"},
+                                     "readOnly":True, "description":"Station video feed"},
+                        "value": True}, owner_conn=host_conn_id)
+                elif message.get("available") is False and current and current.host is websocket:
+                    station_feeds.pop(lobby_id)
+                    capability_broker.emit_proof(path, {"tombstone":True})
+                    await current.close()
+                continue
+            if msg_type == "station_feed_answer":
+                current = station_feeds.get(lobby_id)
+                if current and current.host is websocket:
+                    await current.answer(message)
+                continue
             if msg_type == "register_robots":
                 robots = [value.strip() for value in message.get("robots", []) if value.strip()]
                 async with command_ws_lock:
@@ -8095,6 +8165,10 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
     except WebSocketDisconnect:
         pass
     finally:
+        feed = station_feeds.get(lobby_id)
+        if feed and feed.host is websocket:
+            station_feeds.pop(lobby_id)
+            await feed.close()
         if monitor:
             monitor.cancel()
         capability_broker.unsubscribe_prefix(f"{host_conn_id}:")

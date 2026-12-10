@@ -1115,7 +1115,7 @@ def _is_durable_path(path: str) -> bool:
     """Ephemeral connection-scoped witnesses and live endpoints are not persisted."""
     if f"/{SPEAKER_VOTE}s/" in path:
         return False
-    if "/members/" in path or path.endswith("/ready"):
+    if "/members/" in path or path.endswith(("/ready", "/video/feed")):
         return False
     if "/audio/produce" in path or "/audio/consume" in path or "/audio/routes/" in path:
         return False

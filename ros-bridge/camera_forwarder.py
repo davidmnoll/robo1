@@ -234,6 +234,11 @@ class RobotBridgeNode(Node):
         self.ws_lock = threading.Lock()
         self.ws_app: websocket.WebSocketApp | None = None
 
+        self.feed_topic = os.getenv("LOBBY_FEED_TOPIC", "").strip()
+        self.feed_available = False
+        self.feed_peer = self.feed_subscription = self.feed_session = None
+        self.feed_lock = asyncio.Lock()
+
         # Discovered robots and their ROS resources
         self.discovered_robots: Set[str] = set()
         self.streaming_robots: Set[str] = set()
@@ -322,6 +327,13 @@ class RobotBridgeNode(Node):
             m = _CAMERA_TOPIC_RE.match(topic_name)
             if m:
                 found.add(m.group(1))
+
+        if self.feed_topic:
+            available = any(name == self.feed_topic and "sensor_msgs/msg/Image" in types
+                            for name, types in topic_names_and_types) and self.count_publishers(self.feed_topic) > 0
+            if available != self.feed_available:
+                self.feed_available = available
+                self._send_ws_message({"type":"station_feed", "available":available})
 
         new_robots = found - self.discovered_robots
         gone_robots = self.discovered_robots - found
@@ -555,6 +567,9 @@ class RobotBridgeNode(Node):
         track = self._video_tracks.get(robot_id)
         if not track:
             return
+        self._push_image(track, robot_id, msg)
+
+    def _push_image(self, track, robot_id, msg):
         raw = bytes(msg.data)
         encoding = msg.encoding or "bgra8"
 
@@ -1089,8 +1104,47 @@ class RobotBridgeNode(Node):
                     self.ws_app = None
             time.sleep(2.0)
 
+    async def _stop_feed(self):
+        if self.feed_subscription is not None:
+            self.destroy_subscription(self.feed_subscription)
+        peer = self.feed_peer
+        self.feed_peer = self.feed_subscription = self.feed_session = None
+        if peer:
+            await peer.close()
+
+    async def _feed_signal(self, message):
+        async with self.feed_lock:
+            session = message.get("session")
+            if message["type"] == "station_feed_stop":
+                if not session or session == self.feed_session:
+                    await self._stop_feed()
+                return
+            if not self.feed_available:
+                return
+            await self._stop_feed()
+            try:
+                if not self._ice_servers_fetched:
+                    await asyncio.to_thread(self._fetch_ice_servers)
+                self.feed_session = session
+                pc = self.feed_peer = RTCPeerConnection(RTCConfiguration(iceServers=list(self._ice_servers)))
+                await pc.setRemoteDescription(RTCSessionDescription(type="offer", sdp=message["sdp"]))
+                track = RosVideoTrack("station feed")
+                self.feed_subscription = self.create_subscription(
+                    Image, self.feed_topic, lambda msg: self._push_image(track, "station feed", msg),
+                    QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
+                transceiver = pc.getTransceivers()[0]
+                transceiver.direction = "sendonly"
+                transceiver.sender.replaceTrack(track)
+                await pc.setLocalDescription(await pc.createAnswer())
+                self._send_ws_message({"type":"station_feed_answer", "session":session, "sdp":pc.localDescription.sdp})
+            except Exception as exc:
+                self.get_logger().warning(f"Station feed negotiation failed: {exc}")
+                await self._stop_feed()
+
     def _ws_on_open(self, ws: websocket.WebSocketApp) -> None:
         self.get_logger().info("Command websocket connected")
+        if self.feed_available:
+            self._send_ws_message({"type":"station_feed", "available":True})
         robots = sorted(self.discovered_robots)
         if robots:
             self._send_ws_message({"type": "register_robots", "robots": robots})
@@ -1105,7 +1159,9 @@ class RobotBridgeNode(Node):
 
         msg_type = payload.get("type")
 
-        if msg_type == "command":
+        if msg_type in ("station_feed_offer", "station_feed_stop"):
+            asyncio.run_coroutine_threadsafe(self._feed_signal(payload), self._aio_loop)
+        elif msg_type == "command":
             robot = payload.get("robot")
             cmd = payload.get("command") or {}
             linear_x = float(cmd.get("linear_x", 0.0))
@@ -1134,6 +1190,7 @@ class RobotBridgeNode(Node):
             self._handle_webrtc_answer(payload)
 
     def _ws_on_close(self, ws: websocket.WebSocketApp, close_status_code, close_msg) -> None:
+        asyncio.run_coroutine_threadsafe(self._feed_signal({"type":"station_feed_stop"}), self._aio_loop)
         self.get_logger().warning(f"Command websocket closed: {close_status_code} {close_msg}")
 
     def _ws_on_error(self, ws: websocket.WebSocketApp, error: Exception) -> None:

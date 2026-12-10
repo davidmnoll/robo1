@@ -1269,3 +1269,11 @@ input, textarea, select {
 #station-website-frame {width:100%;height:65vh;border:0;margin-top:.75rem}
 #station-role-buttons {display:flex;gap:.5rem;flex-wrap:wrap}
 #detail-robots[hidden], #detail-broadcast-btn[hidden] {display:none}
+
+#station-feed {
+  width: 100%;
+  max-height: min(55vh, 34rem);
+  object-fit: contain;
+  background: #101318;
+  border-radius: 12px;
+}

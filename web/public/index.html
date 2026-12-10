@@ -260,6 +260,7 @@
             <section id="station-website" hidden><a id="station-website-open" target="_blank" rel="noopener noreferrer"></a><span id="website-launch-status" role="status"></span>
               <iframe id="station-website-frame" title="Station website" sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer" hidden></iframe></section>
             <button id="enter-table" type="button" hidden>Play Yahtzee</button>
+            <video id="station-feed" hidden autoplay muted playsinline controls aria-label="Live station camera"></video>
             <div id="detail-capabilities" hidden></div>
             <div id="detail-robots" class="robot-grid"></div>
             <!-- Stripe Session Checkout Modal -->
@@ -1585,8 +1586,85 @@
           }
         }
 
+        const feedVideo = document.getElementById('station-feed');
+        let feedSession = null;
+        let feedRetry;
+        function syncStationFeed() {
+          const id = state.currentLobby?.id;
+          const wanted = state.view === 'detail' && state.lobbyTab === 'lobby' && !document.hidden &&
+            state.authToken && state.caps[`lobby:${id}/video/feed`]?.value === true;
+          if (wanted && feedSession?.id === id) return;
+          clearTimeout(feedRetry);
+          if (feedSession) {
+            const previous = feedSession;
+            feedSession = null;
+            previous.socket?.close();
+            previous.peer?.close();
+          }
+          feedVideo.srcObject = null;
+          feedVideo.hidden = true;
+          if (!wanted) return;
+          const session = feedSession = {id};
+          connectStationFeed(session).catch(() => retryStationFeed(session));
+        }
+
+        function retryStationFeed(session) {
+          if (feedSession !== session) return;
+          session.socket?.close();
+          session.peer?.close();
+          feedVideo.hidden = true;
+          feedVideo.srcObject = null;
+          clearTimeout(feedRetry);
+          feedRetry = setTimeout(() => {
+            if (feedSession === session) {
+              feedSession = null;
+              syncStationFeed();
+            }
+          }, 5000);
+        }
+
+        async function connectStationFeed(session) {
+          const iceServers = await fetchIceServers();
+          if (feedSession !== session) return;
+          const peer = session.peer = new RTCPeerConnection({iceServers});
+          peer.addTransceiver('video', {direction:'recvonly'});
+          peer.ontrack = ({track}) => {
+            if (feedSession === session) {
+              feedVideo.srcObject = new MediaStream([track]);
+              feedVideo.hidden = false;
+            }
+          };
+          peer.onconnectionstatechange = () => {
+            if (peer.connectionState === 'failed') retryStationFeed(session);
+          };
+          await peer.setLocalDescription(await peer.createOffer());
+          if (peer.iceGatheringState !== 'complete') {
+            await new Promise(resolve => {
+              const timer = setTimeout(resolve, 3500);
+              peer.onicegatheringstatechange = () => {
+                if (peer.iceGatheringState === 'complete') { clearTimeout(timer); resolve(); }
+              };
+            });
+          }
+          if (feedSession !== session) return;
+          const socket = session.socket = new WebSocket(`${resolveWsBaseUrl()}/lobbies/${session.id}/feed`);
+          socket.onopen = () => {
+            socket.send(JSON.stringify({type:'authenticate', token:state.authToken}));
+            socket.send(JSON.stringify({sdp:peer.localDescription.sdp}));
+          };
+          socket.onmessage = async ({data}) => {
+            if (feedSession !== session) return;
+            try { await peer.setRemoteDescription(JSON.parse(data)); }
+            catch { retryStationFeed(session); }
+          };
+          socket.onclose = () => retryStationFeed(session);
+        }
+        document.addEventListener('visibilitychange', syncStationFeed);
+        window.addEventListener('pagehide', () => { feedSession?.socket?.close(); });
+
         function showView(view) {
           state.view = view;
+          syncStationFeed();
           if (view === 'home' || view === 'lobbies') {
             lastBrowseView = view;
           }
@@ -4753,6 +4831,7 @@
             tab = 'lobby';
           }
           state.lobbyTab = tab;
+          syncStationFeed();
           tabButtons.forEach((btn) => btn.classList.toggle('active', btn.dataset.tab === tab));
           tabPanels.forEach((panel) => {
             const match = panel.getAttribute('data-panel') === tab;
@@ -5054,6 +5133,8 @@
               if (k in body) fact[k] = body[k];
             }
           }
+
+          if (msg.path === `lobby:${state.currentLobby?.id}/video/feed`) syncStationFeed();
 
           // Judge FRESH witness proofs via provenance.goal matching (works for both lobby & bot caps!)
           const provGoal = body.provenance?.goal;

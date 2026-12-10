@@ -6,7 +6,7 @@ After restarting Docker Desktop, run `docker start robo1-webots-gui-sim robo1-we
 
 For another simulator installation, the image starts a shared display when `WEBOTS_VNC_PASSWORD_FILE` names a read-only mounted password file. Publish the display with `-p 127.0.0.1:5905:5900` and give the simulator and bridge the same ROS domain and Docker network. Supply the station key only to the bridge.
 
-The fixed ceiling camera publishes the apartment overview at `/camera/image_raw` on the simulator’s ROS domain (38 on the dev Mac). It sends 640×512 BGRA images stamped with simulation time. The two rover cameras keep their own namespaced topics.
+The fixed ceiling camera publishes the apartment overview at `/camera/image_raw` on the simulator’s ROS domain (38 on the dev Mac). It sends 640×512 BGRA images stamped with simulation time. Set `LOBBY_FEED_TOPIC=/camera/image_raw` on the ROS bridge to advertise this camera as the station’s `video/feed` capability. Authorized visitors see the feed in the station view. The first viewer starts the shared uplink and the last viewer leaving stops it. The two rover cameras keep their own namespaced topics.
 
 ## Calibrating the camera view
 
