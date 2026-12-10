@@ -121,6 +121,9 @@
 
 ## Simulator adapters and real-hardware acceptance
 
+- [x] Exercise the production Rosmaster joystick and motor callbacks with a recording driver. Verify command loss, normal release and restart, input limits, and wall-clock jumps. Run `python3 -m unittest discover -s bots/rosmaster-a1_pi/tests -v`.
+- [ ] Measure end-to-end stop latency from the last browser input through the gateway and ROS bridge, then measure wheel motion on the physical Rosmaster.
+
 - [ ] After public station booking pages, bridge Map Studio, Webots (`sim/worlds/turtlebot_apartment.wbt`), Gazebo and Isaac Sim through Robo1's transport, control, capability and billing interfaces. Keep `api/app/virtual_world.py` as a lightweight pre-flight and smoke-test backend.
 - [ ] Define one sim/real contract for the Rosmaster and all simulator adapters. Specify `linear_mps` and `angular_rps`, camera pan/tilt units, frames of reference, axes/signs, camera resolution/aspect options and frame timestamps. Expose supported hardware and limits through `GET /api/lobbies/{id}/capabilities`; verify the same client against each backend by changing only the station ID.
 - [ ] Gate real-hardware script control on verified bridge-side motor zero within 300–500 ms of command loss, speed and acceleration clamps, browser/local human override and a priority E-stop. Exercise disconnects, stale commands and conflicting inputs in simulation and on supervised hardware.
