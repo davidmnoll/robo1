@@ -123,6 +123,7 @@
 
 ## Simulator adapters and real-hardware acceptance
 
+- [x] Verify capability-driven camera waypoints and Shift sprint on dev. In Webots Apartment, Chrome received 320×240 video, right-click drove at 0.14 m/s, W cruised at 0.143 m/s, Shift+W reached 0.22 m/s, and Space stopped the robot. Alt+W, emulated left-stick press and touch dispatched waypoint commands.
 - [x] Run Webots Apartment as a private dev station, verify browser camera and wheel control, and share its Linux GUI locally through authenticated macOS Screen Sharing.
 - [x] Document a repeatable camera-based cruise and turn calibration trial in `sim/README.md`.
 - [ ] Measure the same calibration course on the physical rover and save the validated gains for its camera setup.
