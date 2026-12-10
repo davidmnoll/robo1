@@ -123,6 +123,7 @@
 
 ## Simulator adapters and real-hardware acceptance
 
+- [x] Stream the Webots ceiling camera through the station-level `video/feed` capability. Two Chrome sessions decoded 640×512 video on dev from one on-demand ROS subscription. Leaving one session kept the other playing, and leaving both released the subscription.
 - [x] Publish the fixed Webots ceiling camera on `/camera/image_raw`. Verify timestamped 640×512 images of the apartment and both TurtleBots from the dev ROS bridge.
 - [x] Verify capability-driven camera waypoints and Shift sprint on dev. In Webots Apartment, Chrome received 320×240 video, right-click drove at 0.14 m/s, W cruised at 0.143 m/s, Shift+W reached 0.22 m/s, and Space stopped the robot. Alt+W, emulated left-stick press and touch dispatched waypoint commands.
 - [x] Run Webots Apartment as a private dev station, verify browser camera and wheel control, and share its Linux GUI locally through authenticated macOS Screen Sharing.
