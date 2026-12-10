@@ -6695,8 +6695,8 @@
           const vertical = Number(Boolean(keys.i)) - Number(Boolean(keys.k));
           if (vertical && keys.shift) {
             if (!state.viewOnly && state.controlChannel?.readyState === 'open' &&
-                state.caps[capPrefix() + 'camera/zoom']?.manifest) {
-              state.controlChannel.send(JSON.stringify({type:'camera_zoom', step:vertical}));
+                state.caps[capPrefix() + 'camera/optical_zoom']?.value === true) {
+              state.controlChannel.send(JSON.stringify({type:'camera_optical_zoom', step:vertical}));
               resetIdleTimeout();
             }
           } else if (vertical) {

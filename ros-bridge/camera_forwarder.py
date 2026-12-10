@@ -18,6 +18,7 @@ import rclpy
 import websocket
 from aiortc import RTCConfiguration, RTCDataChannel, RTCIceServer, RTCPeerConnection, RTCSessionDescription, VideoStreamTrack, AudioStreamTrack
 from av import VideoFrame, AudioFrame
+from std_srvs.srv import Trigger
 from sensor_msgs.msg import Joy
 from rclpy.node import Node
 from rclpy.publisher import Publisher
@@ -261,7 +262,8 @@ class RobotBridgeNode(Node):
         self._slam_map_channels: Dict[str, RTCDataChannel] = {}
 
         # SFU: one track and one PC per robot (forwarder -> server)
-        self.zoom_factors: Dict[str, float] = {}
+        self.lens_clients = {}
+        self.lens_requests = {}
         self._video_tracks: Dict[str, RosVideoTrack] = {}
         self._audio_tracks: Dict[str, RosAudioTrack] = {}
         self._peer_connections: Dict[str, RTCPeerConnection] = {}
@@ -339,6 +341,22 @@ class RobotBridgeNode(Node):
         new_robots = found - self.discovered_robots
         gone_robots = self.discovered_robots - found
 
+        services = {name for name, types in self.get_service_names_and_types()
+                    if "std_srvs/srv/Trigger" in types}
+        lenses = {ns for ns in found if all(f"/{ns}/optical_zoom/{action}" in services
+                                            for action in ("in", "out"))}
+        for ns in self.lens_clients.keys() - lenses:
+            for client in self.lens_clients.pop(ns).values():
+                self.destroy_client(client)
+            self.lens_requests.pop(ns, None)
+            self._cap_send(ns, "camera/optical_zoom", {"tombstone": True})
+        for ns in lenses - self.lens_clients.keys():
+            self.lens_clients[ns] = {
+                step: self.create_client(Trigger, f"/{ns}/optical_zoom/{action}")
+                for step, action in ((1, "in"), (-1, "out"))
+            }
+            self._send_cap_declarations(ns)
+
         for robot in found:
             # The Webots controller subscribes only when registered depth and pose are available.
             topic = f"/{robot}/aim_control"
@@ -410,7 +428,6 @@ class RobotBridgeNode(Node):
             lambda msg, ns=robot: self._handle_frame(ns, msg),
             _CAMERA_QOS,
         )
-        self.zoom_factors[robot] = 1.0
         self.streaming_robots.add(robot)
 
         # Create video track
@@ -569,7 +586,7 @@ class RobotBridgeNode(Node):
         track = self._video_tracks.get(robot_id)
         if not track:
             return
-        self._push_image(track, robot_id, msg, self.zoom_factors.get(robot_id, 1.0))
+        self._push_image(track, robot_id, msg)
 
     def _push_image(self, track, robot_id, msg, zoom=1.0):
         raw = bytes(msg.data)
@@ -914,11 +931,15 @@ class RobotBridgeNode(Node):
             "audio/muted": state["muted"],
             "audio/speaker/enabled": state["speaker_enabled"],
         }
-        self._cap_send(robot, "camera/zoom", {
-            "manifest": {"mode":"PERSISTENT", "key":"CONST", "readOnly":True,
-                         "schema":{"type":"FLOAT", "min":1, "max":4}, "description":"Camera zoom"},
-            "value": self.zoom_factors.get(robot, 1.0),
-        })
+        self._cap_send(robot, "camera/zoom", {"tombstone": True})
+        if robot in self.lens_clients:
+            self._cap_send(robot, "camera/optical_zoom", {
+                "manifest": {"mode": "PERSISTENT", "key": "CONST", "readOnly": True,
+                             "schema": {"type": "BOOL"}, "description": "Lens zoom"},
+                "value": True,
+            })
+        else:
+            self._cap_send(robot, "camera/optical_zoom", {"tombstone": True})
         for suffix, manifest in self._CAP_MANIFESTS.items():
             self._cap_send(robot, suffix, {"manifest": manifest, "value": values[suffix]})
 
@@ -998,25 +1019,16 @@ class RobotBridgeNode(Node):
                         f"axes[3]={axes[3] if len(axes) > 3 else 0:.2f}"
                     )
 
-            elif msg_type == "camera_zoom":
+            elif msg_type == "camera_optical_zoom":
                 step = data.get("step")
                 if type(step) is int and step in (-1, 1) and robot_id in self.streaming_robots:
-                    zoom = self.zoom_factors.get(robot_id, 1.0)
-                    updated = max(1.0, min(4.0, zoom + 0.125 * step))
-                    if updated != zoom:
-                        self.zoom_factors[robot_id] = updated
-                        self._cap_send(robot_id, "camera/zoom", {"value":updated})
+                    client = self.lens_clients.get(robot_id, {}).get(step)
+                    pending = self.lens_requests.get(robot_id)
+                    if client and client.service_is_ready() and (pending is None or pending.done()):
+                        self.lens_requests[robot_id] = client.call_async(Trigger.Request())
             elif msg_type in ("aim_point", "aim_hold", "aim_cancel"):
                 publisher = self.aim_publishers.get(robot_id)
                 if publisher:
-                    if msg_type == "aim_point":
-                        zoom = self.zoom_factors.get(robot_id, 1.0)
-                        for axis in ("u", "v"):
-                            value = data.get(axis)
-                            if type(value) not in (int, float) or not 0 <= value <= 1:
-                                return
-                            data[axis] = 0.5 + (value - 0.5) / zoom
-                        message = json.dumps(data)
                     publisher.publish(String(data=message))
             elif msg_type == "camera_ptz":
                 publisher = self.ptz_publishers.get(robot_id)

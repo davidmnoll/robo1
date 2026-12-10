@@ -169,6 +169,8 @@ def generate_launch_description():
         audio_stream_node,
         audio_play_node,
         camera_node,
+        Node(package='rosmaster_robot', executable='optical_zoom', output='screen',
+             parameters=[{'camera_device': camera_device, 'robot_id': robot_id}]),
         ydlidar_node,
         static_tf_base_to_laser,
         # slam_node,  # Disabled - crashes Pi

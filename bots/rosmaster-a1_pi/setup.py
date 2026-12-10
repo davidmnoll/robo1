@@ -22,6 +22,7 @@ setup(
         'console_scripts': [
             'controller = rosmaster_robot.controller:main',
             'audio_stream = rosmaster_robot.audio_stream:main',
+            'optical_zoom = rosmaster_robot.optical_zoom:main',
             'audio_play = rosmaster_robot.audio_play:main',
         ],
     },

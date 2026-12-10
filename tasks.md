@@ -129,8 +129,8 @@
 
 ## Simulator adapters and real-hardware acceptance
 
-- [x] Add 1×–4× digital zoom to the shared ROS camera stream. Verify Shift+I/K and ordinary tilt independently in Chrome on dev, and check camera-point mapping at 4×.
-- [ ] Verify zoom on the physical Rosmaster using the updated ROS bridge.
+- [x] Route Shift+I/K to camera-native zoom when the ROS camera advertises it. Keep the software crop available for future use.
+- [ ] Verify optical lens travel in both directions on the fitted Rosmaster camera with the updated robot package and bridge.
 
 - [x] Stream the Webots ceiling camera through the station-level `video/feed` capability. Two Chrome sessions decoded 640×512 video on dev from one on-demand ROS subscription. Leaving one session kept the other playing, and leaving both released the subscription.
 - [x] Publish the fixed Webots ceiling camera on `/camera/image_raw`. Verify timestamped 640×512 images of the apartment and both TurtleBots from the dev ROS bridge.
