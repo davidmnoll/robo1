@@ -121,6 +121,12 @@
 - [x] Let station editors publish a location, daily hours, a bookable robot and an optional video preview.
 - [x] Support account-free Stripe reservations and a private session link that opens WebRTC driving during the paid slot.
 
+## Agent cars and station equipment (brainstorm)
+
+- [ ] Prototype a read-only monitoring session in Webots. Give an agent a car seat, an owner, a station-scoped observation grant, a spending limit and an expiry. Keep the existing shared feed live while the session is active. Record monitoring compute and external delivery separately.
+- [ ] Trial a separate, revocable drive grant in simulation. An operator taking control should cancel the agent’s outstanding command, and handing control back should require an explicit action.
+- [ ] Model a station-resident car for its robots and human operators. Let the rover expose drive inputs and camera, audio and telemetry outputs. Let an attached PTZ module expose just its camera controls and stream. Prototype one parent/child connection and track usage once per service, with the customer as payer and the station operator as payee.
+
 ## Simulator adapters and real-hardware acceptance
 
 - [x] Stream the Webots ceiling camera through the station-level `video/feed` capability. Two Chrome sessions decoded 640×512 video on dev from one on-demand ROS subscription. Leaving one session kept the other playing, and leaving both released the subscription.

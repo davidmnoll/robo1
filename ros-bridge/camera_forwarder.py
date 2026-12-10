@@ -261,6 +261,7 @@ class RobotBridgeNode(Node):
         self._slam_map_channels: Dict[str, RTCDataChannel] = {}
 
         # SFU: one track and one PC per robot (forwarder -> server)
+        self.zoom_factors: Dict[str, float] = {}
         self._video_tracks: Dict[str, RosVideoTrack] = {}
         self._audio_tracks: Dict[str, RosAudioTrack] = {}
         self._peer_connections: Dict[str, RTCPeerConnection] = {}
@@ -409,6 +410,7 @@ class RobotBridgeNode(Node):
             lambda msg, ns=robot: self._handle_frame(ns, msg),
             _CAMERA_QOS,
         )
+        self.zoom_factors[robot] = 1.0
         self.streaming_robots.add(robot)
 
         # Create video track
@@ -567,9 +569,9 @@ class RobotBridgeNode(Node):
         track = self._video_tracks.get(robot_id)
         if not track:
             return
-        self._push_image(track, robot_id, msg)
+        self._push_image(track, robot_id, msg, self.zoom_factors.get(robot_id, 1.0))
 
-    def _push_image(self, track, robot_id, msg):
+    def _push_image(self, track, robot_id, msg, zoom=1.0):
         raw = bytes(msg.data)
         encoding = msg.encoding or "bgra8"
 
@@ -588,7 +590,14 @@ class RobotBridgeNode(Node):
         except ValueError as e:
             self.get_logger().warning(f"Frame conversion error for {robot_id}: {e}")
             return
+        if zoom > 1:
+            width = max(1, round(msg.width / zoom))
+            height = max(1, round(msg.height / zoom))
+            left, top = (msg.width - width) // 2, (msg.height - height) // 2
+            array = np.ascontiguousarray(array[top:top + height, left:left + width])
         frame = VideoFrame.from_ndarray(array, format="bgra")
+        if zoom > 1:
+            frame = frame.reformat(width=msg.width, height=msg.height)
         track.push_frame(frame)
 
     # ── ICE server config ────────────────────────────────────────────
@@ -905,6 +914,11 @@ class RobotBridgeNode(Node):
             "audio/muted": state["muted"],
             "audio/speaker/enabled": state["speaker_enabled"],
         }
+        self._cap_send(robot, "camera/zoom", {
+            "manifest": {"mode":"PERSISTENT", "key":"CONST", "readOnly":True,
+                         "schema":{"type":"FLOAT", "min":1, "max":4}, "description":"Camera zoom"},
+            "value": self.zoom_factors.get(robot, 1.0),
+        })
         for suffix, manifest in self._CAP_MANIFESTS.items():
             self._cap_send(robot, suffix, {"manifest": manifest, "value": values[suffix]})
 
@@ -984,9 +998,25 @@ class RobotBridgeNode(Node):
                         f"axes[3]={axes[3] if len(axes) > 3 else 0:.2f}"
                     )
 
+            elif msg_type == "camera_zoom":
+                step = data.get("step")
+                if type(step) is int and step in (-1, 1) and robot_id in self.streaming_robots:
+                    zoom = self.zoom_factors.get(robot_id, 1.0)
+                    updated = max(1.0, min(4.0, zoom + 0.125 * step))
+                    if updated != zoom:
+                        self.zoom_factors[robot_id] = updated
+                        self._cap_send(robot_id, "camera/zoom", {"value":updated})
             elif msg_type in ("aim_point", "aim_hold", "aim_cancel"):
                 publisher = self.aim_publishers.get(robot_id)
                 if publisher:
+                    if msg_type == "aim_point":
+                        zoom = self.zoom_factors.get(robot_id, 1.0)
+                        for axis in ("u", "v"):
+                            value = data.get(axis)
+                            if type(value) not in (int, float) or not 0 <= value <= 1:
+                                return
+                            data[axis] = 0.5 + (value - 0.5) / zoom
+                        message = json.dumps(data)
                     publisher.publish(String(data=message))
             elif msg_type == "camera_ptz":
                 publisher = self.ptz_publishers.get(robot_id)

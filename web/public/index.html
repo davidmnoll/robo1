@@ -6630,6 +6630,7 @@
           // Camera pan/tilt keys (IJKL)
           if (CAMERA_KEYS.includes(key)) {
             event.preventDefault();
+            state.keysPressed.shift = event.shiftKey;
             state.keysPressed[key] = isKeyDown;
 
             // Start/stop camera movement based on whether any camera key is held
@@ -6691,13 +6692,15 @@
           const keys = state.keysPressed;
           let changed = false;
 
-          // I = tilt up, K = tilt down
-          if (keys['i']) {
-            cameraTiltDelta += CAMERA_STEP;
-            changed = true;
-          }
-          if (keys['k']) {
-            cameraTiltDelta -= CAMERA_STEP;
+          const vertical = Number(Boolean(keys.i)) - Number(Boolean(keys.k));
+          if (vertical && keys.shift) {
+            if (!state.viewOnly && state.controlChannel?.readyState === 'open' &&
+                state.caps[capPrefix() + 'camera/zoom']?.manifest) {
+              state.controlChannel.send(JSON.stringify({type:'camera_zoom', step:vertical}));
+              resetIdleTimeout();
+            }
+          } else if (vertical) {
+            cameraTiltDelta += vertical * CAMERA_STEP;
             changed = true;
           }
 
@@ -7116,8 +7119,8 @@
         // Also show ghost camera joystick for local IJKL inputs
         function updateLocalCameraGhost() {
           const keys = state.keysPressed;
-          const hasI = keys['i'];
-          const hasK = keys['k'];
+          const hasI = !keys.shift && keys['i'];
+          const hasK = !keys.shift && keys['k'];
           const hasJ = keys['j'];
           const hasL = keys['l'];
 
