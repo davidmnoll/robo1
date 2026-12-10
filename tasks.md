@@ -130,6 +130,7 @@
 ## Simulator adapters and real-hardware acceptance
 
 - [x] Route Shift+I/K to camera-native zoom when the ROS camera advertises it. Keep the software crop available for future use.
+- [x] Cover native zoom step sizes, both lens limits, relative zoom and unsupported cameras in the hardware-free Rosmaster tests.
 - [ ] Verify optical lens travel in both directions on the fitted Rosmaster camera with the updated robot package and bridge.
 
 - [x] Stream the Webots ceiling camera through the station-level `video/feed` capability. Two Chrome sessions decoded 640×512 video on dev from one on-demand ROS subscription. Leaving one session kept the other playing, and leaving both released the subscription.
