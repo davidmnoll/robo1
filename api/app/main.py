@@ -1839,6 +1839,7 @@ class ControlAggregator:
         self._running = False
         self._task: asyncio.Task | None = None
         self._send_count = 0
+        self._remote_input_active = False
         logger.info("ControlAggregator created for %s", robot_id)
 
     def start(self) -> None:
@@ -1894,7 +1895,7 @@ class ControlAggregator:
                 return
 
             # Store joy commands for averaging
-            self._user_commands[user_key] = (_time.time(), cmd)
+            self._user_commands[user_key] = (_time.monotonic(), cmd)
         except json.JSONDecodeError:
             logger.warning("ControlAggregator: invalid JSON from %s", user_key)
 
@@ -1916,7 +1917,7 @@ class ControlAggregator:
 
     def _send_averaged_command(self) -> None:
         """Compute averaged command from all users and send to robot."""
-        now = _time.time()
+        now = _time.monotonic()
         valid_commands = []
 
         # Collect non-stale commands
@@ -1927,7 +1928,7 @@ class ControlAggregator:
             elif cmd.get("type") == "joy":
                 valid_commands.append(cmd)
 
-        if not valid_commands:
+        if not valid_commands and not self._remote_input_active:
             # Ensure server-side virtual world player stops when commands go stale
             world = virtual_ns_world.get(self.robot_id)
             if world is not None:
@@ -1943,7 +1944,8 @@ class ControlAggregator:
                 averaged_axes[i] += axes[i]
 
         # Divide by number of users (averaging)
-        averaged_axes = [a / num_users for a in averaged_axes]
+        if num_users:
+            averaged_axes = [a / num_users for a in averaged_axes]
 
         # For buttons, use OR (any user pressing counts)
         merged_buttons = [0] * 12
@@ -1958,7 +1960,7 @@ class ControlAggregator:
             "type": "joy",
             "axes": averaged_axes,
             "buttons": merged_buttons,
-            "timestamp": int(now * 1000),
+            "timestamp": int(_time.time() * 1000),
             "users": num_users,  # Include for debugging
         }
 
@@ -1971,6 +1973,8 @@ class ControlAggregator:
             if channel and channel.readyState == "open":
                 try:
                     channel.send(json.dumps(averaged_cmd))
+                    # Send one neutral update on loss of the final active input.
+                    self._remote_input_active = any(averaged_axes) or any(merged_buttons)
                     self._send_count += 1
                     if self._send_count % 100 == 1:
                         logger.info("ControlAggregator %s: sent cmd #%d (users=%d, axes=%.2f,%.2f)",
