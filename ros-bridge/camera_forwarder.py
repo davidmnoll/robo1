@@ -264,6 +264,7 @@ class RobotBridgeNode(Node):
         # SFU: one track and one PC per robot (forwarder -> server)
         self.lens_clients = {}
         self.lens_requests = {}
+        self.ready_lenses = set()
         self._video_tracks: Dict[str, RosVideoTrack] = {}
         self._audio_tracks: Dict[str, RosAudioTrack] = {}
         self._peer_connections: Dict[str, RTCPeerConnection] = {}
@@ -349,12 +350,17 @@ class RobotBridgeNode(Node):
             for client in self.lens_clients.pop(ns).values():
                 self.destroy_client(client)
             self.lens_requests.pop(ns, None)
-            self._cap_send(ns, "camera/optical_zoom", {"tombstone": True})
         for ns in lenses - self.lens_clients.keys():
             self.lens_clients[ns] = {
                 step: self.create_client(Trigger, f"/{ns}/optical_zoom/{action}")
                 for step, action in ((1, "in"), (-1, "out"))
             }
+        # ROS graph names can outlive the server while our clients exist.
+        ready = {ns for ns, clients in self.lens_clients.items()
+                 if all(client.service_is_ready() for client in clients.values())}
+        changed = self.ready_lenses ^ ready
+        self.ready_lenses = ready
+        for ns in changed:
             self._send_cap_declarations(ns)
 
         for robot in found:
@@ -932,7 +938,7 @@ class RobotBridgeNode(Node):
             "audio/speaker/enabled": state["speaker_enabled"],
         }
         self._cap_send(robot, "camera/zoom", {"tombstone": True})
-        if robot in self.lens_clients:
+        if robot in self.ready_lenses:
             self._cap_send(robot, "camera/optical_zoom", {
                 "manifest": {"mode": "PERSISTENT", "key": "CONST", "readOnly": True,
                              "schema": {"type": "BOOL"}, "description": "Lens zoom"},
