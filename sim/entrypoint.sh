@@ -60,14 +60,17 @@ log "Launching Webots world ${WORLD_PATH}"
 
 if [[ -n "${WEBOTS_VNC_PASSWORD_FILE:-}" ]]; then
   [[ -s "$WEBOTS_VNC_PASSWORD_FILE" ]] || { log "Missing VNC password file"; exit 1; }
-  export DISPLAY=:99 QT_QPA_PLATFORM=xcb LIBGL_ALWAYS_SOFTWARE=1
-  Xvfb "$DISPLAY" -screen 0 1440x900x24 -nolisten tcp &
+  export QT_QPA_PLATFORM=xcb LIBGL_ALWAYS_SOFTWARE=1
+  display_file=$(mktemp)
+  Xvfb -displayfd 3 -screen 0 1440x900x24 -nolisten tcp 3>"$display_file" &
   display_pid=$!
-  trap 'kill "$display_pid" 2>/dev/null || true' EXIT
+  trap 'kill "$display_pid" 2>/dev/null || true; rm -f "$display_file"' EXIT
   for ((i=0;i<100;i++)); do
-    xdpyinfo >/dev/null 2>&1 && break
+    [[ -s "$display_file" ]] && break
     sleep 0.1
   done
+  read -r display_number < "$display_file"
+  export DISPLAY=":$display_number"
   xdpyinfo >/dev/null
   openbox >/tmp/webots-openbox.log 2>&1 &
   x11vnc -display "$DISPLAY" -passwdfile "$WEBOTS_VNC_PASSWORD_FILE" \

@@ -151,6 +151,23 @@ CeilingLight {
   pointLightIntensity 3
 }
 
+# Fixed overhead view, with world +X to image right and +Y to image top.
+DEF APARTMENT_CEILING_CAMERA Robot {
+  translation 0 0 2.4
+  name "apartment ceiling camera"
+  controller "ceiling_camera"
+  locked TRUE
+  children [
+    Camera {
+      rotation -0.57735 0.57735 0.57735 2.094395
+      name "ceiling camera"
+      width 640
+      height 512
+      fieldOfView 2.32
+    }
+  ]
+}
+
 # TurtleBot 1 - Alpha (facing toward bot_beta at ~30 deg angle)
 DEF BOT_ALPHA TurtleBot3Burger {
   translation -2 -1 0
