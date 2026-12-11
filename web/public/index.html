@@ -340,6 +340,7 @@
                 <span id="aim-reticle" aria-hidden="true" hidden>+</span>
                 <div class="video-controls-top-left">
                   <button id="video-back-btn" class="ghost" type="button" aria-label="Exit stream">←</button>
+                  <output id="waypoint-result" aria-live="polite"></output>
                 </div>
                 <div class="video-controls-top-right">
                   <div class="top-right-buttons">
@@ -5139,6 +5140,7 @@
           // Clear minimap and collapse it if expanded
           state.mapData = null;
           state.mapPose = null;
+          document.getElementById("waypoint-result").textContent="";
           setMinimapExpanded(false);
           if (state.pc) {
             state.pc.close();
@@ -5472,10 +5474,10 @@
           return input==='camera' && !state.viewOnly && state.caps[capPrefix() + 'navigation/aim_point']?.value?.ready === true;
         }
 
-        let aimTimer;
+        let aimTimer, aimLease, aimDeadline;
         function stopAiming() {
           clearInterval(aimTimer);
-          aimTimer = null;
+          aimTimer = aimLease = null;
         }
 
         function aimAt(u, v, location=null) {
@@ -5483,12 +5485,14 @@
           const dc = state.controlChannel;
           if (!canAim(input) || dc?.readyState !== 'open' || (!location && videoElement.readyState < 2)) return false;
           stopAiming();
+          document.getElementById("waypoint-result").textContent="";
           const lease = crypto.randomUUID();
           sendRobotCommand({type: 'aim_point', ...(location || {u,v}), lease});
-          const deadline = performance.now() + 15000;
+          aimLease = lease;
+          aimDeadline = performance.now() + 15000;
           aimTimer = setInterval(() => {
             if (dc !== state.controlChannel || dc.readyState !== 'open' || !canAim(input) ||
-                (!location && videoElement.paused) || document.hidden || performance.now() >= deadline) {
+                (!location && videoElement.paused) || document.hidden || performance.now() >= aimDeadline) {
               stopAiming();
               return;
             }
@@ -6544,6 +6548,14 @@
           try {
             const data = JSON.parse(message);
             if (data.type === 'telemetry') {
+              if(aimLease && data.navigation?.lease===aimLease){
+                if(['active','stopping'].includes(data.navigation.state))aimDeadline=performance.now()+2000;
+                else {
+                  const label={blocked:'Route blocked',arrived:'Waypoint reached',paused:'Waypoint paused'};
+                  document.getElementById('waypoint-result').textContent=label[data.navigation.state] || '';
+                  stopAiming();
+                }
+              }
               if(data.navigation?.map_id && [data.x,data.y,data.yaw].every(Number.isFinite)){
                 state.mapPose={...data.navigation,x:data.x,y:data.y,yaw:data.yaw};renderMinimap();
               }

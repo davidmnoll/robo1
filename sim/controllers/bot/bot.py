@@ -198,7 +198,7 @@ class ROS2Bridge:
         if self._publish_count % 30 == 0:
             self.log(f"published {self._publish_count} camera frames")
 
-    def publish_telemetry(self, linear_speed: float, angular_speed: float):
+    def publish_telemetry(self, linear_speed: float, angular_speed: float, navigation=None):
         """Publish velocity telemetry."""
         if self.telemetry_pub is None:
             return
@@ -208,6 +208,8 @@ class ROS2Bridge:
             "angular_speed": angular_speed,
             "timestamp": time.time()
         }
+        if navigation:
+            data.update(navigation)
         msg = String()
         msg.data = json.dumps(data)
         self.telemetry_pub.publish(msg)
@@ -308,7 +310,7 @@ def main() -> None:
             for device in (depth, gps, attitude):
                 device.enable(timestep)
             camera.recognitionEnable(timestep)
-            aim = Waypoint(depth, gps, attitude)
+            aim = Waypoint(depth, gps, attitude, obstacle_detector.lidar)
 
     # Initialize ROS2 bridge
     ros_bridge: ROS2Bridge | None = None
@@ -412,7 +414,14 @@ def main() -> None:
                 # Using simplified conversion (inverse of what we use to convert twist to wheel speeds)
                 linear_cmd = (left_speed + right_speed) * 0.033 / 2
                 angular_cmd = (right_speed - left_speed) * 0.033 / 0.16
-                ros_bridge.publish_telemetry(linear_cmd, angular_cmd)
+                navigation = None
+                if aim:
+                    x,y,_ = aim.gps.getValues()
+                    navigation = {"navigation":{"map_id":"webots-apartment", "state":aim.state,
+                                  "goal":aim.destination, "lease":aim.lease, "projection":aim.projection, "next":aim.route[0] if aim.target and aim.route else None},
+                                  "x":x,"y":y,"yaw":aim.attitude.getRollPitchYaw()[2],
+                                  "gps_speed_mps":aim.gps.getSpeed(), "wheel_rad_s":[left_speed,right_speed]}
+                ros_bridge.publish_telemetry(linear_cmd, angular_cmd, navigation)
 
     # Cleanup
     if ros_bridge:

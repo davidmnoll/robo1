@@ -61,17 +61,17 @@ class SpatialMapTest(unittest.TestCase):
         depths[168*320+160] = plane_depth
         depth.getRangeImage.return_value = depths
         waypoint = module.Waypoint(depth,gps,attitude)
-        def click(v):
-            waypoint.events.put((time.monotonic(),dict(type="aim_point",u=.5,v=v,lease="pilot")))
+        def click(v, lease):
+            waypoint.events.put((time.monotonic(),dict(type="aim_point",u=.5,v=v,lease=lease)))
             waypoint.update(False)
-        click(.7)
-        np.testing.assert_allclose(waypoint.target,(1+.03+plane_depth,2))
-        target = waypoint.target
+        click(.7, "initial")
+        np.testing.assert_allclose(waypoint.destination,(1+.03+plane_depth,2))
+        target = waypoint.destination
         depths[168*320+160] = .1  # occluding surface
-        click(.7)
-        self.assertEqual(waypoint.target,target)
-        click(.3)
-        self.assertEqual(waypoint.target,target)
+        click(.7, "occluded")
+        self.assertEqual(waypoint.destination,target)
+        click(.3, "sky")
+        self.assertEqual(waypoint.destination,target)
 
     def test_authored_world_and_click_share_a_frame(self):
         world = VirtualWorld(3)

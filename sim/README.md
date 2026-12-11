@@ -17,3 +17,21 @@ Use a fixed camera resolution, horizontal field of view, camera tilt and measure
 3. Select cruise gains that produce comparable changes in the image. Record the corresponding meters and radians per second, stopping distance and maximum tested speed. Hold Shift with W/S or the up/down arrows to test the sprint ceiling separately. Repeat after moving the camera, changing the lens, or switching camera crops.
 
 Translation changes apparent size more rapidly near an object. Record the reference distance with the profile so the comparison can be reproduced.
+
+## Webots waypoint acceptance trial
+
+From the repository root, run the following against the local Webots apartment image. Set `WEBOTS_ASSETS` to a directory containing the cached R2025a apartment assets. The trial uses loopback ROS inside a temporary container and needs no station credentials.
+
+```sh
+docker run --rm --platform linux/amd64 --network none \
+  -v "$PWD/sim:/trial-source:ro" \
+  -v "$WEBOTS_ASSETS:/root/.cache/Cyberbotics/Webots/assets:ro" \
+  --entrypoint bash robo1-webots-apartment:gui \
+  -c 'source /opt/ros/humble/setup.bash && python3 /trial-source/tests/run_waypoint_trial.py'
+```
+
+The supervisor starts a rover in the apartment, submits two camera selections through its ROS control topic, and inserts a wall while the replacement waypoint is active. It measures the detour, checks that the target stays fixed as the rover turns, and compares GPS position and speed with the reported arrival and wheel commands. It then encloses the rover during a new request and checks for a blocked outcome and a stop. A pass requires a saved result from both cases. The independent heartbeat uses wall time so a slow graphics driver exercises the same 400 ms lease as the browser.
+
+The Webots controller builds a 10 cm grid from lidar observations and plans through observed free space with two cells of clearance around returns. The floor-selection depth check uses the apartment camera mount. Arrival requires a position error under 6 cm and measured GPS speed under 1.5 cm/s. While the rover reports active progress for the current lease, the dashboard renews it. Loss of fresh progress, disconnect or manual takeover stops renewal.
+
+For the live dev browser check, start the private Webots station and run `node web/tests/webots-waypoint.cjs` with Playwright Core on the Node module path and the station test account in `ROBO1_USERNAME` and `ROBO1_PASSWORD`. This test clicks the streamed floor and reads the resulting terminal telemetry.
