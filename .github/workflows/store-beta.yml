@@ -12,8 +12,10 @@ on:
 permissions:
   contents: read
 env:
-  VITE_PROD_API_URL: https://dev.robo1.app
-  VITE_PROD_WEB_URL: https://dev.robo1.app/
+  VITE_ROBO1_MOBILE: '1'
+  VITE_MOBILE_TESTER_IDS: ${{ vars.MOBILE_TESTER_PROD_IDS }}
+  VITE_PROD_API_URL: https://www.robo1.app
+  VITE_PROD_WEB_URL: https://www.robo1.app/
 jobs:
   build:
     strategy:

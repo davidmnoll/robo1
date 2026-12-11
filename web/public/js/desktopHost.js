@@ -33,7 +33,7 @@ export function installDesktopHost({editing,token}){
     try{
       const session={token:sessionToken,station:station.id,activity:activity.value};
       if(await mobile){
-        sessionStorage.setItem('mobile-host-session',JSON.stringify({...session,activity:'ros'}));
+        sessionStorage.setItem('mobile-host-session',JSON.stringify({...session,activity:'ros',environment:window.stationEnvironment}));
         location.assign('./host/index.html');
         return;
       }

@@ -1002,7 +1002,8 @@
       <script type="module" src="./js/mediaGraphEditor.js"></script>
       <script type="module" src="./js/streamingModal.js"></script>
       <script>
-      (function() {
+      (async function() {
+        const modulesReady = new Promise(resolve => window.addEventListener('DOMContentLoaded', resolve, {once:true}));
         const apiStatus = document.getElementById('api-status');
         const authForm = document.getElementById('auth-form');
         const authEmailInput = document.getElementById('auth-email');
@@ -1112,6 +1113,34 @@
         const desktopConfig=window.stationDesktop;
         const preferred=localStorage.getItem('studio-environment') || 'dev';
         window.stationEnvironment=desktopConfig?.developer && Object.hasOwn(desktopConfig.endpoints,preferred) ? preferred:'prod';
+        const gatedMobile = desktopConfig?.mobile && !desktopConfig.developer;
+        const mobilePreference = 'robo1-mobile-environment';
+        let testerId = null;
+        function productionToken() {
+          const key = 'arenaToken:' + desktopConfig.endpoints.prod.replace(/\/+$/, '');
+          return localStorage.getItem(key) || sessionStorage.getItem(key);
+        }
+        async function verifiedTester() {
+          const token = productionToken();
+          if (!token || !desktopConfig.mobileTesterIds.length) return null;
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 6000);
+          try {
+            const base = desktopConfig.endpoints.prod.replace(/(?:\/api)?\/?$/, '');
+            const response = await fetch(base + '/api/billing/wallet', {
+              headers: {Authorization:'Bearer ' + token}, signal:controller.signal, cache:'no-store', redirect:'error'
+            });
+            if (!response.ok) return null;
+            const {wallet} = await response.json();
+            const id = wallet?.user_id;
+            return productionToken() === token && desktopConfig.mobileTesterIds.includes(id) ? id : null;
+          } catch { return null; } finally { clearTimeout(timeout); }
+        }
+        if (gatedMobile && localStorage.getItem(mobilePreference) === 'dev') {
+          testerId = await verifiedTester();
+          if (testerId) window.stationEnvironment = 'dev';
+          else localStorage.removeItem(mobilePreference);
+        }
         const desktopBase=desktopConfig?.endpoints[window.stationEnvironment];
         const staticApiBase = (desktopBase || resolvedMeta || fallbackApiBase).replace(/\/+$/, '');
         const DEFAULT_ICE_SERVERS = [
@@ -1148,7 +1177,24 @@
           menuToggle.setAttribute('aria-expanded', String(state.menuOpen));
         }
 
-        const authKey=key=>desktopConfig ? key+':'+staticApiBase : key;
+        const authKey=key=>desktopConfig ? key+':'+staticApiBase+(gatedMobile && window.stationEnvironment==='dev' ? ':'+testerId : '') : key;
+        let switchRevision = 0;
+        async function refreshMobileSwitch() {
+          if (!gatedMobile) return;
+          const revision = ++switchRevision;
+          const selector = document.getElementById('desktop-environment');
+          selector.hidden = true;
+          const verified = await verifiedTester();
+          if (revision !== switchRevision) return;
+          if (window.stationEnvironment === 'dev' && verified !== testerId) {
+            localStorage.removeItem(mobilePreference);
+            location.reload();
+            return;
+          }
+          testerId = verified;
+          selector.hidden = !testerId;
+          selector.value = window.stationEnvironment;
+        }
         const initialToken = localStorage.getItem(authKey('arenaToken')) || sessionStorage.getItem(authKey('arenaToken')) || '';
         const initialEmail = localStorage.getItem(authKey('arenaUserEmail')) || sessionStorage.getItem(authKey('arenaUserEmail')) || '';
 
@@ -1551,6 +1597,14 @@
             storage.setItem(authKey('arenaToken'), state.authToken);
             storage.setItem(authKey('arenaUserEmail'), state.userEmail);
           }
+          if (gatedMobile) {
+            if (!token && window.stationEnvironment === 'dev') {
+              localStorage.removeItem(mobilePreference);
+              location.reload();
+              return;
+            }
+            void refreshMobileSwitch();
+          }
           state.offlineLobbies = [];
           state.offlineCollapsed = true;
           setMenuOpen(false);
@@ -1770,11 +1824,24 @@
         }
 
         let tableRoom, cars, desktopHost, websites;
-        window.addEventListener('DOMContentLoaded', () => {
+        modulesReady.then(() => {
           websites=window.installWebsites({request:(path,opts)=>authFetch(apiBase()+path,opts),token:()=>state.authToken});websites.signin();
           window.installPhoneGuide({api:apiBase,editing:editingLobby,token:()=>state.authToken,wsBase:resolveWsBaseUrl,ice:fetchIceServers});
           desktopHost=window.installDesktopHost({editing:editingLobby,token:()=>state.authToken});
           desktopHost.update();
+          if (gatedMobile) {
+            const selector = document.getElementById('desktop-environment');
+            selector.querySelector('[value="local"]').remove();
+            selector.onchange = async () => {
+              const destination = selector.value;
+              selector.disabled = true;
+              if (destination === 'dev' && testerId && await verifiedTester() === testerId)
+                localStorage.setItem(mobilePreference, 'dev');
+              else localStorage.removeItem(mobilePreference);
+              location.reload();
+            };
+            void refreshMobileSwitch();
+          }
           cars=window.installCars({wsBase:resolveWsBaseUrl,request:(path,opts)=>authFetch(apiBase()+path,opts),token:()=>state.authToken,
             async go(id){if(document.getElementById("phone-guide").open)return;const station=await openLobbyDetail(id);if(cars.ready(id) && station?.studio_presentation)tableRoom.play(station,station.studio_presentation==='map');else tableRoom?.leave();}, editing:editingLobby,refreshStations:()=>{if(!document.getElementById('lobby-search-input').closest('[hidden]'))fetchLobbies();},
             search(route){tableRoom?.leave();history.replaceState(null,"","#"+route);window.applyRouteFromHash();}});
@@ -4339,7 +4406,7 @@
           }
           return _streamingCtrl;
         }
-        window.addEventListener('DOMContentLoaded', () => _ensureStreamingCtrl());
+        modulesReady.then(() => _ensureStreamingCtrl());
         function openStreamingModal(preferredBotNs = '', initialMsg = '') {
           const c = _ensureStreamingCtrl();
           if (c) c.openStreamingModal(preferredBotNs, initialMsg);

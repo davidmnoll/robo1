@@ -8,6 +8,11 @@ const destinations:Record<string,string> = {
 const developer = import.meta.env.MODE === 'studio-dev' || import.meta.env.DEV;
 const envSelect=by<HTMLSelectElement>('environment');
 envSelect.value=developer ? localStorage.getItem('studio-environment') || 'dev' : 'prod';
+const handoff=sessionStorage.getItem('mobile-host-session');
+if (!developer && handoff) {
+  const {environment}=JSON.parse(handoff);
+  if (environment==='prod' || environment==='dev') envSelect.value=environment;
+}
 if (!(envSelect.value in destinations)) envSelect.value='dev';
 export const origin=destinations[envSelect.value].replace(/\/api\/?$/,'').replace(/\/$/,'');
 export const keyStore=()=> 'studio-key:'+origin+':'+mode();
