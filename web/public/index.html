@@ -5493,7 +5493,8 @@
           aimTimer = setInterval(() => {
             if (dc !== state.controlChannel || dc.readyState !== 'open' || !canAim(input) ||
                 (!location && videoElement.paused) || document.hidden || performance.now() >= aimDeadline) {
-              stopAiming();
+              clearInterval(aimTimer);
+              aimTimer = null; // Keep the lease ID to display the rover's eventual stop report.
               return;
             }
             sendRobotCommand({type: 'aim_hold', lease});

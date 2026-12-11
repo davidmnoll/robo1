@@ -122,6 +122,10 @@ class Waypoint:
             if cmd.get("type") == "aim_cancel":
                 self.target = None
                 self.state = "cancelled"
+            elif cmd.get("type") == "aim_hold":
+                # Chain by receipt time. A slow physics tick can drain several timely renewals together.
+                if self.target and self.lease == lease and received < self.expires:
+                    self.expires = received + 0.4
             elif now - received < 0.4 and isinstance(lease, str) and 0 < len(lease) <= 64:
                 if cmd["type"] == "aim_point":
                     if lease in self.accepted_leases:
@@ -154,8 +158,6 @@ class Waypoint:
                     self.route = []
                     self.state = "active"
                     self.lease, self.expires = lease, received + 0.4
-                elif self.target and self.lease == lease and received < self.expires:
-                    self.expires = received + 0.4
         if self.target and (manual or not pose_ready or now >= self.expires):
             self.state = "manual_override" if manual else "paused"
             self.target = None

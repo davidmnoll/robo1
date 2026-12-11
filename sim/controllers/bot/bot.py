@@ -407,8 +407,11 @@ def main() -> None:
         # Stream camera frames and telemetry
         if camera and ros_bridge:
             frame_tick += 1
-            if frame_tick % frame_interval == 0:
+            camera_due = frame_tick % frame_interval == 0
+            if camera_due:
                 ros_bridge.publish_camera(camera, robot.getTime())
+            # Keep navigation feedback responsive even when software rendering slows camera frames.
+            if camera_due or (aim and aim.state in ("active", "stopping")):
                 # Convert wheel speeds back to linear/angular for telemetry
                 # Linear = (left + right) / 2, Angular = (right - left) / wheel_base
                 # Using simplified conversion (inverse of what we use to convert twist to wheel speeds)

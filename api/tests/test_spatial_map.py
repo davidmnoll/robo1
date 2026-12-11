@@ -73,6 +73,25 @@ class SpatialMapTest(unittest.TestCase):
         click(.3, "sky")
         self.assertEqual(waypoint.destination,target)
 
+        # Wall-time heartbeats can accumulate between simulation ticks. Only a
+        # continuous chain for the same lease may keep the closed-loop goal alive.
+        from unittest.mock import patch
+        waypoint.target = (1.5, 2)
+        waypoint.route = [waypoint.target]
+        waypoint.lease = "drive"
+        waypoint.expires = 10.4
+        waypoint.tick = 0
+        for t in (10.15, 10.45, 10.75):
+            waypoint.events.put((t, {"type":"aim_hold","lease":"drive"}))
+        with patch.object(module.time,"monotonic",return_value=11.0):
+            self.assertIsNotNone(waypoint.update(False))
+            self.assertAlmostEqual(waypoint.expires,11.15)
+        waypoint.events.put((11.1, {"type":"aim_hold","lease":"old"}))
+        waypoint.events.put((11.2, {"type":"aim_hold","lease":"drive"}))
+        with patch.object(module.time,"monotonic",return_value=11.3):
+            self.assertIsNone(waypoint.update(False))
+            self.assertEqual(waypoint.state,"paused")
+
     def test_authored_world_and_click_share_a_frame(self):
         world = VirtualWorld(3)
         wall = Wall(3, 0, .1, 1, .2)
