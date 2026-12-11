@@ -54,6 +54,9 @@ else:
     path = src/"AndroidManifest.xml"
     manifest = path.read_text()
     permission = '<uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />'
+    if 'android.permission.CAMERA' not in manifest:
+        manifest = manifest.replace("<application", '<uses-permission android:name="android.permission.CAMERA" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />\n    <application',1)
+        path.write_text(manifest)
     if permission not in manifest:
         path.write_text(manifest.replace("<application",permission+"\n    <application",1))
     path, = src.rglob("MainActivity.kt")

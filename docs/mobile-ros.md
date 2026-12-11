@@ -2,6 +2,14 @@
 
 Sign in, edit a remote station you own or can edit, and choose **Start hosting**. The mobile app opens one foreground ROS host. Keep the host view open while riders visit. **End hosting** returns to the dashboard. Dev builds include the environment picker. Hosting and rider access use the same station permissions as the desktop client.
 
+## Guided camera
+
+Open a remote station you can edit in the phone browser or updated mobile app. Choose **Host guided camera** and allow camera access. The live preview is shared through the station feed with authorized viewers. A private station limits who can see it. Keep the phone view open.
+
+On the computer, enter that station through your car and open its room. On the phone, choose the signed-in rider under **Receive cues from**. Hold W/S to suggest walking forward or back, A/D to suggest turning, or I/J/K/L to aim the camera. The room also supports buttons and a standard gamepad. The phone holder decides whether to follow each cue. Select **Nobody** to clear cues while continuing video, or **Stop sharing** to end both. The phone stops sharing when its page goes into the background.
+
+This mode uses foreground camera permission. Video travels through the station's on-demand WebRTC relay. Location and notifications are unnecessary for manual cues. The API minimap currently integrates laser scans; a phone camera feed supplies neither those scans nor a localized pose for waypoint planning.
+
 ## Connect a device
 
 - **Shared Wi-Fi or hotspot** — Join the phone and device to the same network, or turn on Personal Hotspot / Mobile Hotspot in phone settings and join it from the device. Choose the same ROS domain and topic on both endpoints. Tap **Start device node**. The embedded ROS 2 participant publishes and subscribes to `std_msgs/msg/String`. The default is domain 0 and topic `/robo1/device`. Discovery requires network interfaces that pass DDS multicast and allow peer traffic. Internet access is separately required for hosting on the gateway.

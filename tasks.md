@@ -60,6 +60,12 @@
 - [x] Bind multiplayer capability handlers to named session inputs through nested calls. Automatically seat two friends on unanimous arrival at a published Yahtzee station, preserve explicit assignments, and verify session-specific turns and reconnect.
 - [ ] Migrate and retire each remaining entry point using the [migration inventory](docs/capability-migration.md).
 
+## Guided phone camera
+
+- [x] Host the foreground phone camera from a remote station editor, relay live FPV, and let the phone holder select a rider for walking and camera cues. Exercise selection, key release, disconnect, and track shutdown with two browser clients.
+- [ ] Verify camera prompts, background shutdown and guidance latency on a physical iPhone and Android phone.
+- [ ] Connect phone-compatible perception and localization providers before offering mapped waypoints. Verify pose, obstacle observations and arrival before displaying route guidance.
+
 ## Car layouts and station sessions
 
 - [x] Give robot stations a combined Drive action, optional separate camera and drive controls, and a session-specific reconnect grant. Verify two Chrome sessions on one account, explicit handoff, a stopped drive after disconnect, and continuous video using a test camera.

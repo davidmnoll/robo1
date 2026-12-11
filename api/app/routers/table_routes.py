@@ -121,7 +121,7 @@ class TableRooms:
                 if not peer.attached:
                     return
                 await host.send_json(dict(type="table_event", peer=peer.key, player=peer.player, car=peer.car,
-                                          name=peer.name, event=event, **fields))
+                                          name=peer.name, event=event, guest=peer.guest, **fields))
                 if event == "leave" and not any(p.attached and p.lid == peer.lid and p.car["id"] == peer.car["id"]
                                                 for p in self.peers.values()):
                     await host.send_json({"type":"car_detach", "car":peer.car})
@@ -388,6 +388,16 @@ def create_table_router(gw, rooms):
                         await rooms.host_event(peer, "sync")
                     elif peer.dom:
                         rooms.send(peer, {"type":"waiting"})
+                elif kind == "joy" and not guest and rooms.presentations.get(lid) == "guide":
+                    axes, tick = msg.get("axes"), msg.get("tick")
+                    camera = msg.get("camera")
+                    if not isinstance(camera,dict) or camera.get("type") != "camera_ptz":
+                        continue
+                    pan, tilt = camera.get("pan_delta"), camera.get("tilt_delta")
+                    if (isinstance(axes,list) and len(axes)==6 and type(tick) is int
+                            and all(type(v) in (float,int) and -1 <= v <= 1 for v in [*axes,pan,tilt])):
+                        await rooms.host_event(peer, "joy", axes=axes, tick=tick,
+                            camera={"type":"camera_ptz","pan_delta":pan,"tilt_delta":tilt})
                 elif kind == "screen_input" and rooms.presentations.get(lid) == "screen" and isinstance(msg.get("input"), dict):
                     await rooms.host_event(peer, "screen_input", input=msg["input"])
                 elif kind == "action" and isinstance(msg.get("id"), str) and isinstance(msg.get("revision"), int):

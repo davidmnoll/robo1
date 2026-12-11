@@ -422,6 +422,7 @@
             <select id="host-activity" aria-label="Host activity"><option value="raycast">Map Studio</option><option value="dom">Yahtzee</option><option value="ros">ROS 2</option><option value="screen">Screen or window sharing</option></select>
             <button id="host-toggle" type="button">Start hosting</button> <span id="host-status" role="status"></span>
           </section>
+          <button id="start-phone-guide" type="button" hidden>Host guided camera</button>
           <details id="workflow-editor" hidden>
             <summary>Capability workflow</summary>
             <form id="workflow-publish">
@@ -743,6 +744,13 @@
       </section>
     </main>
 
+    <dialog id="phone-guide">
+      <h2>Guided camera</h2><p id="guide-status" role="status"></p>
+      <video id="guide-preview" muted autoplay playsinline></video>
+      <p id="guide-cue" aria-live="polite">Stand by</p>
+      <label>Receive cues from <select id="guide-pilot"><option value="">Nobody</option></select></label>
+      <button id="guide-end" type="button">Stop sharing</button>
+    </dialog>
     <dialog id="table-room">
       <header><button id="table-exit" type="button" aria-label="Leave station">←</button><strong id="table-title"></strong><button id="table-car" type="button" hidden>My car</button>
         <button id="table-fullscreen" type="button" aria-label="Toggle fullscreen">⤢</button></header>
@@ -975,6 +983,7 @@
         import example from '../../shared/composition/examples/relay-practice.json?url';
         document.getElementById('workflow-example').href = example;
       </script>
+      <script type="module" src="./js/phoneGuide.js"></script>
       <script type="module" src="./js/desktopHost.js"></script>
       <script type="module" src="./js/websiteStation.js"></script>
       <script type="module" src="./js/cars.js"></script>
@@ -1616,6 +1625,7 @@
           }
         }
 
+        let guidedStation = null;
         let previewStation = null;
         let feedVideo = document.getElementById('station-feed');
         let feedSession = null;
@@ -1624,7 +1634,7 @@
           const preview = state.view === 'manage' && previewStation && previewStation === state.manageLobby?.id;
           const id = preview ? previewStation : state.currentLobby?.id;
           const wanted = preview ? !document.hidden : state.view === 'detail' && state.lobbyTab === 'lobby' && !document.hidden &&
-            state.authToken && state.caps[`lobby:${id}/video/feed`]?.value === true;
+            state.authToken && (guidedStation===id || state.caps[`lobby:${id}/video/feed`]?.value === true);
           if (wanted && feedSession?.id === id && feedSession.preview === preview) return;
           clearTimeout(feedRetry);
           if (feedSession) {
@@ -1715,6 +1725,7 @@
           const owner = editingLobby();
           if(view!=='detail')websites?.clear();
           desktopHost?.update();
+          document.getElementById("start-phone-guide").hidden=!(view==="manage" && owner?.can_edit_settings && owner.game_style==="remote" && owner.id);
           if(view==='manage'){tableRoom?.settings(owner).catch(console.warn);cars?.settings(owner).catch(console.warn);}
           lobbyVisibilityInput.closest('form').querySelector('label[for=lobby-visibility]').hidden=!!owner;
           lobbyVisibilityInput.hidden=!!owner;
@@ -1750,12 +1761,13 @@
         let tableRoom, cars, desktopHost, websites;
         window.addEventListener('DOMContentLoaded', () => {
           websites=window.installWebsites({request:(path,opts)=>authFetch(apiBase()+path,opts),token:()=>state.authToken});websites.signin();
+          window.installPhoneGuide({editing:editingLobby,token:()=>state.authToken,wsBase:resolveWsBaseUrl,ice:fetchIceServers});
           desktopHost=window.installDesktopHost({editing:editingLobby,token:()=>state.authToken});
           desktopHost.update();
           cars=window.installCars({wsBase:resolveWsBaseUrl,request:(path,opts)=>authFetch(apiBase()+path,opts),token:()=>state.authToken,
-            async go(id){const station=await openLobbyDetail(id);if(cars.ready(id) && station?.studio_presentation)tableRoom.play(station,station.studio_presentation==='map');else tableRoom?.leave();}, editing:editingLobby,refreshStations:()=>{if(!document.getElementById('lobby-search-input').closest('[hidden]'))fetchLobbies();},
+            async go(id){if(document.getElementById("phone-guide").open)return;const station=await openLobbyDetail(id);if(cars.ready(id) && station?.studio_presentation)tableRoom.play(station,station.studio_presentation==='map');else tableRoom?.leave();}, editing:editingLobby,refreshStations:()=>{if(!document.getElementById('lobby-search-input').closest('[hidden]'))fetchLobbies();},
             search(route){tableRoom?.leave();history.replaceState(null,"","#"+route);window.applyRouteFromHash();}});
-          tableRoom=window.installTableRoom({api:apiBase, token:()=>state.authToken, editing:editingLobby, copy:copyText, ice:fetchIceServers, device:()=>cars?.deviceId});
+          tableRoom=window.installTableRoom({api:apiBase, token:()=>state.authToken, editing:editingLobby, copy:copyText, ice:fetchIceServers, watchGuide(id){guidedStation=id;syncStationFeed();}, device:()=>cars?.deviceId});
           document.getElementById('enter-table').onclick=()=>{
             if(cars.at(state.currentLobby.id)){if(cars.ready(state.currentLobby.id))tableRoom.play(state.currentLobby);}
             else cars.choose(state.currentLobby.id).catch(e=>alert(e.message));

@@ -1,3 +1,4 @@
+import {guideControls} from './guideControls.js';
 import {sharedScreen} from './sharedScreen.js';
 // Game rules run on the desktop. The web client understands only keyed text and buttons.
 const groups = ['header','players','dice','actions','scores'];
@@ -36,7 +37,7 @@ class Board {
   }
 }
 
-export function installTableRoom({api, token, editing, copy, ice, device}) {
+export function installTableRoom({api, token, editing, copy, ice, device, watchGuide}) {
   const by=id=>document.getElementById(id);
   const modal=by('table-room'), joinForm=by('table-join'), status=by('table-status');
   let active=null, invitation=null, generation=0;
@@ -48,7 +49,7 @@ export function installTableRoom({api, token, editing, copy, ice, device}) {
   function send(data){if(active?.dc.readyState==='open') active.dc.send(JSON.stringify(data));}
   function stop(){
     generation++;
-    if(active){const {pc,mic,dc}=active; active=null;dc.close();pc.close();mic?.stop();}
+    if(active){active.guide?.close();watchGuide(null);const {pc,mic,dc}=active; active=null;dc.close();pc.close();mic?.stop();}
     by('table-audio').srcObject=null;by('table-board').replaceChildren();by('table-chat-log').replaceChildren();
     by('table-mic').setAttribute('aria-pressed','false');by('table-mic').textContent='Mic off';
   }
@@ -78,8 +79,10 @@ export function installTableRoom({api, token, editing, copy, ice, device}) {
     const surface=by('table-board');
     let board=null, screen=null;
     function present(view){
+      if(active.guide){active.guide.close();active.guide=null;watchGuide(null);}
       surface.replaceChildren();board=null;screen=null;surface.hidden=false;
-      if(view==='board')board=new Board(surface,send);
+      if(view==='guide' && !invitation){active.guide=guideControls(surface,send,by('station-feed'));watchGuide(room.id);status.textContent='';}
+      else if(view==='board')board=new Board(surface,send);
       else if(view==='screen')screen=sharedScreen(surface,send);
       else surface.hidden=true;
     }
@@ -87,13 +90,14 @@ export function installTableRoom({api, token, editing, copy, ice, device}) {
     pc.ontrack=e=>{by('table-audio').srcObject=new MediaStream([e.track]);by('table-audio').play().catch(()=>{});};
     dc.onopen=()=>{status.textContent=room.style==='dom'?'Waiting for the desktop host…':'';send({type:'sync'});};
     dc.onmessage=e=>{if(gen!==generation)return;const msg=JSON.parse(e.data);
+      if(msg.type==='guide_tick')active.guide?.tick(msg);
       if(msg.type==='presentation')present(msg.view);
       if(msg.type==='snapshot'||msg.type==='patch'){if(!board)present('board');board.frame(msg);status.textContent='';}
       if(screen && ['waiting','screen_frame','screen_access'].includes(msg.type)){screen(msg);if(msg.type==='screen_access')status.textContent=msg.sharing?(msg.allowed?'You can control this screen':'Viewing shared screen'):'Waiting for a shared screen…';}
       if(msg.type==='waiting'){present(null);status.textContent='Waiting for the desktop host…';for(const b of by('table-board').querySelectorAll('button'))b.disabled=true;}
       if(msg.type==='chat'){const line=document.createElement('p');line.textContent=msg.message.user_name+' · '+msg.message.content;const log=by('table-chat-log');log.append(line);if(log.childElementCount>100)log.firstChild.remove();log.scrollTop=log.scrollHeight;}
     };
-    dc.onclose=()=>{if(gen===generation){screen?.({type:'waiting'});status.textContent='Disconnected. Rejoin to continue.';}};
+    dc.onclose=()=>{if(gen===generation){if(active?.guide)present(null);screen?.({type:'waiting'});status.textContent='Disconnected. Rejoin to continue.';}};
     by('table-rejoin').onclick=()=>connect(room,credential);
     try{
       await pc.setLocalDescription(await pc.createOffer());

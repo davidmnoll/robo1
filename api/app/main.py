@@ -7875,7 +7875,7 @@ async def watch_station_feed(websocket: WebSocket, lobby_id: int):
             await peer.close()
         try:
             await websocket.close()
-        except (RuntimeError, OSError):
+        except (RuntimeError, OSError, WebSocketDisconnect):
             pass
 
 
@@ -7965,6 +7965,8 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                     continue
                 if registration:
                     continue
+                if desktop_mode == "guide" and msg_type not in ("table_update","station_feed","station_feed_answer"):
+                    continue
                 if desktop_mode in ("board", "screen") and msg_type != "table_update":
                     continue
             elif desktop_client and not registration:
@@ -7972,6 +7974,8 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
             if account_id is not None:
                 allowed = ({"register_virtual_host", "get_world_state", "cap", "webrtc_offer", "player_state", "register_virtual_players", "add_element", "update_element", "remove_element"}
                            | {"register_studio", "table_update"})
+                if desktop_mode == "guide":
+                    allowed.update(("station_feed","station_feed_answer"))
                 if msg_type not in allowed:
                     continue
             if msg_type == "station_cameras":
@@ -7986,6 +7990,8 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
             if msg_type == "station_feed":
                 current = station_feeds.get(lobby_id)
                 path = lobby_cap_path(lobby_id, "video/feed")
+                if table_rooms.presentations.get(lobby_id) == "guide" and table_rooms.hosts.get(lobby_id) is not websocket:
+                    continue
                 if message.get("available") is True and current is None:
                     station_feeds[lobby_id] = StationFeed(websocket)
                     capability_broker.emit_proof(path, {
@@ -8065,8 +8071,10 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                     async with AsyncSessionLocal() as session:
                         lobby = await session.get(Lobby, lobby_id)
                         published = await session.get(StationWorkflow, lobby_id)
-                    if presentation not in ("board", "screen") or not lobby or lobby.is_deleted or lobby.game_style != "remote":
+                    if presentation not in ("board", "screen", "guide") or not lobby or lobby.is_deleted or lobby.game_style != "remote":
                         error = {"detail": "Choose a remote lobby for desktop hosting."}
+                    elif presentation == "guide" and (account_id is None or lobby_id in station_feeds):
+                        error = {"detail":"Guided camera needs a signed-in station editor and a free station feed."}
                     elif published and not workflow_compatible(published.publication, presentation, message.get("workflows")):
                         if message.get("request_workflow") is True:
                             await websocket.send_json({"type":"workflow_offer", "workflow":published.publication})
@@ -8089,7 +8097,7 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                 if table_rooms.hosts.get(lobby_id) is not websocket:
                     continue
                 frame = message.get("frame")
-                if not isinstance(frame, dict) or frame.get("type") not in ("snapshot", "patch", "screen_frame", "screen_access") or len(json.dumps(frame)) >= 60000:
+                if not isinstance(frame, dict) or frame.get("type") not in ("snapshot", "patch", "screen_frame", "screen_access", "guide_tick") or len(json.dumps(frame)) >= 60000:
                     continue
                 for recipient in list(table_rooms.peers.values()):
                     if recipient.lid != lobby_id or not recipient.attached:
