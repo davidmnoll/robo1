@@ -52,8 +52,11 @@ await rider.keyboard.down('w');await rider.keyboard.down('i');
 await host.waitForFunction(()=>document.querySelector('#guide-cue').textContent==='Walk forward · Tilt camera up');
 await rider.keyboard.up('w');await rider.keyboard.up('i');
 await host.getByText('Stand by',{exact:true}).waitFor();
-await rider.keyboard.down('a');await host.getByText('Turn left',{exact:true}).waitFor();
-await rider.close();await host.getByText('Stand by',{exact:true}).waitFor();
+async function disconnectRider(){
+  await rider.locator('.guide-pad').click({position:{x:1,y:1}});
+  await rider.keyboard.down('a');await host.getByText('Turn left',{exact:true}).waitFor();
+  await rider.close();await host.getByText('Stand by',{exact:true}).waitFor();
+}
 if(waypoints){
   const base='/stations/'+sid+'/navigation';
   const map=await req(base+'/map',{points:{Door:[0,0],Hall:[2,0]},links:[['Door','Hall']]},ownerToken,'PUT');
@@ -63,7 +66,20 @@ if(waypoints){
     const r=await fetch(origin+'/api'+base+'/marker?landmark='+name,{headers:{Authorization:'Bearer '+ownerToken}});
     assert(r.ok);await host.evaluate(url=>window.setMarker(url),'data:image/png;base64,'+Buffer.from(await r.arrayBuffer()).toString('base64'));
   }
-  const task=await submit();
+  await rider.getByText('Walking destination',{exact:true}).click();
+  const destination=rider.getByLabel('Destination',{exact:true});
+  await destination.selectOption('Hall');
+  await rider.getByRole('button',{name:'Request walk',exact:true}).click();
+  const replace=rider.getByRole('button',{name:'Replace waypoint',exact:true});
+  await replace.waitFor();
+  const [previous]=await req(base+'/tasks',null,ownerToken);
+  await destination.selectOption('Desk');
+  await replace.click();
+  await rider.getByText('Desk · waiting',{exact:true}).waitFor();
+  const [task]=await req(base+'/tasks',null,ownerToken);
+  assert.equal(task.destination,'Desk');
+  assert.equal((await req(base+'/tasks/'+previous.id,null,ownerToken)).reason,'replaced');
+  await disconnectRider();
   await host.locator('#guide-walk summary').click();
   await host.locator('#guide-task').selectOption(task.id);
   await presentMarker('Door');
@@ -84,7 +100,7 @@ if(waypoints){
   await host.getByText('Destination marker verified.',{exact:true}).waitFor();
   assert.equal((await req(base+'/tasks/'+independent.id,null,ownerToken)).evidence.attempt,null);
   console.log('PASS stitched route, server joystick cue, camera discharge before intermediate waypoint and discharge without an attempt.');
-}
+}else await disconnectRider();
 const track=await host.evaluateHandle(()=>document.querySelector('#guide-preview').srcObject.getVideoTracks()[0]);
 await host.locator('#guide-end').click();
 assert.equal(await track.evaluate(t=>t.readyState),'ended');

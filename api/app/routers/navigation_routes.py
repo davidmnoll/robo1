@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from pydantic import BaseModel, Field, StringConstraints, model_validator
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.landmark_sensor import marker_png, marker_value, MIN_SPAN
 from app.models import NavigationMap, WalkingTask
@@ -267,6 +267,13 @@ def walking_router(gw):
         item=await db.get(NavigationMap,sid)
         if not item or item.revision!=body.map_revision or body.destination not in item.layout["points"]:
             raise HTTPException(409,"Select a destination on the current station map")
+        await db.execute(
+            update(WalkingTask)
+            .where(WalkingTask.station_id == sid, WalkingTask.owner_id == user.id,
+                   WalkingTask.state.in_(("waiting", "active", "paused")))
+            .values(state="cancelled", reason="replaced", connection=None, lease_until=None,
+                    next_landmark=None)
+        )
         task=WalkingTask(id=str(uuid4()),station_id=sid,owner_id=user.id,layout=item.layout,
                          map_revision=item.revision, request_key=key, on_blocked=body.on_blocked, destination=body.destination,on_disconnect=body.on_disconnect)
         db.add(task)

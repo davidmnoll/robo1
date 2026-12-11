@@ -91,6 +91,28 @@ class ReleaseChecks(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             await act(connection, "accept")
 
+    async def test_replacing_waypoint_fences_attempt_and_preserves_retry_identity(self):
+        from app.routers.navigation_routes import walking_router, LandmarkMap, Goal, host_action
+        endpoints = {r.name: r.endpoint for r in walking_router(gw).routes}
+        sid = self.lobby.id
+        async with self.sessions() as db:
+            layout = LandmarkMap(points={"Door": (0, 0), "Desk": (2, 0)}, links=[("Door", "Desk")])
+            revision = (await endpoints["publish"](sid, layout, self.owner, db))["revision"]
+            door = Goal(destination="Door", map_revision=revision)
+            desk = Goal(destination="Desk", map_revision=revision)
+            first = await endpoints["submit"](sid, door, "first", self.owner, db)
+            request = {"task": first["id"], "action": "accept"}
+            attempt = await host_action(db, sid, "phone", request)
+            second = await endpoints["submit"](sid, desk, "second", self.owner, db)
+            stale = await host_action(db, sid, "phone", dict(request, action="heartbeat", epoch=attempt["epoch"]))
+            self.assertEqual((stale["outcome"], stale["reason"], stale["attempt"]), ("cancelled", "replaced", None))
+            self.assertFalse(any(stale["axes"]))
+            retry = await endpoints["submit"](sid, door, "first", self.owner, db)
+            self.assertEqual(retry["id"], first["id"])
+            self.assertEqual(retry["state"], "cancelled")
+            pending = await endpoints["pending"](sid, self.owner, db)
+            self.assertEqual([item["id"] for item in pending], [second["id"]])
+
     async def test_desktop_picker_requires_host_permission(self):
         async with self.sessions.begin() as db:
             lobby = await db.get(gw.Lobby, self.lobby.id)
