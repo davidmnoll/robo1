@@ -260,9 +260,10 @@ jobs:
           } > "${SECRETS_FILE}"
           # Stage a private file over SCP. Never replace runtime configuration with an empty SSH stdin.
           chmod 600 "${SECRETS_FILE}"
-          remote_stage=$(gcloud compute ssh "${API_VM_NAME}" --project="${PROJECT_ID}" --zone="${API_VM_ZONE}" \
-            --tunnel-through-iap --ssh-key-expire-after=20m --ssh-flag="-T" --command='umask 077; mktemp /tmp/robo1-deploy.XXXXXXXXXX')
-          [[ "$remote_stage" =~ ^/tmp/robo1-deploy\.[a-zA-Z0-9]+$ ]]
+          remote_stage="/tmp/robo1-deploy-$(openssl rand -hex 16)"
+          gcloud compute ssh "${API_VM_NAME}" --project="${PROJECT_ID}" --zone="${API_VM_ZONE}" \
+            --tunnel-through-iap --ssh-key-expire-after=20m --ssh-flag="-T" \
+            --command="umask 077; set -C; : > '$remote_stage'"
           cleanup() {
             rm -f "${SECRETS_FILE}"
             gcloud compute ssh "${API_VM_NAME}" --project="${PROJECT_ID}" --zone="${API_VM_ZONE}" \
