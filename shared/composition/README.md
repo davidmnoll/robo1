@@ -91,3 +91,21 @@ A step with `"provider_input":"red"` invokes the operation on the session bound 
 Clients report versioned `handlers` with their ordinary car device report. A report describes what that session can handle. The accepted car visit and current workflow step determine who can act. The gateway supplies hosts with `car.workflow_handlers[operation][input]`, containing the assigned session identifier, and rechecks the sender on incoming actions.
 
 For a custom workflow, add `"interchangeable_sessions":["starter","finisher"]` to the published bundle when either participant can do either job. Those primary inputs must require the same versioned handlers. With matching seat requirements, one eligible session per rider, and enough riders to fill the open seats exactly, unanimous station selection assigns the seats. Explicit claims take precedence. The built-in two-player table offers this by default for its generated seats. Different roles, extra devices, and additional sessions from the same account can use the car editor.
+
+### Proposed public sessions and task API
+
+A durable task session groups authorized participants and their tasks under one stable ID. Each participant can attach a phone, desktop client or agent through an authenticated connection. Station visits, media subscriptions and control grants have their own lifetimes. Closing the phone clears the live guidance grant. The task can continue waiting for a participant to return.
+
+The first proposed Python and TypeScript clients would wrap the same HTTP operations:
+
+| Operation | Contract |
+|---|---|
+| Create or join | Create a station-scoped task session, or join its existing ID with an authorized account or scoped invitation. Joining grants only the role specified by the station. |
+| Submit | Provide a published capability version, typed arguments, desired outcome and participant bindings. Persist the pinned definition and return a stable task ID. Scope an idempotency key to the caller and session; a matching retry returns the original ID. |
+| Read or follow | Retrieve current status, the participant or evidence being awaited, and terminal results. A cursor permits resuming event delivery after a client restarts. Check authorization on every read. |
+| Cancel | Record the request, fence further dispatch and ask the active provider to stop. Report acknowledgement or an unconfirmed stop. |
+| Provide evidence | Authenticate the bound provider and validate its invocation ID, outcome, typed fields and resource indices. Duplicate evidence has no additional effect. |
+
+For a first test, the task asks a phone holder to show a named object. The holder may accept, decline, or disconnect. The requester confirms the object is visible to complete the task. A video frame arriving or a joystick cue being delivered is insufficient evidence. Persist task state and the confirmation with their authors. Recording camera contents would require a separate explicit operation and retention policy.
+
+Evaluate Temporal behind this API with one workflow ID per task and ordinary database records for session membership. Test waiting overnight, worker restart, duplicate submission, cancellation while offline, and provider replacement. Keep effects idempotent at the provider. Keep WebRTC frames and high-frequency joystick samples off workflow history. Compare recovery and operational cost with the existing checkpoint implementation before choosing the production backend.

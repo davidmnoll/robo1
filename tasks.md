@@ -60,6 +60,11 @@
 - [x] Bind multiplayer capability handlers to named session inputs through nested calls. Automatically seat two friends on unanimous arrival at a published Yahtzee station, preserve explicit assignments, and verify session-specific turns and reconnect.
 - [ ] Migrate and retire each remaining entry point using the [migration inventory](docs/capability-migration.md).
 
+## Durable task sessions
+
+- [ ] Prototype the [task API and SDK contract](shared/composition/README.md#proposed-public-sessions-and-task-api) for create, join, assign, status, events and cancellation. Use a phone inspection with human confirmation as the first end-to-end task.
+- [ ] Compare Temporal with the checkpoint executor for a long-lived task. Verify disconnect, reauthorization, worker restart, duplicate delivery, and cancellation before enabling physical effects.
+
 ## Guided phone camera
 
 - [x] Host the foreground phone camera from a remote station editor, relay live FPV, and let the phone holder select a rider for walking and camera cues. Exercise selection, key release, disconnect, and track shutdown with two browser clients.
