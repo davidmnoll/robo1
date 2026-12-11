@@ -1,3 +1,4 @@
+import {drawFloorView,floorPixel,floorSample} from './floorView.js';
 import {destinationPicker} from './waypoints.js';
 export function guideControls(surface,send,video,client){
   const origin=video.parentNode, anchor=video.nextSibling, keys=new Set(), held=new Map();
@@ -7,6 +8,19 @@ export function guideControls(surface,send,video,client){
     ['j','Aim left'],['l','Aim right'],['i','Tilt up'],['k','Tilt down']];
   const events=new AbortController(), options={signal:events.signal};
   surface.append(video,hint,controls);
+  const minimap=document.createElement('canvas');minimap.width=180;minimap.height=125;minimap.hidden=true;
+  minimap.setAttribute('aria-label','Surveyed floor and waypoint');surface.append(minimap);
+  let floor=null,floorAt=0;
+  video.addEventListener('click',event=>{
+    if(!floor?.position || !floor.waypoint_inputs?.includes('camera') || performance.now()-floorAt>1600)return;
+    const point=floorPixel(video,event),pixels=floorSample(video);
+    if(point && pixels)send({type:'floor_pick',map_id:floor.map_id,...point,pixels});
+  },options);
+  minimap.addEventListener('click',event=>{
+    if(!floor?.position || !floor.waypoint_inputs?.includes('map') || performance.now()-floorAt>1600)return;
+    const point=minimap.mapPoint?.(event);
+    if(point)send({type:'floor_pick',input:'map',map_id:floor.map_id,u:point[0],v:point[1]});
+  },options);
   const closePicker=destinationPicker(surface,client);
   for(const [key,label] of bindings){
     const b=document.createElement('button');b.type='button';b.textContent=label;controls.append(b);
@@ -42,5 +56,10 @@ export function guideControls(surface,send,video,client){
     send({type:'joy',axes,camera,tick:m.tick});
   }
   controls.hidden=true;
-  return {tick,close(){closePicker();clearTimeout(timeout);events.abort();origin.insertBefore(video,anchor);}};
+  return {tick,floor(map){
+    if(map.type==='floor_unavailable'){floor=null;minimap.hidden=true;return;}
+    floor=map;floorAt=performance.now();if(map.minimap_requested)drawFloorView(minimap,map);else minimap.hidden=true;
+    minimap.setAttribute('aria-label',map.outcome==='succeeded'?'Floor waypoint reached':map.goal?'Floor map with current waypoint':'Surveyed floor');
+    if(map.position)video.title='Click the floor to place a waypoint';
+  },close(){closePicker();video.removeAttribute('title');clearTimeout(timeout);events.abort();origin.insertBefore(video,anchor);}};
 }

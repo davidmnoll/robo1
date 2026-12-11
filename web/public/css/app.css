@@ -304,7 +304,7 @@ video {
 }
 #aim-reticle {
   position: absolute;
-  top: 50%;
+  top: 72%;
   left: 50%;
   transform: translate(-50%, -50%);
   color: white;
@@ -1284,3 +1284,5 @@ input, textarea, select {
 .guide-pad { display:grid; grid-template-columns:repeat(4,1fr); gap:.35rem; }
 .guide-pad[hidden],#start-phone-guide[hidden] { display:none; }
 .guide-pad button { touch-action:none; }
+
+.hud-minimap[hidden] { display: none; }

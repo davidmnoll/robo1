@@ -379,6 +379,7 @@ class RobotBridgeNode(Node):
             if robot not in found or not self.count_subscribers(f"/{robot}/aim_control"):
                 self.destroy_publisher(self.aim_publishers.pop(robot))
                 self._cap_send(robot, "navigation/aim_point", {"value": {"active": False, "ready": False}})
+                self._cap_send(robot, "navigation/waypoint", {"tombstone": True})
 
         for robot in new_robots:
             self.get_logger().info(f"Discovered robot: {robot}")
@@ -963,6 +964,10 @@ class RobotBridgeNode(Node):
             self._cap_send(robot, "navigation/aim_point", {"manifest":{
                 **status, "requires":[f"bot:{robot}/{suffix}" for suffix in deps]
             }, "value":{"ready": True, "active": True}})
+            self._cap_send(robot, "navigation/waypoint", {"manifest":{
+                "mode":"PERSISTENT", "key":"CONST", "readOnly":True,
+                "requires":[f"bot:{robot}/navigation/aim_point"],
+            }, "value":{"ready":True, "inputs":["camera"]}})
 
     def _handle_cap_message(self, robot: str, message: str) -> None:
         try:

@@ -16,9 +16,9 @@ class Waypoint:
 
     def update(self, manual):
         now = time.monotonic()
-        x, y, _ = self.gps.getValues()
-        yaw = self.attitude.getRollPitchYaw()[2]
-        pose_ready = all(map(math.isfinite, (x, y, yaw)))
+        x, y, height = self.gps.getValues()
+        roll, pitch, yaw = self.attitude.getRollPitchYaw()
+        pose_ready = all(map(math.isfinite, (x, y, height, roll, pitch, yaw)))
         while not self.events.empty():
             received, cmd = self.events.get_nowait()
             lease = cmd.get("lease")
@@ -26,18 +26,28 @@ class Waypoint:
                 self.target = None
             elif now - received < 0.4 and isinstance(lease, str) and 0 < len(lease) <= 64:
                 if cmd["type"] == "aim_point":
-                    self.target = None
                     u, v = cmd.get("u"), cmd.get("v")
                     if not pose_ready or not all(type(k) in (int, float) and 0 <= k <= 1 for k in (u, v)):
                         continue
                     w, h = self.depth.getWidth(), self.depth.getHeight()
                     z = self.depth.getRangeImage()[min(h-1, int(v*h))*w + min(w-1, int(u*w))]
-                    if not math.isfinite(z) or not 0.35 < z < 6:
+                    # Both apartment cameras share this mount and optical axis with their depth image.
+                    f = math.tan(self.depth.getFov()/2)
+                    left, up = (1-2*u)*f, (1-2*v)*h/w*f
+                    cr, sr = math.cos(roll), math.sin(roll)
+                    cp, sp = math.cos(pitch), math.sin(pitch)
+                    vertical = sr*left + cr*up
+                    ray_z = -sp + cp*vertical
+                    mount_z = height - sp*.03 + cp*cr*.22
+                    if ray_z >= 0:
                         continue
-                    side = (1-2*u) * math.tan(self.depth.getFov()/2) * z
-                    bearing = yaw + math.atan2(side, z)
-                    distance = math.hypot(side, z) - 0.3
-                    self.target = (x + distance*math.cos(bearing), y + distance*math.sin(bearing))
+                    floor_depth = -mount_z/ray_z
+                    if not (.08 < floor_depth < 6 and math.isfinite(z) and abs(z-floor_depth) <= max(.04,.04*floor_depth)):
+                        continue
+                    forward = cp*.03 + sp*cr*.22 + floor_depth*(cp+sp*vertical)
+                    side = -sr*.22 + floor_depth*(cr*left-sr*up)
+                    self.target = (x + forward*math.cos(yaw)-side*math.sin(yaw),
+                                   y + forward*math.sin(yaw)+side*math.cos(yaw))
                     self.lease, self.expires = lease, received + 0.4
                 elif self.target and self.lease == lease and received < self.expires:
                     self.expires = received + 0.4

@@ -41,3 +41,32 @@ A five-second renewable lease gives one connection permission to issue cues for 
 In Map Studio the arrival predicate is a simulated position within 0.10 m of the selected map point. The controller checks this position each tick, including when intermediate waypoints remain.
 
 For station video, an optional WebRTC offer field such as `"goal":{"mode":"first_frame","min_width":320,"min_height":240}` requests a finite goal. The relay compares the frame it receives against those dimensions. The default maintain mode keeps consuming frames until stopped. Send `{"type":"playback_status"}` over the feed signaling connection to inspect the track and frame measurements. These observations are from the relay. Measuring presentation on a viewer’s screen would require a receiver acknowledgement.
+
+## Click a floor waypoint
+
+In a guided-camera station, the holder selects a rider and holds the rear camera facing straight down over a textured floor, with the top of the phone pointing forward. Grant motion/orientation access if the phone requests it. The first usable view establishes the origin. Move slowly with overlap between views. The minimap appears when localization succeeds. The rider clicks or taps the **live video** to replace the current destination. Robo1 registers the clicked image against the map, so the point stays fixed as the camera moves. Guidance resumes after relocalization. The phone holder remains responsible for choosing a clear walking path.
+
+The map covers a planar surface and uses the width of the first camera view as its unit. It stores visual features for up to 64 overlapping keyframes in host-session memory. Blank floors, large viewpoint changes, front cameras and unavailable orientation data prevent localization. The outline shows observed floor coverage. It does not certify obstacle clearance. The printed-landmark task above remains available for durable requests and surveyed routes.
+
+Map Studio uses its authored world geometry. A floor click resolves to XY metres in the station frame. Clicking the sky, a wall or a visible object cannot place a floor waypoint. The minimap marks the current destination. Webots Apartment uses aligned camera and depth sensors, its known camera mount, GPS and attitude to check that the selected ray hits the floor. ROS stations can publish an existing occupancy map. The gateway can also register overlapping laser scans into its fallback grid when the station supplies scans without a map.
+
+## Supplying a game's map and minimap
+
+`navigation/map` identifies the coordinate frame and spatial model. `ui/minimap` supplies the presentation of that model. Both use the same stable `map_id`. Keep the ID stable across camera motion, and change it when replacing the coordinate system. The game can compute either capability from its own state. A board host can send these frames to an attached peer via the existing `table_update` message. Send current snapshots on the peer's `sync` event.
+
+```json
+{"type":"navigation/map","map_id":"track","units":"m","polygons":[[[0,0],[6,0],[6,4],[0,4]]]}
+```
+
+Web, desktop and mobile web UI sessions report the versioned handlers `RenderMinimap@1` and `PlaceWaypoint@1` to their car. Receiving a map alone keeps the minimap hidden. To request the built-in client widget, send `{"type":"ui/minimap","map_id":"track","requested":true}`. Send `requested:false` to hide it. The UI capability depends on the map.
+
+For a custom minimap, publish separate polygons or a rendered RGBA image. For example, this one-pixel image covers a six-by-four-metre rectangle.
+
+```json
+{"type":"ui/minimap","requested":true,"map_id":"track","width":1,"height":1,"bounds":[0,0,6,4],"rgba":"AJlV/w==","position":[2,1],"goal":[5,3]}
+```
+
+Bounds are minimum X, minimum Y, maximum X, maximum Y. Image pixels run left to right and top to bottom. Supply up to 96 × 96 pixels in base64 RGBA. Both presentations accept optional position and goal coordinates. A driving host can publish the same payloads as bot-scoped capability values, with pose and waypoint telemetry referencing the same map ID. A board game retains control of its movement rules and can omit a waypoint entirely.
+
+
+A board host can enable map clicks by publishing `{"type":"navigation/waypoint","map_id":"track","inputs":["map"]}` to the rider. A click then produces a `table_event` with `event:"waypoint"`, `input:"map"`, and a world-space `point:[x,y]`. The host decides how to use the point. A minimap without this capability is display-only. A driving provider can advertise `["camera"]`, `["map"]`, or both, according to the projections it implements. Camera clicks require an observed floor projection. The phone’s stitched map and the built-in virtual drive provider support both inputs.

@@ -324,7 +324,7 @@ class VirtualWorld:
         self.active_streams.discard(ns)
 
     def aim_at_view(self, ns: str, writer: str, u: float, v: float) -> bool:
-        """Project a pixel onto the floor or stop short of the first visible wall."""
+        """Resolve a visible floor pixel into the station coordinate frame."""
         p = self.players.get(ns)
         if not p or not all(type(k) in (int, float) and 0 <= k <= 1 for k in (u, v)):
             return False
@@ -337,19 +337,23 @@ class VirtualWorld:
         pixel_row = (row + 0.5) * FRAME_H
         sprite_depth = min((z for left, right, top, bottom, z, _ in _visible_sprite_bounds(self, p)
                             if left <= col < right and top <= pixel_row < bottom), default=math.inf)
-        if sprite_depth < wall * math.cos(rel):
-            distance = sprite_depth / math.cos(rel) - 2 * PLAYER_RADIUS
-        elif floor < wall:
-            distance = floor
-        elif wall < MAX_DEPTH and row >= -WALL_SCREEN_SCALE / (2 * max(wall, 0.05) * math.cos(rel)):
-            distance = wall - PLAYER_RADIUS * 2
-        else:
+        if not 0.1 < floor <= 12 or floor >= wall or sprite_depth < floor * math.cos(rel):
             return False
-        if not 0.1 < distance <= 12:
-            return False
+        distance = floor
         yaw = p.yaw + math.radians(p.camera_pan) + rel
         dx, dy = math.cos(yaw), math.sin(yaw)
         return self.plan_to(ns, writer, (p.x + dx * distance, p.y + dy * distance))
+
+    def spatial_map(self):
+        polygons = []
+        for wall in self.walls:
+            corners = []
+            for x, y in ((-wall.hw, -wall.hh), (wall.hw, -wall.hh),
+                         (wall.hw, wall.hh), (-wall.hw, wall.hh)):
+                corners.append([wall.cx + x * wall._cos - y * wall._sin,
+                                wall.cy + x * wall._sin + y * wall._cos])
+            polygons.append(corners)
+        return {"map_id": f"station-{self.lobby_id}", "units": "m", "polygons": polygons}
 
     def plan_to(self, ns, writer, target, renew=True):
         p = self.players[ns]

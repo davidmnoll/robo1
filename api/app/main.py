@@ -22,6 +22,7 @@ from aiortc.mediastreams import MediaStreamError
 from aiortc.contrib.media import MediaBlackhole, MediaRelay
 from av import AudioFrame, AudioResampler
 
+from app.scan_matching import align_scan
 from app.billing import (
     BILLING_DIMENSIONS,
     DEFAULT_SUBSCRIPTION_PLAN_ID,
@@ -548,6 +549,8 @@ class SlamProcessor:
         self.origin_y = 0.0
 
         # Scan counter for periodic map updates
+        self.reference_scan = None
+        self.last_scan_stamp = None
         self.scan_count = 0
         self.last_map_update = 0
 
@@ -593,6 +596,24 @@ class SlamProcessor:
             x_robot = ranges[valid] * np.cos(angles[valid])
             y_robot = ranges[valid] * np.sin(angles[valid])
 
+            stamp = scan_data.get("timestamp")
+            if stamp is not None and self.last_scan_stamp is not None and stamp <= self.last_scan_stamp:
+                return None
+            hits = ranges[valid] < range_max
+            cloud = np.column_stack((x_robot[hits], y_robot[hits]))
+            if len(cloud) < 12:
+                return None
+            cloud = cloud[np.linspace(0, len(cloud)-1, min(96, len(cloud)), dtype=int)]
+            if self.reference_scan is not None:
+                match = align_scan(cloud, self.reference_scan)
+                if match is None:
+                    return None
+                (dx, dy), turn = match
+                c, s = np.cos(self.pose[2]), np.sin(self.pose[2])
+                self.pose += (c*dx-s*dy, s*dx+c*dy, turn)
+            self.reference_scan = cloud
+            self.last_scan_stamp = stamp
+            x_robot, y_robot = x_robot[hits], y_robot[hits]
             # Transform to world frame using current pose
             cos_theta = np.cos(self.pose[2])
             sin_theta = np.sin(self.pose[2])
@@ -1872,13 +1893,13 @@ class ControlAggregator:
             if world and cmd.get("type") in ("aim_point", "aim_hold", "aim_cancel"):
                 player = world.players.get(self.robot_id)
                 if player and cmd["type"] == "aim_point":
-                    player.target, player.route, player.navigation_status = None, (), "blocked"
-                    player.target_lease=cmd.get("lease")
                     coords = cmd.get("point")
                     if cmd.get("map_id") == f"station-{world.lobby_id}" and isinstance(coords,list) and len(coords)==2 and all(type(v) in (int,float) and abs(v)<=100000 for v in coords):
-                        world.plan_to(self.robot_id,user_key,tuple(coords))
+                        if world.plan_to(self.robot_id,user_key,tuple(coords)):
+                            player.target_lease=cmd.get("lease")
                         return
-                    world.aim_at_view(self.robot_id, user_key, cmd.get("u"), cmd.get("v"))
+                    if world.aim_at_view(self.robot_id, user_key, cmd.get("u"), cmd.get("v")):
+                        player.target_lease=cmd.get("lease")
                 elif player and player.target and cmd["type"] == "aim_cancel" and player.target_writer == user_key:
                     player.target, player.route, player.navigation_status = None, (), "cancelled"
                 elif player and cmd["type"]=="aim_hold" and cmd.get("lease")==player.target_lease and player.target_writer == user_key and player.target_until > _time.monotonic():
@@ -6381,6 +6402,15 @@ def _register_virtual_game_capabilities(world: VirtualWorld, robot_id: str) -> N
     async def _provider(path: str, writer: str, body: Any, goal_hash: str) -> None:
         await _handle_virtual_game_cap_goal(world, robot_id, path, writer, body, goal_hash)
 
+    map_id = world.spatial_map()["map_id"]
+    manifest = {"mode": "PERSISTENT", "key": "CONST", "readOnly": True}
+    capability_broker.declare_local_capability(robot_id, "navigation/map", manifest, world.spatial_map())
+    capability_broker.declare_local_capability(robot_id, "ui/minimap",
+        {**manifest, "requires": [cap_path(robot_id, "navigation/map")]},
+        {"map_id": map_id, "requested": True})
+    capability_broker.declare_local_capability(robot_id, "navigation/waypoint",
+        {**manifest, "requires": [cap_path(robot_id, "navigation/map")]},
+        {"map_id": map_id, "inputs": ["map", "camera"]})
     dependencies = ("camera/stream", "motion/drive", "perception/scene_depth", "perception/object_detection")
     status = {"mode": "PERSISTENT", "key": "CONST", "schema": {"type": "BOOL"}, "readOnly": True}
     for suffix in dependencies:
@@ -6415,6 +6445,8 @@ async def _sync_active_virtual_world_elements(lobby_id: int) -> None:
     async with AsyncSessionLocal() as session:
         elements = await _load_wall_dicts(session, lobby_id)
     world.set_walls_from_elements(elements, use_default_if_empty=False)
+    for ns in world.players:
+        capability_broker.emit_local_proof(ns, "navigation/map", {"value": world.spatial_map()})
 
 
 async def _random_spawn_for_lobby(session: AsyncSession, lobby_id: int) -> tuple[float, float, float]:
@@ -7966,6 +7998,23 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
     monitor = asyncio.create_task(monitor_editor()) if account_id is not None else None
     desktop_mode = None
     walking_connection = secrets.token_hex(16)
+    floor_map = None
+    floor_owner = None
+    floor_sample_at = -10.0
+    announced_maps = {}
+
+    def announce_room_map(capability, transport, **settings):
+        value = {"transport":transport, **settings}
+        if announced_maps.get(capability) == value:
+            return
+        path = lobby_cap_path(lobby_id, capability)
+        manifest = {"mode":"PERSISTENT","key":"CONST","readOnly":True}
+        if capability in ("ui/minimap","navigation/waypoint"):
+            manifest["requires"] = [lobby_cap_path(lobby_id,"navigation/map")]
+        capability_broker.emit_proof(path, {"manifest":manifest, "value":value},
+                                     owner_conn=host_conn_id)
+        announced_maps[capability] = value
+
     used_walking = False
     camera_challenge = None
     last_challenge = -10.
@@ -7981,7 +8030,7 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                     continue
                 if registration:
                     continue
-                if desktop_mode == "guide" and msg_type not in ("table_update","station_feed","station_feed_answer","walking_task"):
+                if desktop_mode == "guide" and msg_type not in ("table_update","station_feed","station_feed_answer","walking_task","floor_view"):
                     continue
                 if desktop_mode in ("board", "screen") and msg_type != "table_update":
                     continue
@@ -7991,9 +8040,50 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                 allowed = ({"register_virtual_host", "get_world_state", "cap", "webrtc_offer", "player_state", "register_virtual_players", "add_element", "update_element", "remove_element"}
                            | {"register_studio", "table_update"})
                 if desktop_mode == "guide":
-                    allowed.update(("station_feed","station_feed_answer","walking_task"))
+                    allowed.update(("station_feed","station_feed_answer","walking_task","floor_view"))
                 if msg_type not in allowed:
                     continue
+            if msg_type == "floor_view" and desktop_mode == "guide":
+                recipient = table_rooms.peers.get(message.get("peer")) if isinstance(message.get("peer"), str) else None
+                if not recipient or recipient.lid != lobby_id or not recipient.attached or recipient.guest:
+                    continue
+                now = _time.monotonic()
+                if message.get("action") == "sample" and now-floor_sample_at >= .30:
+                    from app.floor_camera import FloorCameraMap
+                    if floor_map is None:
+                        floor_map = FloorCameraMap()
+                    if floor_owner != recipient.key:
+                        floor_map.goal = floor_map.outcome = None
+                        floor_owner = recipient.key
+                    floor_sample_at = now
+                    await asyncio.to_thread(floor_map.observe, message.get("pixels"))
+                elif (message.get("action") == "pick" and floor_map and now-floor_sample_at < 1.5
+                      and recipient.key == floor_owner and message.get("map_id") == floor_map.id):
+                    if message.get("input") == "map":
+                        placed = floor_map.pick_map(message.get("u"), message.get("v"))
+                    else:
+                        placed = await asyncio.to_thread(floor_map.pick, message.get("pixels"), message.get("u"), message.get("v"))
+                    if not placed:
+                        table_rooms.send(recipient, {"type":"floor_unavailable"})
+                        continue
+                elif message.get("action") in ("release","unlocalized") and floor_owner == recipient.key:
+                    if floor_map:
+                        floor_map.pose = None
+                        if message.get("action") == "release":
+                            floor_map.goal = floor_map.outcome = None
+                    table_rooms.send(recipient, {"type":"floor_unavailable"})
+                    continue
+                else:
+                    continue
+                observation = {**floor_map.snapshot(), "minimap_requested":True, "waypoint_inputs":["camera","map"]}
+                if observation["position"] is not None:
+                    announce_room_map("navigation/map","floor_view")
+                    announce_room_map("ui/minimap","floor_view",requested=True)
+                    announce_room_map("navigation/waypoint","floor_view",inputs=["camera","map"])
+                table_rooms.send(recipient, {"type":"floor_view", **observation})
+                await websocket.send_json({"type":"floor_cue", "peer":recipient.key,
+                                           "request":message.get("request"), "cue":observation["cue"]})
+                continue
             if msg_type == "walking_task" and desktop_mode == "guide":
                 used_walking = True
                 try:
@@ -8139,13 +8229,24 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                 if table_rooms.hosts.get(lobby_id) is not websocket:
                     continue
                 frame = message.get("frame")
-                if not isinstance(frame, dict) or frame.get("type") not in ("snapshot", "patch", "screen_frame", "screen_access", "guide_tick") or len(json.dumps(frame)) >= 60000:
+                if not isinstance(frame, dict) or frame.get("type") not in ("snapshot", "patch", "screen_frame", "screen_access", "guide_tick", "navigation/map", "ui/minimap", "navigation/waypoint") or len(json.dumps(frame)) >= 60000:
                     continue
+                if frame["type"] in ("navigation/map","ui/minimap","navigation/waypoint"):
+                    if desktop_mode != "board" or not isinstance(frame.get("map_id"), str) or not 0 < len(frame["map_id"]) <= 80:
+                        continue
+                    if frame["type"] == "navigation/waypoint" and (not isinstance(frame.get("inputs"),list)
+                            or any(source != "map" for source in frame["inputs"])):
+                        continue
+                    if frame["type"] == "ui/minimap" and type(frame.get("requested")) is not bool:
+                        continue
+                    announce_room_map(frame["type"], "table")
                 for recipient in list(table_rooms.peers.values()):
                     if recipient.lid != lobby_id or not recipient.attached:
                         continue
                     match = recipient.key == message.get("peer") if "peer" in message else recipient.car["id"] == message.get("car")
                     if match and (frame["type"] != "screen_frame" or (recipient.channel and recipient.channel.bufferedAmount < 100000)):
+                        if frame["type"] in ("navigation/map","ui/minimap","navigation/waypoint"):
+                            recipient.spatial[frame["type"]] = frame
                         table_rooms.send(recipient, frame)
             elif msg_type == "register_virtual_host":
                 async with AsyncSessionLocal() as session:
@@ -8990,6 +9091,7 @@ async def handle_forwarder_offer(ws: WebSocket, message: dict, lobby_id: int, ow
     hop1_telemetry_channels.pop(robot, None)
     hop1_control_channels.pop(robot, None)
     hop1_scan_channels.pop(robot, None)
+    slam_processors.pop(robot, None)
     hop1_slam_map_channels.pop(robot, None)
     slam_toolbox_robots.discard(robot)
 
@@ -9116,15 +9218,18 @@ async def handle_forwarder_offer(ws: WebSocket, message: dict, lobby_id: int, ow
                                 scan_count[0], robot, len(message))
                 try:
                     scan_data = json.loads(message)
+                    supplied = capability_broker.facts.get(cap_path(robot, "navigation/map"), {}).get("value")
+                    if isinstance(supplied, dict) and supplied.get("map_id") and supplied.get("transport") != "map":
+                        return
                     processor = slam_processors.get(robot)
-                    if processor:
+                    if processor and robot not in slam_toolbox_robots:
                         map_update = processor.process_scan(scan_data)
                         # If slam_toolbox is providing this robot's map (Design B),
                         # let it win — don't also broadcast the fallback grid.
                         if map_update and robot not in slam_toolbox_robots:
                             logger.info("SFU Hop1: sending map update for %s (scan %d)", robot, processor.scan_count)
                             _relay_map_to_browsers(robot, json.dumps(map_update))
-                    else:
+                    elif not processor:
                         logger.warning("SFU Hop1: no SLAM processor for %s", robot)
                 except Exception as e:
                     logger.warning("SFU Hop1: scan processing error for %s: %s", robot, e, exc_info=True)
@@ -10004,6 +10109,15 @@ def _relay_telemetry_to_browsers(robot_id: str, message: str) -> None:
 
 def _relay_map_to_browsers(robot_id: str, message: str) -> None:
     """Relay map data from ros-bridge to all connected browsers via data channels."""
+    for suffix in ("navigation/map","ui/minimap"):
+        path = cap_path(robot_id, suffix)
+        if path not in capability_broker.facts:
+            manifest = {"mode":"PERSISTENT","key":"CONST","readOnly":True}
+            value = {"transport":"map","format":"occupancy_grid"}
+            if suffix == "ui/minimap":
+                manifest["requires"] = [cap_path(robot_id, "navigation/map")]
+                value["requested"] = True
+            capability_broker.emit_proof(path, {"manifest":manifest,"value":value}, owner_conn=f"bot:{robot_id}")
     channels = hop2_map_channels.get(robot_id, [])
     if not channels:
         return

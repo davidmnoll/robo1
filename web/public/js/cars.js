@@ -42,7 +42,7 @@ export function installCars({request,token,go,search,refreshStations,editing,wsB
     if(media.some(d=>d.kind==='videoinput'))capabilities.push('camera');
     if(media.some(d=>d.kind==='audioinput'))capabilities.push('microphone');
     try{if(Array.from(navigator.getGamepads?.()||[]).some(Boolean))capabilities.push('gamepad');}catch{}
-    await api('/car/devices','PUT',{device_id:deviceId,capabilities,handlers:['TakeTurn@1']});
+    await api('/car/devices','PUT',{device_id:deviceId,capabilities,handlers:['TakeTurn@1','RenderMinimap@1','PlaceWaypoint@1']});
     lastDevice=Date.now();
   }
   async function act(path,method='POST',body){

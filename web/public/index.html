@@ -360,7 +360,7 @@
                   <div class="cap-widgets" id="cap-widgets"></div>
                   <!-- Custom icon UI controls wired in the Lobby Editor's visual patchbay -->
                   <div class="cap-widgets" id="hud-custom-ui-controls"></div>
-                  <div class="hud-minimap" id="hud-minimap" title="Click or press M to expand">
+                  <div class="hud-minimap" id="hud-minimap" hidden title="Click or press M to expand">
                     <canvas id="minimap-canvas" width="150" height="150"></canvas>
                     <button id="minimap-expand-btn" class="minimap-expand-btn" type="button" aria-label="Expand map (M)" title="Expand map (M)">⤢</button>
                   </div>
@@ -5138,6 +5138,7 @@
           }
           // Clear minimap and collapse it if expanded
           state.mapData = null;
+          state.mapPose = null;
           setMinimapExpanded(false);
           if (state.pc) {
             state.pc.close();
@@ -5280,6 +5281,7 @@
             }
           }
 
+          if ([capPrefix()+'navigation/map', capPrefix()+'ui/minimap'].includes(msg.path)) renderMinimap();
           if (msg.path === `lobby:${state.currentLobby?.id}/video/feed`) syncStationFeed();
 
           // Judge FRESH witness proofs via provenance.goal matching (works for both lobby & bot caps!)
@@ -5464,8 +5466,10 @@
         // presence-driven: no manifest, no widget. Renders both active
         // robot capabilities (bot:<ns>/...) and dynamic role-scoped
         // capabilities (lobby:<id>/role/<role>/<inst>/...).
-        function canAim() {
-          return !state.viewOnly && state.caps[capPrefix() + 'navigation/aim_point']?.value?.ready === true;
+        function canAim(input='camera') {
+          const waypoint=state.caps[capPrefix()+'navigation/waypoint']?.value;
+          if(waypoint)return !state.viewOnly && waypoint.ready!==false && waypoint.inputs?.includes(input);
+          return input==='camera' && !state.viewOnly && state.caps[capPrefix() + 'navigation/aim_point']?.value?.ready === true;
         }
 
         let aimTimer;
@@ -5474,16 +5478,17 @@
           aimTimer = null;
         }
 
-        function aimAt(u, v) {
+        function aimAt(u, v, location=null) {
+          const input=location?'map':'camera';
           const dc = state.controlChannel;
-          if (!canAim() || dc?.readyState !== 'open' || videoElement.readyState < 2) return false;
+          if (!canAim(input) || dc?.readyState !== 'open' || (!location && videoElement.readyState < 2)) return false;
           stopAiming();
           const lease = crypto.randomUUID();
-          sendRobotCommand({type: 'aim_point', u, v, lease});
+          sendRobotCommand({type: 'aim_point', ...(location || {u,v}), lease});
           const deadline = performance.now() + 15000;
           aimTimer = setInterval(() => {
-            if (dc !== state.controlChannel || dc.readyState !== 'open' || !canAim() ||
-                videoElement.paused || document.hidden || performance.now() >= deadline) {
+            if (dc !== state.controlChannel || dc.readyState !== 'open' || !canAim(input) ||
+                (!location && videoElement.paused) || document.hidden || performance.now() >= deadline) {
               stopAiming();
               return;
             }
@@ -5506,7 +5511,7 @@
         }
         videoElement.addEventListener('contextmenu', aimAtPointer);
         videoElement.addEventListener('pointerup', event => {
-          if (event.pointerType === 'touch') aimAtPointer(event);
+          if (event.pointerType === 'touch' || (event.pointerType === 'mouse' && event.button === 0)) aimAtPointer(event);
         });
 
         function renderCapWidgets() {
@@ -6539,6 +6544,9 @@
           try {
             const data = JSON.parse(message);
             if (data.type === 'telemetry') {
+              if(data.navigation?.map_id && [data.x,data.y,data.yaw].every(Number.isFinite)){
+                state.mapPose={...data.navigation,x:data.x,y:data.y,yaw:data.yaw};renderMinimap();
+              }
               // Update actual speed from robot telemetry
               // (robot sends linear_speed + steering; there is no
               // angular_speed field — the old read of it was dead code)
@@ -6593,6 +6601,14 @@
           const canvas = document.getElementById('minimap-canvas');
           if (!canvas) return;
           const ctx = canvas.getContext('2d');
+          const model = state.caps[capPrefix()+'navigation/map']?.value;
+          const mini = state.caps[capPrefix()+'ui/minimap']?.value;
+          const hud=document.getElementById('hud-minimap');
+          hud.hidden=!model || mini?.requested!==true || (model.map_id && mini.map_id!==model.map_id);
+          canvas.mapPoint=null;
+          if(hud.hidden){clearMinimap();return;}
+          const pose = model?.map_id && model.map_id===state.mapPose?.map_id ? state.mapPose : null;
+          if (window.renderRobo1Map?.(canvas,model,mini,pose))return;
           const map = state.mapData;
           if (!map) {
             clearMinimap();
@@ -6700,11 +6716,7 @@
             canvas.width = size;
             canvas.height = size;
           }
-          if (state.mapData) {
-            renderMinimap();
-          } else {
-            clearMinimap();
-          }
+          renderMinimap();
         }
 
         function toggleMinimap() {
@@ -6740,7 +6752,7 @@
 
           if (event.altKey && event.code === 'KeyW' && isKeyDown && canAim()) {
             event.preventDefault();
-            if (!event.repeat) aimAt(0.5, 0.5);
+            if (!event.repeat) aimAt(0.5, 0.72);
             return;
           }
           if (key === 'shift') {
@@ -6971,7 +6983,7 @@
           state.joyAxes[4] = -applyDeadzone(gp.axes[3] || 0); // right stick Y (inverted)
           state.joyAxes[5] = gp.buttons[7] ? gp.buttons[7].value : 0;  // right trigger
 
-          if (gp.buttons[10]?.pressed && !state.joyButtons[10]) aimAt(0.5, 0.5);
+          if (gp.buttons[10]?.pressed && !state.joyButtons[10]) aimAt(0.5, 0.72);
 
           // Map buttons
           for (let i = 0; i < Math.min(gp.buttons.length, state.joyButtons.length); i++) {
@@ -7152,7 +7164,14 @@
         }
         const hudMinimap = document.getElementById('hud-minimap');
         if (hudMinimap) {
-          hudMinimap.addEventListener('click', () => toggleMinimap());
+          hudMinimap.addEventListener('click', event => {
+            const model=state.caps[capPrefix()+'navigation/map']?.value;
+            const control=state.caps[capPrefix()+'navigation/waypoint']?.value;
+            if(event.target.id==='minimap-canvas' && canAim('map') && model?.map_id && model.map_id===control?.map_id){
+              const point=event.target.mapPoint?.(event);
+              if(point)aimAt(null,null,{map_id:model.map_id,point});
+            }else toggleMinimap();
+          });
         }
         window.addEventListener('keydown', (event) => {
           if (event.key.toLowerCase() !== 'm') return;

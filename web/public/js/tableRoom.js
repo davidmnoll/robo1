@@ -1,6 +1,8 @@
+import {renderAuthoredMap} from './floorView.js';
 import {waypointClient} from './waypoints.js';
 import {guideControls} from './guideControls.js';
 import {sharedScreen} from './sharedScreen.js';
+window.renderRobo1Map=renderAuthoredMap;
 // Game rules run on the desktop. The web client understands only keyed text and buttons.
 const groups = ['header','players','dice','actions','scores'];
 class Board {
@@ -13,6 +15,26 @@ class Board {
       const button=event.target.closest('button[data-id]');
       if(button && !button.disabled) send({type:'action',id:button.dataset.id,revision:this.revision});
     };
+  }
+  spatial(msg){
+    if(typeof msg.map_id!=='string')return;
+    if(msg.type==='navigation/map')this.map=msg;
+    else if(msg.type==='ui/minimap')this.minimap=msg;
+    else this.waypoint=msg;
+    if(!this.map || this.minimap?.map_id!==this.map.map_id || this.minimap.requested!==true){
+      if(this.canvas)this.canvas.hidden=true;return;
+    }
+    if(!this.canvas){
+      this.canvas=document.createElement('canvas');this.canvas.width=180;this.canvas.height=125;
+      this.canvas.setAttribute('aria-label','Station minimap');this.root.append(this.canvas);
+      this.canvas.onclick=event=>{
+        if(this.waypoint?.map_id!==this.map?.map_id || !this.waypoint.inputs?.includes('map'))return;
+        const point=this.canvas.mapPoint?.(event);
+        if(point)this.send({type:'waypoint',input:'map',map_id:this.map.map_id,point});
+      };
+    }
+    this.canvas.title=this.waypoint?.map_id===this.map.map_id && this.waypoint.inputs?.includes('map')?'Click to place a waypoint':'';
+    this.canvas.hidden=!renderAuthoredMap(this.canvas,this.map,this.minimap,null);
   }
   frame(msg) {
     const full=msg.type==='snapshot';
@@ -91,6 +113,8 @@ export function installTableRoom({api, token, editing, copy, ice, device, watchG
     pc.ontrack=e=>{by('table-audio').srcObject=new MediaStream([e.track]);by('table-audio').play().catch(()=>{});};
     dc.onopen=()=>{status.textContent=room.style==='dom'?'Waiting for the desktop host…':'';send({type:'sync'});};
     dc.onmessage=e=>{if(gen!==generation)return;const msg=JSON.parse(e.data);
+      if(msg.type==='navigation/map'||msg.type==='ui/minimap'||msg.type==='navigation/waypoint')board?.spatial(msg);
+      if(msg.type==='floor_view'||msg.type==='floor_unavailable')active.guide?.floor(msg);
       if(msg.type==='guide_tick')active.guide?.tick(msg);
       if(msg.type==='presentation')present(msg.view);
       if(msg.type==='snapshot'||msg.type==='patch'){if(!board)present('board');board.frame(msg);status.textContent='';}

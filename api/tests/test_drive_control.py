@@ -39,12 +39,13 @@ class DriveControl(unittest.TestCase):
 
 
 class CameraWaypoint(unittest.TestCase):
-    def test_wall_standoff_hold_expiry_and_manual_override(self):
+    def test_floor_point_hold_expiry_and_manual_override(self):
         from app.virtual_world import VirtualWorld, Wall
         world = VirtualWorld(12)
         world.set_walls([Wall(3, 0, 0.1, 2, 0)])
         p = world.add_player("rover", 0, 0, 0, "#fff")
-        self.assertTrue(world.aim_at_view("rover", "pilot", 0.5, 0.5))
+        self.assertFalse(world.aim_at_view("rover", "pilot", 0.5, 0.5))
+        self.assertTrue(world.aim_at_view("rover", "pilot", 0.5, 0.72))
         self.assertGreater(p.target[0], 2)
         self.assertLess(p.target[0], 2.5)
         world.tick(0.04)
@@ -54,7 +55,8 @@ class CameraWaypoint(unittest.TestCase):
         world.tick(0.04)
         self.assertEqual(p.x, x)
         self.assertIsNone(p.target)
-        self.assertTrue(world.aim_at_view("rover", "pilot", 0.5, 0.5))
+        self.assertFalse(world.aim_at_view("rover", "pilot", 0.5, 0.5))
+        self.assertTrue(world.aim_at_view("rover", "pilot", 0.5, 0.72))
         world.set_command("rover", -1, 0)
         self.assertIsNone(p.target)
         self.assertFalse(world.aim_at_view("rover", "pilot", float('nan'), 0.5))

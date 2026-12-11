@@ -3,7 +3,8 @@ const assert=require('node:assert/strict');
 (async()=>{
 // Run with playwright-core on the Node module path and the dedicated dev trial credentials.
 const origin=process.env.ROBO1_TRIAL_ORIGIN || 'https://dev.robo1.app';
-const waypoints=process.argv.includes('--waypoints');
+const spatial=process.argv.includes('--spatial');
+const waypoints=spatial || process.argv.includes('--waypoints');
 const browser=await chromium.launch({channel:'chrome',args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--autoplay-policy=no-user-gesture-required']});
 let sid,ownerToken;
 async function req(path,data,token,method=data?'POST':'GET'){
@@ -28,15 +29,24 @@ const card=p=>p.locator('.lobby-card').filter({hasText:title});
 await card(host).waitFor({state:'attached'});
 if(!await card(host).isVisible())await host.locator('#offline-toggle-btn').click();
 await card(host).getByRole('button',{name:'Edit station'}).click();
-if(waypoints)await host.evaluate(()=>{
+if(waypoints)await host.evaluate(spatial=>{
   const canvas=document.createElement('canvas');canvas.width=320;canvas.height=240;
   const ctx=canvas.getContext('2d');let marker;
   window.setMarker=async url=>{marker=null;if(url){const img=new Image();img.src=url;await img.decode();marker=img;}};
+  let floor=false,offset=0;
+  const tile=document.createElement('canvas');tile.width=320;tile.height=360;
+  const paint=tile.getContext('2d');paint.fillStyle='white';paint.fillRect(0,0,320,360);
+  let seed=12345;
+  function rand(){seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296;}
+  for(let i=0;i<1800;i++){paint.fillStyle='rgb('+Math.round(rand()*220)+' 80 80)';paint.fillRect(rand()*320,rand()*360,2+rand()*7,2+rand()*7);}
+  window.showFloor=(enabled,shift=0)=>{floor=enabled;offset=shift;};
+  if(spatial && window.DeviceOrientationEvent)Object.defineProperty(DeviceOrientationEvent,'requestPermission',{configurable:true,value:async()=>'granted'});
+  if(spatial)setInterval(()=>{const e=new Event('deviceorientation');e.beta=floor?0:90;e.gamma=0;window.dispatchEvent(e);},100);
   navigator.mediaDevices.getUserMedia=async()=>{
-    setInterval(()=>{ctx.fillStyle='white';ctx.fillRect(0,0,320,240);if(marker)ctx.drawImage(marker,55,15,210,210);},50);
+    setInterval(()=>{ctx.fillStyle='white';ctx.fillRect(0,0,320,240);if(floor)ctx.drawImage(tile,0,offset,320,240,0,0,320,240);else if(marker)ctx.drawImage(marker,55,15,210,210);},50);
     return canvas.captureStream(15);
   };
-});
+},spatial);
 await host.locator('#start-phone-guide').click();
 await host.getByText('Camera shared with station viewers.').waitFor();
 console.log('Phone host registered');
@@ -52,6 +62,30 @@ await rider.keyboard.down('w');await rider.keyboard.down('i');
 await host.waitForFunction(()=>document.querySelector('#guide-cue').textContent==='Walk forward · Tilt camera up');
 await rider.keyboard.up('w');await rider.keyboard.up('i');
 await host.getByText('Stand by',{exact:true}).waitFor();
+if(spatial){
+  await host.evaluate(()=>window.showFloor(true,60));
+  await rider.getByLabel('Surveyed floor',{exact:true}).waitFor();
+  const video=rider.locator('#table-board #station-feed');
+  await rider.waitForFunction(()=>{
+    const video=document.querySelector('#table-board #station-feed');
+    const ctx=document.createElement('canvas').getContext('2d');ctx.drawImage(video,0,0,32,24);
+    const rgba=ctx.getImageData(0,0,32,24).data;
+    return rgba.filter((v,i)=>i%4===0 && v<200).length>90;
+  });
+  await video.evaluate(el=>{
+    const r=el.getBoundingClientRect(), h=Math.min(r.height,r.width*el.videoHeight/el.videoWidth);
+    el.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:r.left+r.width/2,clientY:r.top+r.height/2-h*.22}));
+  });
+  await rider.getByLabel('Floor map with current waypoint',{exact:true}).waitFor();
+  await host.getByText('Walk forward',{exact:true}).waitFor();
+  for(const shift of [48,36,24,12]){await host.evaluate(y=>window.showFloor(true,y),shift);await host.waitForTimeout(650);}
+  const reached=rider.getByLabel('Floor waypoint reached',{exact:true});
+  await reached.waitFor();
+  await reached.click({position:{x:90,y:88}});
+  await rider.getByLabel('Floor map with current waypoint',{exact:true}).waitFor();
+  await host.evaluate(()=>window.showFloor(false));
+  console.log('PASS click on the streamed floor, registered map point, measured camera movement and observed arrival.');
+}
 async function disconnectRider(){
   await rider.locator('.guide-pad').click({position:{x:1,y:1}});
   await rider.keyboard.down('a');await host.getByText('Turn left',{exact:true}).waitFor();
@@ -104,6 +138,48 @@ if(waypoints){
 const track=await host.evaluateHandle(()=>document.querySelector('#guide-preview').srcObject.getVideoTracks()[0]);
 await host.locator('#guide-end').click();
 assert.equal(await track.evaluate(t=>t.readyState),'ended');
+if(spatial){
+  await host.evaluate(async({sid,ownerToken})=>{
+    const ws=new WebSocket(location.origin.replace(/^http/,'ws')+'/api/internal/ws/lobbies?desktop=1');
+    await new Promise((resolve,reject)=>{
+      ws.onopen=()=>{ws.send(JSON.stringify({lobby:sid,token:ownerToken}));ws.send(JSON.stringify({type:'register_studio',presentation:'board',host_protocol:1}));};
+      ws.onerror=()=>reject(Error('Custom host connection failed'));
+      ws.onmessage=event=>{
+        const msg=JSON.parse(event.data);
+        if(msg.type==='studio_error')reject(Error(msg.detail));
+        if(msg.type==='studio_ready')resolve();
+        if(msg.event==='waypoint')window.receivedWaypoint=msg;
+        if(msg.event==='sync'){
+          const publish=frame=>ws.send(JSON.stringify({type:'table_update',car:msg.car.id,frame}));
+          publish({type:'snapshot',revision:1,nodes:[{id:'ready',group:'header',kind:'text',text:'Map fixture ready'}]});
+          publish({type:'navigation/map',map_id:'track',units:'m',polygons:[[[0,0],[6,0],[6,4],[0,4]]]});
+          window.enableMinimap=()=>publish({type:'ui/minimap',requested:true,map_id:'track',bounds:[0,0,6,4],width:1,height:1,rgba:'AJlV/w=='});
+          window.enableWaypoints=()=>publish({type:'navigation/waypoint',map_id:'track',inputs:['map']});
+          window.mapSent=true;
+        }
+      };
+    });
+  },{sid,ownerToken});
+  const viewer=await page(false);
+  await viewer.locator('#table-room[open]').waitFor();
+  await viewer.getByText('Map fixture ready',{exact:true}).waitFor();
+  assert.equal(await viewer.locator('canvas[aria-label="Station minimap"]:visible').count(),0);
+  await host.evaluate(()=>window.enableMinimap());
+  await viewer.waitForFunction(()=>{
+    const canvas=document.querySelector('canvas[aria-label="Station minimap"]');
+    if(!canvas)return false;
+    const [r,g,b]=canvas.getContext('2d').getImageData(90,62,1,1).data;
+    return r===0 && g===153 && b===85;
+  });
+  const minimap=viewer.getByLabel('Station minimap',{exact:true});
+  await minimap.click();
+  await host.evaluate(()=>window.enableWaypoints());
+  await viewer.getByTitle('Click to place a waypoint',{exact:true}).click();
+  await host.waitForFunction(()=>window.receivedWaypoint?.map_id==='track');
+  const selected=await host.evaluate(()=>window.receivedWaypoint.point);
+  assert(Math.abs(selected[0]-3)<.1 && Math.abs(selected[1]-2)<.1);
+  console.log('PASS independent authored game map and custom rendered minimap over the station channel.');
+}
 console.log('PASS live FPV, selected rider, walking and camera cues, key release, disconnect and camera shutdown.');
 }finally{await browser.close();if(sid)await req('/lobbies/'+sid,null,ownerToken,'DELETE');}
-})().catch(e=>{console.error(e.message);process.exitCode=1});
+})().catch(e=>{console.error(e.stack);process.exitCode=1});

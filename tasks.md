@@ -72,7 +72,9 @@
 - [x] Replace a rider’s previous open waypoint when they submit a new destination at the same station.
 - [x] Use a server-decoded destination marker to settle durable phone waypoint goals independently of route attempts. Fence competing attempts and expose the observation and outcome to the rider.
 - [x] Compare simulated pose with the goal after obstacle-aware routing and compare station video frames with the viewer’s requested dimensions.
-- [ ] Connect markerless phone-compatible perception and localization providers before offering mapped waypoints. Verify pose, obstacle observations and arrival before displaying route guidance.
+- [x] Stitch overlapping downward phone-camera views into a session floor map, place a waypoint from the live video, and compare the observed camera position with that target.
+- [x] Allow games to supply authored spatial maps, request ui/minimap separately, and opt into map or camera waypoint interactions.
+- [ ] Verify phone floor mapping on physical devices and add obstacle observations and metric calibration.
 
 ## Car layouts and station sessions
 

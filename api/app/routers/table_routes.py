@@ -175,6 +175,7 @@ class TableRooms:
             for peer in self.peers.values():
                 if peer.lid == lid and peer.dom:
                     peer.attached = False
+                    peer.spatial.clear()
                     self.send(peer, {"type": "waiting"})
 
     async def close(self, peer):
@@ -337,7 +338,7 @@ def create_table_router(gw, rooms):
         pc = RTCPeerConnection()
         key = secrets.token_urlsafe(12)
         peer = SimpleNamespace(pc=pc, key=key, lid=lid, guest=guest, account=account, player=player, name=name,
-                               car=car, attached=False, dom=lobby.game_style=="remote", channel=None, tasks=[], expiry=None)
+                               car=car, attached=False, spatial={}, dom=lobby.game_style=="remote", channel=None, tasks=[], expiry=None)
         rooms.peers[key] = peer
         mixer = rooms.mixers.get(lid)
         if mixer is None:
@@ -376,6 +377,7 @@ def create_table_router(gw, rooms):
 
         queue = asyncio.Queue(maxsize=32)
         async def process():
+            last_floor_pick = 0.0
             last_chat = 0.0
             while True:
                 msg = await queue.get()
@@ -388,6 +390,23 @@ def create_table_router(gw, rooms):
                         await rooms.host_event(peer, "sync")
                     elif peer.dom:
                         rooms.send(peer, {"type":"waiting"})
+                elif kind == "waypoint" and not guest:
+                    control = peer.spatial.get("navigation/waypoint", {})
+                    point = msg.get("point")
+                    if (rooms.presentations.get(lid) == "board" and msg.get("input") == "map"
+                            and "map" in (control.get("inputs") or [])
+                            and msg.get("map_id") == control.get("map_id") == peer.spatial.get("navigation/map", {}).get("map_id")
+                            and isinstance(point,list) and len(point)==2
+                            and all(type(n) in (float,int) and abs(n)<=1e6 for n in point)):
+                        await rooms.host_event(peer,"waypoint",input="map",map_id=control["map_id"],point=point)
+                elif kind == "floor_pick" and not guest and rooms.presentations.get(lid) == "guide":
+                    now = time.monotonic()
+                    pixels = msg.get("pixels")
+                    if (now-last_floor_pick >= .3 and ((isinstance(pixels,str) and len(pixels)==36864) or msg.get("input")=="map")
+                            and isinstance(msg.get("map_id"),str) and len(msg["map_id"])<=64
+                            and all(type(msg.get(k)) in (int,float) and (abs(msg[k])<=1000 if msg.get("input")=="map" else 0<=msg[k]<=1) for k in ("u","v"))):
+                        last_floor_pick = now
+                        await rooms.host_event(peer, "floor_pick", input="map" if msg.get("input")=="map" else "camera", pixels=pixels, u=msg["u"], v=msg["v"], map_id=msg["map_id"])
                 elif kind == "joy" and not guest and rooms.presentations.get(lid) == "guide":
                     axes, tick = msg.get("axes"), msg.get("tick")
                     camera = msg.get("camera")
@@ -425,12 +444,12 @@ def create_table_router(gw, rooms):
             peer.tasks.append(asyncio.create_task(process()))
             @channel.on("message")
             def received(raw):
-                if isinstance(raw, str) and len(raw) <= 4096 and not queue.full():
+                if isinstance(raw, str) and len(raw) <= 38000 and not queue.full():
                     try:
                         msg = json.loads(raw)
                     except ValueError:
                         return
-                    if isinstance(msg, dict):
+                    if isinstance(msg, dict) and (len(raw)<=4096 or (msg.get("type")=="floor_pick" and queue.qsize()<2)):
                         queue.put_nowait(msg)
             @channel.on("close")
             def closed():

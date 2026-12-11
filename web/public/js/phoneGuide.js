@@ -1,3 +1,4 @@
+import {floorSample} from './floorView.js';
 import {waypointClient} from './waypoints.js';
 // A guide's input is a suggestion to the person holding the camera.
 export function guidance(axes,camera){
@@ -78,7 +79,7 @@ export function installPhoneGuide({api,editing,token,wsBase,ice}){
   function stop(close=true){
     const room=active; active=null;
     if(room){
-      clearInterval(room.timer);clearTimeout(room.expiry);
+      room.sensors?.abort();clearInterval(room.timer);clearTimeout(room.expiry);
       room.pc?.close();room.ws?.close();room.stream?.getTracks().forEach(t=>t.stop());
     }
     preview.srcObject=null;pilot.replaceChildren(new Option('Nobody',''));clearCue();
@@ -90,7 +91,13 @@ export function installPhoneGuide({api,editing,token,wsBase,ice}){
   }
   function send(room,msg){if(active===room && room.ws.readyState===WebSocket.OPEN)room.ws.send(JSON.stringify(msg));}
   function forget(room){room.ticks.clear();clearTimeout(room.expiry);clearCue();}
-  pilot.onchange=()=>{if(active){releaseTask(active);forget(active);}};
+  function releaseFloor(room,action='release'){
+    const peer=room.floorPilot || room.previousFloorPilot;
+    if(peer)send(room,{type:'floor_view',action,peer});
+    room.previousFloorPilot=action==='unlocalized'?peer:null;
+    room.floorPilot=null;room.floorRequest=null;room.floorCue=null;
+  }
+  pilot.onchange=()=>{if(active){releaseFloor(active);releaseTask(active);forget(active);}};
   modal.addEventListener('close',()=>{if(!modal.open)stop(false);});
   by('guide-end').onclick=()=>stop();
   window.addEventListener('pagehide',()=>stop());
@@ -99,6 +106,17 @@ export function installPhoneGuide({api,editing,token,wsBase,ice}){
     const station=editing(), auth=token();
     if(active || !station?.can_edit_settings || !auth)return;
     const room=active={ticks:new Map(), serial:0,client:waypointClient(api(),auth,station.id)};
+    room.sensors=new AbortController();
+    const orientation=window.DeviceOrientationEvent;
+    if(orientation){
+      const listen=()=>window.addEventListener('deviceorientation',event=>{
+        if(!Number.isFinite(event.beta)||!Number.isFinite(event.gamma))return;
+        room.floorFacing=Math.cos(event.beta*Math.PI/180)*Math.cos(event.gamma*Math.PI/180)>.96;
+        room.orientationAt=performance.now();
+      },{signal:room.sensors.signal});
+      if(orientation.requestPermission)orientation.requestPermission().then(p=>{if(p==='granted')listen();}).catch(()=>{});
+      else listen();
+    }
     by('guide-walk').open=false;by('guide-localize').hidden=true;tasks.replaceChildren();progress.textContent='';
     modal.showModal();by('guide-end').textContent='Stop sharing';
     status.textContent='Opening rear camera…';
@@ -125,6 +143,15 @@ export function installPhoneGuide({api,editing,token,wsBase,ice}){
             status.textContent='Camera shared with station viewers.';
             send(room,{type:'station_feed',available:true});
             room.timer=setInterval(()=>{
+              const canScan=pilot.value && !room.task && room.floorFacing && performance.now()-room.orientationAt<2500;
+              if(canScan && room.stream?.getVideoTracks()[0]?.getSettings().facingMode!=='user' && performance.now()-(room.sampleAt||0)>430 && ws.bufferedAmount<32000){
+                const pixels=floorSample(preview);
+                if(pixels){
+                  room.sampleAt=performance.now();room.floorPilot=pilot.value;
+                  room.floorRequest=++room.serial;
+                  send(room,{type:'floor_view',action:'sample',peer:pilot.value,request:room.floorRequest,pixels});
+                }
+              }else if(!canScan && room.floorPilot){releaseFloor(room,'unlocalized');clearCue();}
               if(room.task && performance.now()-(room.heartbeat||0)>1200){
                 room.heartbeat=performance.now();action(room,'heartbeat');
               }
@@ -134,6 +161,10 @@ export function installPhoneGuide({api,editing,token,wsBase,ice}){
               room.ticks.set(++room.serial,now);
               send(room,{type:'table_update',peer:pilot.value,frame:{type:'guide_tick',tick:room.serial}});
             },160);
+          }
+          if(m.type==='floor_cue' && room.floorPilot===m.peer && room.floorRequest===m.request && performance.now()-room.sampleAt<650){
+            room.floorCue=m.cue?{text:m.cue,until:room.sampleAt+650}:null;
+            if(room.floorCue){cue.textContent=m.cue;clearTimeout(room.expiry);room.expiry=setTimeout(clearCue,Math.max(0,room.floorCue.until-performance.now()));}
           }
           if(m.type==='walking_error'){
             progress.textContent=m.detail;clearCue();
@@ -170,11 +201,17 @@ export function installPhoneGuide({api,editing,token,wsBase,ice}){
             const option=Array.from(pilot.options).find(o=>o.value===m.peer);
             if(m.event==='sync' && !option)pilot.add(new Option(m.name,m.peer));
             if(m.event==='leave' && option){if(option.selected)forget(room);option.remove();}
+            if(m.event==='floor_pick' && room.floorPilot===m.peer && pilot.value===m.peer && !room.task){
+              send(room,{type:'floor_view',action:'pick',input:m.input,peer:m.peer,pixels:m.pixels,u:m.u,v:m.v,map_id:m.map_id});
+            }
             if(m.event==='joy' && pilot.value===m.peer){
               const issued=room.ticks.get(m.tick),age=performance.now()-issued;
               if(issued===undefined || age>=450 || m.tick<= (room.lastTick||0))return;
               room.lastTick=m.tick;room.ticks.delete(m.tick);
-              const text=guidance(m.axes,m.camera);if(cue.textContent!==text)cue.textContent=text;
+              const text=guidance(m.axes,m.camera);
+              if(text==='Stand by' && room.floorCue?.until>performance.now())return;
+              if(text!=='Stand by' && room.floorCue){releaseFloor(room);}
+              if(cue.textContent!==text)cue.textContent=text;
               clearTimeout(room.expiry);room.expiry=setTimeout(clearCue,450-age);
             }
           }

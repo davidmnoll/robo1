@@ -12,6 +12,7 @@ dependencies = [
     "pydantic-settings",
     "aiortc",
     "numpy",
+    "opencv-python-headless==4.14.0.94",
     "zxing-cpp==3.2.2",
     "av",
     "SQLAlchemy[asyncio]",

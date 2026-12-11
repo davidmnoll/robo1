@@ -8,7 +8,7 @@ Open a remote station you can edit in the phone browser or updated mobile app. C
 
 On the computer, enter that station through your car and open its room. On the phone, choose the signed-in rider under **Receive cues from**. Hold W/S to suggest walking forward or back, A/D to suggest turning, or I/J/K/L to aim the camera. The room also supports buttons and a standard gamepad. The phone holder decides whether to follow each cue. Select **Nobody** to clear cues while continuing video, or **Stop sharing** to end both. The phone stops sharing when its page goes into the background.
 
-This mode uses foreground camera permission. Video travels through the station's on-demand WebRTC relay. Location and notifications are unnecessary for manual cues. The API minimap currently integrates laser scans; a phone camera feed supplies neither those scans nor a localized pose for waypoint planning.
+This mode uses foreground camera permission. Video travels through the station's on-demand WebRTC relay. Location and notifications are unnecessary for manual cues. For automatic floor mapping, allow device orientation access and point the rear camera straight down over a textured floor. The selected rider can click the video to place a waypoint once the minimap appears.
 
 ## Connect a device
 
