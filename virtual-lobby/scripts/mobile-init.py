@@ -22,6 +22,10 @@ with tempfile.TemporaryDirectory() as icons:
     target = (gen / "apple/Assets.xcassets/AppIcon.appiconset" if platform == "ios"
               else gen / "android/app/src/main/res")
     shutil.copytree(Path(icons) / platform, target, dirs_exist_ok=True)
+    if platform == "ios":
+        catalog = json.loads((target / "Contents.json").read_text())
+        files = sorted({target / item["filename"] for item in catalog["images"] if "filename" in item})
+        subprocess.run(["node", root / "scripts/opaque-ios-icons.cjs", *files], check=True)
 if platform == "ios":
     project = gen/"apple/project.yml"
     source = project.read_text()
