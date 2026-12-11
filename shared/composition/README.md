@@ -1,6 +1,6 @@
 # Capability composition protocol v1 proposal
 
-**Status:** executable contract for review. The Python model exercises deterministic decisions offline. Production clients and providers still speak the existing protocol. The fixtures below are the acceptance criteria for introducing a production executor.
+**Status:** executable contract for review. The Python model exercises deterministic decisions offline, and the dev inspection trial exercises the same model over the station broker. Production clients and providers still speak the existing protocol. The fixtures below are the acceptance criteria for introducing a production executor.
 
 A station publishes a versioned capability signature. A primitive supplies a handler for it. A composition supplies a graph with an entry step for the same signature. Callers bind a provider, submit typed inputs, and observe evidence for one declared outcome. Publishing a composition confers no authority over its dependencies. [Current wire envelope](../capability.proto) · [Migration inventory](../../docs/capability-migration.md)
 
@@ -31,7 +31,7 @@ The product describes a family of operations indexed by an input. An outcome tag
 1. The publisher checks the complete definition and pins its content plus referenced contract versions. The production registry must also pin referenced composite definitions, reject recursive call cycles, and negotiate protocol support with providers. A run has one authoritative executor identified by station, visit, run ID and executor epoch. Remote stations execute on their host. API-hosted stations execute on the gateway.
 2. Before dispatch, resolve a live provider and verify the current session grant, station and visit scope, applicable limits and available budget. The production executor persists the step intent and a stable invocation ID before sending. The same invocation ID is the provider's deduplication key. A composite used as a child inherits the parent deadline, authority limits and cancellation scope.
 3. Use the existing `CapMessage` goal/proof envelope. A proposed invocation goal on a registered operation path carries definition version, run and invocation IDs, and typed arguments in the body. Store these in the existing constraint payload at integration time. The provider proves progress or a terminal outcome with typed fields and provenance linking to the admitted goal. The adapter derives provider identity from its authenticated connection. The executor checks that identity, run, pending invocation, outcome and indices before advancing. An acknowledgement of receipt can update progress. Arrival requires separate evidence. The existing per-writer `prev` chain continues to order evidence on its path.
-4. Persist accepted evidence, new bindings and the next program position atomically. Duplicate and late deliveries leave state unchanged. On restart, restore the pinned version and query the provider about the pending invocation. If the provider cannot determine whether a physical action occurred, mark the run as needing reconciliation and stop automatic progress. The reference model demonstrates restoring a waiting checkpoint without dispatching a second call. Durable storage, fencing and provider journals are production migration work.
+4. Persist accepted evidence, new bindings and the next program position atomically. Duplicate and late deliveries leave state unchanged. On restart, restore the pinned version and query the provider about the pending invocation. If the provider cannot determine whether a physical action occurred, mark the run as needing reconciliation and stop automatic progress. The reference model demonstrates restoring a waiting checkpoint without dispatching a second call. The dev trial below uses SQLite checkpoints with compare-and-swap and a separate recording-provider journal. Production host replacement and physical-effect reconciliation remain open.
 5. Cancellation makes subsequent successful outcomes ineligible to advance the run. Send a cancellation for the active invocation, persist the stopping state and require matching stop evidence. If confirmation is unavailable, expose “stop unconfirmed” and keep the run blocked. Local E-stop, manual override and the motor watchdog apply even if the executor is offline. A fresh grant and explicit action are required to resume after takeover.
 
 For example, an inspection capture can use the following proposed goal body. The enclosing path selects the camera provider. The broker supplies the writer identity, visit grant and hash of the received wire bytes.
@@ -56,6 +56,20 @@ From the repository root, run:
 python3 -m unittest discover -s shared/composition -v
 ```
 
-The inspection runs against recording providers and checks blocked navigation, retake, stale evidence, dependent resource identity, reconnect, and takeover. The table plays one turn per distinct session and checks the expected writer, grant and turn after reconnect. Account authentication and real game rules have separate existing regression suites. No hardware, simulator, database or credentials are needed for the reference command.
+The offline inspection checks blocked navigation, retake, stale evidence, dependent resource identity, reconnect, and takeover. The table plays one turn per distinct session and checks the expected writer, grant and turn after reconnect. Account authentication and real game rules have separate existing regression suites. No hardware, simulator, database or credentials are needed for the reference command.
 
 An authoring UI should edit the same serialized definition used here. Connecting **Arrived** to **Capture** offers the bound target and arrival as inputs. Selecting **Retake** connects back to capture. A station visitor sees **Inspect meter**, progress, the requested review, and **Stop**. Assigning both drive and camera to one session remains the ordinary rover preset.
+
+## Dev broker recovery trial
+
+Run the command below with the private dev station owner's `ROBO1_USERNAME`, `ROBO1_PASSWORD` and `LOBBY_ID` in the environment. It uses the API virtual environment and connects to dev.robo1.app. Webots and the robot can stay offline.
+
+```sh
+api/.venv/bin/python shared/composition/inspection_trial.py
+```
+
+The recording host publishes three temporary, run-specific capability paths. The executor uses a separate authenticated connection. Each proof signs its path, the hash of the exact request, and the result with the trial provider's pinned Ed25519 key. The existing broker enforces station access and goal grants. An executor checkpoint and an independent provider journal live in separate local SQLite files for the trial's lifetime.
+
+The supervisor kills the executor after the provider commits a one-pixel image and before it sends capture evidence. A new executor queries the same invocation, finishes review and checks the photo identity and count. A second run withholds stop acknowledgement while the supervisor checks the durable stopping state. An unknown invocation leaves the executor waiting for reconciliation. The fixture's image bytes and terminal outcome commit in one transaction. A physical device needs its own recovery mechanism for effects outside the journal transaction.
+
+This exercises the host-side inspection protocol. Station clients still need a published definition registry, session-scoped grants and provider binding before they can run user-authored workflows.
