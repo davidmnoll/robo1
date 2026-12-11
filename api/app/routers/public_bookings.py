@@ -290,7 +290,7 @@ def booking_router(gw):
             nonlocal neutral_timer
             if neutral_timer:
                 neutral_timer.cancel()
-            if seat and not seat.permits(key, "driver", guest_grant):
+            if seat and not seat.permits_command(key, "joy", guest_grant):
                 return
             if direction != "stop":
                 neutral_timer = asyncio.get_running_loop().call_later(.35, drive, "stop")

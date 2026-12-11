@@ -4981,6 +4981,7 @@
         const splitControls = document.getElementById('split-controls');
         const otherControls = document.getElementById('other-controls');
         let controlGrants = {};
+        let driveCommandRoles = null;
         function robotPreset() {
           return state.currentLobby?.robot_preset;
         }
@@ -4988,7 +4989,7 @@
           const dc = state.controlChannel;
           if (dc?.readyState !== 'open') return;
           if (robotPreset()) {
-            const role = payload.type.startsWith('camera_') ? 'camera' : 'driver';
+            const role = driveCommandRoles ? driveCommandRoles[payload.type] : (payload.type.startsWith('camera_') ? 'camera' : 'driver');
             if (!controlGrants[role]) return;
             payload.driver_grant = controlGrants[role];
           }
@@ -4998,6 +4999,7 @@
           const channel = pc.createDataChannel('driver');
           const storageKey = role => JSON.stringify(['robot-controls', state.userEmail, state.currentLobby.id, namespace, role]);
           controlGrants = {};
+          driveCommandRoles = null;
           takeControls.hidden = false;
           takeControls.disabled = true;
           takeControls.textContent = 'Drive';
@@ -5019,6 +5021,7 @@
             if (state.pc !== pc) return;
             const msg = JSON.parse(event.data);
             if (msg.type !== 'driver_state') return;
+            driveCommandRoles = msg.commands;
             const elsewhere = msg.elsewhere;
             otherControls.textContent = elsewhere.length ? 'Your other session: ' + elsewhere.join(', ') : '';
             otherControls.hidden = !elsewhere.length;

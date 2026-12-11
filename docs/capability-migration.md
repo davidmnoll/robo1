@@ -16,6 +16,14 @@ The shared [composition specification and fixtures](../shared/composition/README
 | [Guest bookings](../api/app/routers/public_bookings.py), [billing](../api/app/billing.py), [wallet routes](../api/app/routers/wallet_routes.py) | Bind guest operations to the reservation, rover, expiry and grant. Use stable effect IDs for metered usage. Exercise guest and signed-in contention, webhook replay, expired access, and one charge for one executed effect. |
 | Spanning all hosts and clients | Add durable run state, a provider invocation journal, definition distribution, restart reconciliation, and a support/version handshake. Test interruption at each persistence/send boundary, including replacement of a live host. A transport-level acknowledgement alone cannot retire a physical command. |
 
+## Robot Drive preset
+
+The robot preset publishes the built-in `Drive@1` bundle at `GET /api/stations/{id}/workflow`. The driver data channel includes its digest, the command-to-role bindings, the peer's session ID and its current grants. Claiming both controls is atomic. Releasing a role invalidates that grant immediately. Resuming a disconnected seat rotates its grant.
+
+On a server-simulated robot station, send a planar Twist to `POST /api/robots/{namespace}/cmd_vel` with the account bearer token, `X-Drive-Session` and `X-Drive-Grant` from the active driver. An accepted command expires after 200 ms unless refreshed. The simulator accepts linear X in world units per second and angular Z in radians per second. The physical adapter still needs calibration and supervised stop verification before it can take velocity commands on this route.
+
+Run `PYTHONPATH=api api/.venv/bin/python api/tests/drive_workflow_trial.py` to exercise the HTTP and WebRTC entry points with two peers and an isolated station database.
+
 ## Rollout order
 
 1. **Contract review.** Run the shared fixtures and compare them with the existing broker, drive, seat and Yahtzee suites. Agree on identities, outcomes, cancellation and reconciliation before adding network handlers.

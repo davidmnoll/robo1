@@ -82,6 +82,8 @@ async def publish(db, station, rooms):
         row = await db.get(StationWorkflow, station.id)
         if row:
             return row.publication
+        if station.robot_preset:
+            raise HTTPException(409, "This robot station uses the Drive workflow.")
         if station.game_style != "remote" or station.id in rooms.hosts or any(p.lid == station.id for p in rooms.peers.values()):
             raise HTTPException(409, "Stop hosting this remote station before publishing.")
         plan = await db.get(StationSeatPlan, station.id)

@@ -1,9 +1,26 @@
 """Session-owned controls for a rover. Media subscriptions have a separate lifetime."""
 import asyncio
+import hashlib
+from pathlib import Path
 import json
 import secrets
 from dataclasses import dataclass
 from weakref import WeakSet
+
+
+# The robot preset pins this immutable bundle, including for existing stations.
+DRIVE = json.loads((Path(__file__).with_name("workflows") / "drive.json").read_text())
+DRIVE["digest"] = hashlib.sha256(json.dumps(DRIVE, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+CONTROL_ROLES = {command: role for role, binding in DRIVE["controls"].items() for command in binding["commands"]}
+
+
+@dataclass
+class Attachment:
+    account: object
+    visit: str
+    channel: object
+    allowed: tuple | set
+    device: str | None
 
 
 @dataclass
@@ -18,7 +35,7 @@ class Occupant:
 
 class RobotControls:
     stations = WeakSet()
-    roles = ("driver", "camera")
+    roles = tuple(field[0] for field in DRIVE["contracts"][DRIVE["entry"]]["outcomes"]["held"])
 
     def __init__(self, rover, stop_driver):
         self.rover = rover
@@ -27,10 +44,10 @@ class RobotControls:
         self.occupants = {}
         self.stations.add(self)
 
-    def attach(self, session, account, visit, channel, allowed=None):
+    def attach(self, session, account, visit, channel, allowed=None, device=None):
         if session in self.sessions:
             return False
-        self.sessions[session] = (account, visit, channel, self.roles if allowed is None else allowed)
+        self.sessions[session] = Attachment(account, visit, channel, self.roles if allowed is None else allowed, device)
         self.notify()
         return True
 
@@ -40,7 +57,8 @@ class RobotControls:
                       if occupant.account == account and occupant.session != session)
 
     def notify(self):
-        for session, (account, _, channel, allowed) in tuple(self.sessions.items()):
+        for session, attachment in tuple(self.sessions.items()):
+            channel, allowed = attachment.channel, attachment.allowed
             if channel is None or channel.readyState != "open":
                 continue
             roles = {}
@@ -50,8 +68,9 @@ class RobotControls:
                 if occupant and occupant.session == session:
                     info.update(grant=occupant.grant, resume=occupant.resume)
                 roles[role] = info
-            channel.send(json.dumps({"type":"driver_state", "roles":roles,
-                                     "elsewhere":self.elsewhere(session, account)}))
+            channel.send(json.dumps({"type":"driver_state", "roles":roles, "workflow":DRIVE["digest"],
+                                     "commands":CONTROL_ROLES, "session":session,
+                                     "elsewhere":self.elsewhere(session, attachment.account)}))
 
     def changed(self):
         for room in list(self.stations):
@@ -60,7 +79,8 @@ class RobotControls:
     def claim(self, session, role, *, resume=None, acknowledged=()):
         if session not in self.sessions or role not in self.roles:
             return False
-        account, visit, _, allowed = self.sessions[session]
+        attachment = self.sessions[session]
+        account, visit, allowed = attachment.account, attachment.visit, attachment.allowed
         if role not in allowed:
             return False
         occupant = self.occupants.get(role)
@@ -81,7 +101,8 @@ class RobotControls:
     def claim_both(self, session, acknowledged):
         if session not in self.sessions:
             return False
-        account, visit, _, allowed = self.sessions[session]
+        attachment = self.sessions[session]
+        account, visit, allowed = attachment.account, attachment.visit, attachment.allowed
         if set(self.roles) != set(allowed) or self.elsewhere(session, account) != acknowledged:
             return False
         if any(o.session != session for o in self.occupants.values()):
@@ -95,6 +116,10 @@ class RobotControls:
     def permits(self, session, role, grant):
         occupant = self.occupants.get(role)
         return bool(occupant and occupant.session == session and occupant.grant and occupant.grant == grant)
+
+    def permits_command(self, session, command, grant):
+        role = CONTROL_ROLES.get(command) if isinstance(command, str) else None
+        return role is not None and self.permits(session, role, grant)
 
     def release(self, session, role, reconnect=False):
         occupant = self.occupants.get(role)

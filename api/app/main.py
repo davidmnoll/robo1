@@ -92,7 +92,7 @@ from app.capabilities import (
     role_audio_path,
 )
 from app.station_feed import StationFeed, video_only
-from app.virtual_world import RaycastCameraTrack, VirtualWorld
+from app.virtual_world import MOVE_SPEED, TURN_SPEED, RaycastCameraTrack, VirtualWorld
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from jose import JWTError, jwt
@@ -1913,6 +1913,12 @@ class ControlAggregator:
         except json.JSONDecodeError:
             logger.warning("ControlAggregator: invalid JSON from %s", user_key)
 
+    def push_sim_velocity(self, session, world, linear, angular):
+        # Drop the input on simulator replacement, even during its watchdog interval.
+        self._user_commands[session] = (_time.monotonic(), {
+            "type": "joy", "axes": [0, linear / MOVE_SPEED, 0, angular / TURN_SPEED, 0, 0],
+            "_sim_world": world})
+
     def stop_driver(self, session):
         self.remove_user(session)
         self.push_command(session, '{"type":"aim_cancel"}')
@@ -1946,7 +1952,8 @@ class ControlAggregator:
 
         # Collect non-stale commands
         for user_key, (timestamp, cmd) in list(self._user_commands.items()):
-            if now - timestamp > self.STALE_TIMEOUT:
+            if (now - timestamp > self.STALE_TIMEOUT or
+                    ("_sim_world" in cmd and cmd["_sim_world"] is not virtual_ns_world.get(self.robot_id))):
                 # Remove stale command
                 self._user_commands.pop(user_key, None)
             elif cmd.get("type") == "joy":
@@ -2206,7 +2213,7 @@ SERVER_MAP = "server_raycast"
 
 
 from urllib.parse import urlsplit
-from app.driver_seat import RobotControls
+from app.driver_seat import DRIVE, RobotControls
 from app.station_options import Website, save_website, role_state
 from app.table_workflow import compatible as workflow_compatible
 from app.models import StationWorkflow, RobotEquipment, StationOptions, StationBookingPage
@@ -2800,8 +2807,8 @@ async def create_lobby(
     is_virtual = style == SERVER_MAP
     # Seed the hardcoded spawn_player listener for virtual games when allowed.
     listeners = ["spawn_player"] if (is_virtual and payload.allow_spawn_players) else []
-    if payload.robot_preset and style != "remote":
-        raise HTTPException(422, "A robot station requires a remote host")
+    if payload.robot_preset and style not in ("remote", SERVER_MAP):
+        raise HTTPException(422, "Choose remote hosting or the server simulator for a robot station")
     lobby = Lobby(
         name=name,
         ros_host="internal",
@@ -3025,8 +3032,8 @@ async def update_lobby(
     if payload.is_public is not None and not await session.get(LobbyInvite, lobby_id):
         lobby.is_public = payload.is_public
     if payload.game_style is not None:
-        if lobby.robot_preset and payload.game_style != "remote":
-            raise HTTPException(422, "A robot station requires a remote host")
+        if lobby.robot_preset and payload.game_style not in ("remote", SERVER_MAP):
+            raise HTTPException(422, "Choose remote hosting or the server simulator for a robot station")
         if payload.game_style != lobby.game_style:
             lobby.game_style = await hosting_style(session, current_user.id, payload.game_style)
         lobby.is_virtual = lobby.game_style == SERVER_MAP
@@ -7652,20 +7659,51 @@ async def get_internal_ice_servers(
     return _get_ice_servers()
 
 
-@app.post("/api/robots/{robot_id}/cmd_vel", response_model=RobotCommandOut)
+class SimulatorVelocityAccepted(BaseModel):
+    status: Literal["accepted"]
+    robot_namespace: str
+
+
+@app.post("/api/robots/{robot_id}/cmd_vel", response_model=RobotCommandOut | SimulatorVelocityAccepted)
 async def send_cmd_vel(
     robot_id: str,
     cmd: TwistCommand,
+    x_drive_session: str = Header(default=""),
+    x_drive_grant: str = Header(default=""),
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
-) -> RobotCommandOut:
+) -> RobotCommandOut | SimulatorVelocityAccepted:
     namespace = robot_id.strip()
     if not namespace:
         raise HTTPException(status_code=400, detail="robot namespace required")
-    reserved = await session.scalar(select(Lobby.id).join(Bot, Bot.lobby_id == Lobby.id).where(
-        Bot.ros_namespace == namespace, Lobby.robot_preset.is_(True), Lobby.is_deleted.is_(False)).limit(1))
-    if reserved:
-        raise HTTPException(403, "Use the station drive controls")
+    owners = select(Bot.lobby_id).where(Bot.ros_namespace == namespace, Bot.is_deleted.is_(False)).union(
+        select(VirtualPlayer.lobby_id).where(VirtualPlayer.namespace == namespace, VirtualPlayer.is_deleted.is_(False)))
+    stations = (await session.scalars(select(Lobby).where(Lobby.id.in_(owners), Lobby.is_deleted.is_(False)))).all()
+    if len(stations) > 1:
+        raise HTTPException(409, "Rover namespace is ambiguous")
+    if (stations and stations[0].robot_preset) or x_drive_session or x_drive_grant:
+        station = stations[0] if stations else None
+        agg = control_aggregators.get(namespace)
+        seat = agg.driver_seat if agg else None
+        attachment = seat.sessions.get(x_drive_session) if seat else None
+        if not station or not station.robot_preset or not attachment or attachment.account != current_user.id:
+            raise HTTPException(403, "A current station drive grant is required")
+        selected = await session.get(RobotEquipment, station.id)
+        if ((selected and selected.rover != namespace)
+                or not await station_stream_access(station.id, current_user.id)
+                or attachment.visit != await current_robot_visit(session, station.id, current_user.id)
+                or "driver" not in await station_control_roles(session, station.id, current_user.id, attachment.device)
+                or not seat.permits_command(x_drive_session, "cmd_vel", x_drive_grant)):
+            raise HTTPException(403, "A current station drive grant is required")
+        world = virtual_ns_world.get(namespace)
+        if not world or world.lobby_id != station.id or namespace not in world.players:
+            raise HTTPException(409, "Velocity in physical units requires a supported simulator adapter")
+        if (any((cmd.linear_y, cmd.linear_z, cmd.angular_x, cmd.angular_y))
+                or not abs(cmd.linear_x) <= MOVE_SPEED or not abs(cmd.angular_z) <= TURN_SPEED):
+            raise HTTPException(422, "Velocity exceeds the simulator's planar drive limits")
+        agg.push_sim_velocity(x_drive_session, world, cmd.linear_x, cmd.angular_z)
+        record_live_billing_command(namespace, current_user.email, 1.0)
+        return SimulatorVelocityAccepted(status="accepted", robot_namespace=namespace)
     command = RobotCommand(
         robot_namespace=namespace,
         linear_x=cmd.linear_x,
@@ -8483,11 +8521,12 @@ async def station_control_roles(db, station, user, device):
     from app.routers.car_routes import group_state
     required = await station_groups(db,station)
     if not any(g["distinct_session"] for g in required):
-        return {"driver","camera"}
+        return set(DRIVE["controls"])
     driver, ids = await occupants(db,user)
     groups = await group_state(db,driver,ids,station,required,device)
     allowed = set()
-    for role,cap in (("driver","driver"),("camera","camera_control")):
+    for role, binding in DRIVE["controls"].items():
+        cap = binding["capability"]
         matches = [g for g in groups if g["distinct_session"] and cap in g["capabilities"]]
         if not matches or any(g["mine"] and g["occupant"]==user for g in matches):
             allowed.add(role)
@@ -9474,7 +9513,7 @@ async def _handle_browser_offer_inner(
                 role_name="pilot",
             )
         elif channel.label == "driver" and driver_seat:
-            if not driver_seat.attach(drive_session, current_user.id, drive_visit, channel, allowed_controls):
+            if not driver_seat.attach(drive_session, current_user.id, drive_visit, channel, allowed_controls, offer.device_id):
                 channel.close()
                 return
 
@@ -9575,10 +9614,7 @@ async def _handle_browser_offer_inner(
                     return
                 if driver_seat:
                     command = data.get("type")
-                    if command not in ("joy", "aim_point", "aim_hold", "aim_cancel", "camera_ptz", "camera_optical_zoom"):
-                        return
-                    role = "camera" if command in ("camera_ptz", "camera_optical_zoom") else "driver"
-                    if not driver_seat.permits(drive_session, role, data.pop("driver_grant", None)):
+                    if command == "cmd_vel" or not driver_seat.permits_command(drive_session, command, data.pop("driver_grant", None)):
                         return
                     message = json.dumps(data)
                 # Route joystick & control commands through ControlAggregator

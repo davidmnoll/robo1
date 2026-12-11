@@ -169,7 +169,7 @@ def create_table_router(gw, rooms):
         if not station or station.is_deleted or not await gw.can_view_station(db, station, user.id):
             raise HTTPException(404, "Station unavailable")
         row = await db.get(StationWorkflow, lid)
-        return row.publication if row else None
+        return row.publication if row else (gw.DRIVE if station.robot_preset else None)
 
     def settings(lobby, invite):
         return {"mode": ("password" if invite.password_hash else "public") if invite else

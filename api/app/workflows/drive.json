@@ -1,0 +1,32 @@
+{
+  "protocol": 1,
+  "entry": "Drive@1",
+  "definitions": {
+    "Drive@1": {
+      "implements": "Drive@1", "entry": "claim", "distinct": [],
+      "steps": {
+        "claim": {
+          "provider": "gateway", "call": "ClaimControls@1", "args": {"session":"session", "rover":"rover"},
+          "on": {
+            "held": {"bind":{"driver":"driver","camera":"camera"}, "return":"held", "values":{"driver":"driver","camera":"camera"}},
+            "busy": {"return":"busy", "values":{}}
+          }
+        }
+      }
+    }
+  },
+  "contracts": {
+    "Drive@1": {
+      "inputs": [["rover","Rover"], ["session","Session"]],
+      "outcomes": {"held":[["driver","MotionGrant","rover","session"], ["camera","CameraGrant","rover","session"]], "busy":[]}
+    },
+    "ClaimControls@1": {
+      "inputs": [["rover","Rover"], ["session","Session"]],
+      "outcomes": {"held":[["driver","MotionGrant","rover","session"], ["camera","CameraGrant","rover","session"]], "busy":[]}
+    }
+  },
+  "controls": {
+    "driver": {"capability":"driver", "commands":["joy","aim_point","aim_hold","aim_cancel","cmd_vel"]},
+    "camera": {"capability":"camera_control", "commands":["camera_ptz","camera_optical_zoom"]}
+  }
+}
