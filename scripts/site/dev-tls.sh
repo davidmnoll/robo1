@@ -10,13 +10,12 @@ restore_to() {
 case "${1:-}" in
   prepare)
     "${remote[@]}" --command="sudo install -m 755 /dev/stdin $helper.next && sudo mv $helper.next $helper" <scripts/site/dev-caddy-state.py
-    if "${remote[@]}" --command="sudo $helper present"; then
-      :
-    else
-      status=$?
-      [[ $status == 3 ]] || exit "$status"
-      restore_to restore
-    fi
+    status=$("${remote[@]}" --command="sudo $helper present")
+    case "$status" in
+      ready) ;;
+      missing) restore_to restore ;;
+      *) echo "Unexpected TLS recovery status" >&2; exit 1 ;;
+    esac
     "${remote[@]}" --command="sudo $helper backup"
     ;;
   drill) restore_to drill ;;

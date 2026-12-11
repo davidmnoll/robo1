@@ -28,7 +28,7 @@ def validate(files):
         raise ValueError("Expected one Google ACME account")
     account = accounts[0]
     account_json = account[:-4] + ".json"
-    if set(files) != {cert, key, meta, account, account_json} or not re.fullmatch(
+    if ".." in Path(account).parts or set(files) != {cert, key, meta, account, account_json} or not re.fullmatch(
             re.escape(str(USERS)) + r"/[\w@.+-]+/[\w.+-]+\.key", account):
         raise ValueError("Unexpected recovery paths")
     if DOMAIN not in json.loads(files[meta])["sans"] or json.loads(files[account_json])["status"] != "valid":
@@ -134,6 +134,8 @@ if __name__ == "__main__":
             try:
                 collect(DATA)
             except (FileNotFoundError, ValueError):
-                sys.exit(3)
+                print("missing")
+            else:
+                print("ready")
         else:
             raise SystemExit("Expected backup, restore, drill or present")
