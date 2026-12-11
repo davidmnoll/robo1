@@ -54,7 +54,7 @@ async def station_car(db, uid, lid):
     visit = await db.get(StationVisit, driver)
     required = await station_groups(db,lid)
     groups = await group_state(db,driver,ids,lid,required,host_sessions=True) if required else []
-    players = [g for g in groups if g["distinct_session"]]
+    players = [g for g in groups if g["distinct_session"] or (g.get("default_input") and g["occupant"])]
     if any(not g["occupant"] for g in players) or any(not g["available"] for g in groups):
         return None
     if excess_session_seats(required):
@@ -66,7 +66,11 @@ async def station_car(db, uid, lid):
                     **({"workflow_input":g["workflow_input"]} if "workflow_input" in g else {})} for g in players]
     else:
         members = [{"player":f"user-{i}", "name":names[i], **({"role":assigned[i]} if i in assigned else {})} for i in ids]
-    return {"id": f"user-{driver}", "visit": visit.visit_id if visit and visit.station_id == lid else None, "members":members}
+    bindings = {g["workflow_input"]:g["session"] for g in players if "workflow_input" in g}
+    for g in groups:
+        if g.get("default_input") and not g["occupant"]:
+            bindings[g["workflow_input"]] = bindings[g["default_input"]]
+    return {"workflow_sessions":bindings, "id": f"user-{driver}", "visit": visit.visit_id if visit and visit.station_id == lid else None, "members":members}
 
 
 async def table_player(db, car, uid, lid, device_id):
@@ -75,7 +79,7 @@ async def table_player(db, car, uid, lid, device_id):
     driver, ids = await occupants(db,uid)
     required = await station_groups(db,lid)
     for g in await group_state(db,driver,ids,lid,required,device_id):
-        if g["distinct_session"] and g["mine"] and g["occupant"]==uid:
+        if (g["distinct_session"] or g.get("default_input")) and g["mine"] and g["occupant"]==uid:
             return "seat-"+g["name"]
     return None
 

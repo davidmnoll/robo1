@@ -8568,19 +8568,55 @@ async def notify_streaming_stopped(robot_namespace: str, user_email: str) -> Non
 
 async def station_control_roles(db, station, user, device):
     from app.table_workflow import station_groups
-    from app.routers.car_routes import group_state
-    required = await station_groups(db,station)
-    if not any(g["distinct_session"] for g in required):
-        return set(DRIVE["controls"])
-    driver, ids = await occupants(db,user)
-    groups = await group_state(db,driver,ids,station,required,device)
+    from app.routers.car_routes import car_groups, group_state
+    from app.models import CarLayout
+    driver, ids = await occupants(db, user)
+    plan = car_groups(await station_groups(db, station), await db.get(Lobby, station), await db.get(CarLayout, driver))
+    groups = await group_state(db, driver, ids, station, plan, device) if plan else []
+    dedicated = next((g for g in groups if g.get("split_control") and g["mine"] and g["occupant"] == user), None)
     allowed = set()
     for role, binding in DRIVE["controls"].items():
-        cap = binding["capability"]
-        matches = [g for g in groups if g["distinct_session"] and cap in g["capabilities"]]
-        if not matches or any(g["mine"] and g["occupant"]==user for g in matches):
+        if dedicated and role != dedicated["split_control"]:
+            continue
+        matches = [g for g in groups if (g["distinct_session"] or g.get("split_control"))
+                   and binding["capability"] in g["capabilities"]]
+        if not matches or any(g["mine"] and g["occupant"] == user for g in matches):
             allowed.add(role)
     return allowed
+
+
+drive_assignment_lock = asyncio.Lock()
+
+
+def holds_other_drive_control(visit, user, device, split):
+    for room in RobotControls.stations:
+        for role, occupant in room.occupants.items():
+            attachment = room.sessions.get(occupant.session)
+            if (role != split and attachment and attachment.visit == visit and
+                    attachment.account == user and attachment.device == device):
+                return True
+    return False
+
+
+async def refresh_drive_assignments(station, visit, *, release=None):
+    # A grant is checked synchronously for every packet. Refresh the live grants
+    # before acknowledging a layout change, without disconnecting either video peer.
+    async with drive_assignment_lock:
+        async with AsyncSessionLocal() as db:
+            for room in list(RobotControls.stations):
+                if release:
+                    held = room.occupants.get(release)
+                    if held and held.visit == visit:
+                        if held.session:
+                            room.release(held.session, release)
+                        else:
+                            if held.timeout:
+                                held.timeout.cancel()
+                            room.forget(release)
+                for session, attachment in tuple(room.sessions.items()):
+                    if attachment.visit == visit and isinstance(attachment.account, int):
+                        allowed = await station_control_roles(db, station, attachment.account, attachment.device)
+                        room.update_allowed(session, allowed)
 
 
 async def current_robot_visit(db, station, user):
@@ -9301,7 +9337,6 @@ async def _handle_browser_offer_inner(
         async with AsyncSessionLocal() as billing_db:
             b_lobby = await billing_db.get(Lobby, billing_lobby_id)
             if b_lobby and b_lobby.robot_preset:
-                allowed_controls = await station_control_roles(billing_db,billing_lobby_id,current_user.id,offer.device_id)
                 selected = await billing_db.get(RobotEquipment, billing_lobby_id)
                 if selected and selected.rover != robot_id:
                     raise HTTPException(403, "This rover is not selected for the station")
@@ -9565,12 +9600,15 @@ async def _handle_browser_offer_inner(
                 role_name="pilot",
             )
         elif channel.label == "driver" and driver_seat:
-            if not driver_seat.attach(drive_session, current_user.id, drive_visit, channel, allowed_controls, offer.device_id):
+            if not driver_seat.attach(drive_session, current_user.id, drive_visit, channel, set(), offer.device_id):
                 channel.close()
                 return
 
+            ready = asyncio.create_task(refresh_drive_assignments(stream_lobby_id, drive_visit))
+
             @channel.on("message")
-            def on_driver_action(message):
+            async def on_driver_action(message):
+                await ready
                 try:
                     action = json.loads(message)
                 except (ValueError, TypeError):
@@ -9704,13 +9742,11 @@ async def _handle_browser_offer_inner(
             await asyncio.sleep(10)
             if drive_visit:
                 async with AsyncSessionLocal() as db:
-                    if allowed_controls != await station_control_roles(db,stream_lobby_id,current_user.id,offer.device_id):
-                        await pc.close()
-                        return
                     selected = await db.get(RobotEquipment, stream_lobby_id)
                     if (selected and selected.rover != robot_id) or drive_visit != await current_robot_visit(db, stream_lobby_id, current_user.id):
                         await pc.close()
                         return
+                await refresh_drive_assignments(stream_lobby_id, drive_visit)
             if pc.connectionState == "connected" and not await station_stream_access(stream_lobby_id, current_user.id):
                 await pc.close()
                 return

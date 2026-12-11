@@ -51,6 +51,7 @@ class WorkflowBundle(Schema):
     entry: Version
     definitions: Annotated[dict[Version, Graph], Field(min_length=1, max_length=32)]
     contracts: Annotated[dict[Version, Signature], Field(min_length=1, max_length=64)]
+    session_defaults: Annotated[dict[Name, Name], Field(max_length=16)] | None = None
     digest: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")] | None = None
 
 
@@ -117,13 +118,25 @@ def validate_publication(upload, known_contracts, known_definitions):
         visit(body["entry"])
         if used != set(contracts) or not graphs.keys() <= used:
             raise ValueError("Bundle includes unreachable contracts or definitions")
-        # Car claims currently represent mutually distinct seats. Reject a layout
-        # the picker would otherwise silently make more restrictive.
         entry = body["entry"]
         sessions = [name for name, kind, *_ in contracts[entry]["inputs"] if kind == "Session"]
+        defaults = body.get("session_defaults", {})
+        roots = set(sessions) - defaults.keys()
+        if not defaults.keys() <= set(sessions) or not set(defaults.values()) <= roots:
+            raise ValueError("Each shared input must default directly to a primary session input")
         pairs = {frozenset(pair) for pair in graphs[entry]["distinct"]}
-        if len(sessions) > 16 or any(frozenset(pair) not in pairs for pair in combinations(sessions, 2)):
-            raise ValueError("Multiple session inputs must declare pairwise distinct seats")
+        if len(sessions) > 16 or any(frozenset(pair) not in pairs for pair in combinations(roots, 2)):
+            raise ValueError("Primary session inputs must declare pairwise distinct seats")
+        if any(defaults.get(a, a) == defaults.get(b, b) for a, b in graphs[entry]["distinct"]):
+            raise ValueError("Distinct inputs cannot default to the same session")
+        # A nested composite may independently require two different sessions.
+        for graph in graphs.values():
+            guarantees = {frozenset(pair) for pair in graph["distinct"]}
+            for step in graph["steps"].values():
+                child = graphs.get(step["call"])
+                for a, b in child["distinct"] if child else ():
+                    if frozenset((step["args"][a], step["args"][b])) not in guarantees:
+                        raise ValueError("The caller must guarantee its child's distinct sessions")
     except (KeyError, ValueError, TypeError) as exc:
         raise HTTPException(422, f"Invalid workflow: {exc}") from exc
     result = pin(body)

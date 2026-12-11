@@ -180,6 +180,37 @@ class ReleaseChecks(unittest.IsolatedAsyncioTestCase):
             self.assertFalse((await station_access(db,[uid],[self.lobby]))[sid]["allowed"])
             self.assertIsNone(await station_car(db,uid,sid))
 
+    async def test_optional_host_binding_follows_claim_and_release(self):
+        from app.driver_seat import DRIVE
+        from app.routers.car_routes import car_router, DeviceInput, Navigation, SessionChoice, live_sessions
+        from app.routers.table_routes import TableRooms, station_car
+        from app.table_workflow import publish, resolve_publication
+        from app.workflow_publication import WorkflowBundle
+        bundle = resolve_publication(WorkflowBundle.model_validate({
+            k:v for k,v in DRIVE.items() if k not in ("controls", "digest")}))
+        routes = {r.path:r.endpoint for r in car_router(gw).routes}
+        sid, uid = self.lobby.id, self.owner.id
+        self.enterContext(patch.dict(live_sessions,{(uid,"laptop"):True,(uid,"phone"):True}))
+        async with self.sessions() as db:
+            station = await db.get(gw.Lobby,sid)
+            station.game_style = "remote"
+            await publish(db, station, TableRooms(), bundle)
+            await routes["/api/car/prepare/{sid}"](sid,self.owner,db)
+            for device in ("laptop","phone"):
+                await routes["/api/car/devices"](DeviceInput(device_id=device,capabilities=[]),self.owner,db)
+            claim = routes["/api/car/seats/{sid}"]
+            await claim(sid,SessionChoice(device_id="laptop",seat="Driver_session"),self.owner,db)
+            await routes["/api/car/navigation"](Navigation(driver_id=uid,station_id=sid),self.owner,db)
+            combined = (await station_car(db,uid,sid))["workflow_sessions"]
+            self.assertEqual(combined["driver_session"], combined["camera_session"])
+            selection = SessionChoice(device_id="phone",seat="Camera_session",acknowledge=True)
+            await claim(sid,selection,self.owner,db)
+            split = (await station_car(db,uid,sid))["workflow_sessions"]
+            self.assertEqual(split["driver_session"], combined["driver_session"])
+            self.assertNotEqual(split["camera_session"], combined["camera_session"])
+            await claim(sid,selection.model_copy(update={"release":True}),self.owner,db)
+            self.assertEqual((await station_car(db,uid,sid))["workflow_sessions"], combined)
+
     async def test_publishing_preserves_existing_car_admission_and_seat_claims(self):
         from app.models import CarSessionClaim
         from app.routers.car_routes import car_router, DeviceInput, Requirements, SeatGroup, SessionChoice, station_access, live_sessions

@@ -11,7 +11,7 @@ from app.composition import Run
 
 
 # The robot preset pins this immutable bundle, including for existing stations.
-DRIVE = json.loads((Path(__file__).with_name("workflows") / "drive.json").read_text())
+DRIVE = json.loads((Path(__file__).with_name("workflows") / "drive_v2.json").read_text())
 DRIVE["digest"] = hashlib.sha256(json.dumps(DRIVE, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 CONTROL_ROLES = {command: role for role, binding in DRIVE["controls"].items() for command in binding["commands"]}
 
@@ -111,11 +111,12 @@ class RobotControls:
         # the pair only after the graph accepts the provider's indexed evidence.
         entry = DRIVE["entry"]
         inputs = {"rover": {"type": "Rover", "id": self.rover, "indices": []},
-                  "session": {"type": "Session", "id": session, "indices": []}}
+                  **{binding["session_input"]: {"type": "Session", "id": session, "indices": []}
+                     for binding in DRIVE["controls"].values()}}
         run = Run.start(DRIVE["definitions"][entry], DRIVE["contracts"], secrets.token_urlsafe(16),
                         inputs, {"gateway": self.rover})
         def authorized(provider, capability, args):
-            return provider == self.rover and capability == "ClaimControls@1" and args == inputs
+            return provider == self.rover and capability == "ClaimControls@2" and args == inputs
         call = run.dispatch(authorized)
         if any(o.session != session for o in self.occupants.values()):
             run.accept(self.rover, call["id"], "busy", {})
@@ -132,6 +133,16 @@ class RobotControls:
         self.occupants = occupants
         self.changed()
         return True
+
+    def update_allowed(self, session, allowed):
+        attachment = self.sessions.get(session)
+        if not attachment or set(attachment.allowed) == allowed:
+            return
+        attachment.allowed = allowed
+        for role in self.roles:
+            if role not in allowed:
+                self.release(session, role)
+        self.notify()
 
     def permits(self, session, role, grant):
         occupant = self.occupants.get(role)

@@ -10,6 +10,7 @@ from urllib.request import Request, urlopen
 
 from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription
 import uvicorn
+import websockets
 
 
 async def until(predicate):
@@ -48,8 +49,8 @@ async def run(directory):
     await until(lambda: server.started)
     gw.RTCPeerConnection = lambda: RTCPeerConnection(RTCConfiguration(iceServers=[]))
 
-    def request(path, body=None, headers=None):
-        req = Request(base + path, data=None if body is None else json.dumps(body).encode(),
+    def request(path, body=None, headers=None, method=None):
+        req = Request(base + path, method=method, data=None if body is None else json.dumps(body).encode(),
                       headers={"Authorization": "Bearer " + token, "Content-Type": "application/json", **(headers or {})})
         try:
             with urlopen(req, timeout=15) as response:
@@ -64,9 +65,20 @@ async def run(directory):
             await gw.engine.dispose()
         stack.push_async_callback(shutdown)
         status, publication = await asyncio.to_thread(request, f"/stations/{station.id}/workflow")
-        assert status == 200 and publication["entry"] == "Drive@1"
+        assert status == 200 and publication["entry"] == "Drive@2"
+        assert publication["session_defaults"] == {"camera_session":"driver_session"}
 
-        async def connect(name):
+        async def device():
+            ws = await stack.enter_async_context(websockets.connect(base.replace("http", "ws") + "/car/session"))
+            await ws.send(json.dumps({"type":"authenticate","token":token}))
+            device_id = json.loads(await ws.recv())["id"]
+            code, _ = await asyncio.to_thread(request, "/car/devices", {"device_id":device_id, "capabilities":[]}, {}, "PUT")
+            assert code == 200
+            return device_id
+
+        first_device, second_device = await device(), await device()
+
+        async def connect(name, device_id):
             pc = gw.RTCPeerConnection()
             stack.push_async_callback(pc.close)
             pc.addTransceiver("video", direction="recvonly")
@@ -76,7 +88,7 @@ async def run(directory):
             driver.on("message", lambda msg: state.update(json.loads(msg)))
             await pc.setLocalDescription(await pc.createOffer())
             status, answer = await asyncio.to_thread(request, "/robots/trial/webrtc", {
-                "sdp": pc.localDescription.sdp, "type": "offer", "client_id": name})
+                "sdp": pc.localDescription.sdp, "type": "offer", "client_id": name, "device_id":device_id})
             assert status == 200, status
             await pc.setRemoteDescription(RTCSessionDescription(**answer))
             await until(lambda: driver.readyState == "open")
@@ -89,8 +101,8 @@ async def run(directory):
                 {"X-Drive-Session":state["session"], "X-Drive-Grant":grant})
             assert status == expected, (status, expected)
 
-        a, driver, control, state = await connect("first")
-        _, second, camera, other = await connect("second")
+        a, driver, control, state = await connect("first", first_device)
+        _, second, camera, other = await connect("second", second_device)
         driver.send('{"type":"claim","role":"both"}')
         await until(lambda: all("grant" in role for role in state["roles"].values()))
         motion = state["roles"]["driver"]
@@ -100,8 +112,22 @@ async def run(directory):
         await until(lambda: player.lin > 0)
         await until(lambda: player.lin == 0)
         await velocity(other, motion["grant"], 403)
-        driver.send('{"type":"release","role":"camera"}')
-        await until(lambda: other["roles"]["camera"]["available"])
+        async def layout(role):
+            status, _ = await asyncio.to_thread(request, "/car/layout", {"driver_id":owner.id, "separate_control":role}, {}, "PUT")
+            assert status == 200
+        await layout("camera")
+        await until(lambda: not state["roles"]["camera"]["eligible"])
+        assert "grant" in state["roles"]["driver"]
+        code, car = await asyncio.to_thread(request, "/car")
+        assert code == 200 and car["station"] == station.id
+        split = next(g for g in car["layout"]["groups"] if g.get("split_control") == "camera")
+        async def claim(device_id, expected):
+            code, _ = await asyncio.to_thread(request, f"/car/seats/{station.id}",
+                {"device_id":device_id,"seat":split["name"],"acknowledge":True}, {}, "PUT")
+            assert code == expected, code
+        await claim(first_device, 409)
+        await claim(second_device, 200)
+        await until(lambda: other["roles"]["camera"]["available"] and not other["roles"]["driver"]["eligible"])
         second.send(json.dumps({"type":"claim","role":"camera","acknowledged":other["elsewhere"]}))
         await until(lambda: "grant" in other["roles"]["camera"])
         def pan(channel, grant):
@@ -116,13 +142,17 @@ async def run(directory):
         await a.close()
         await until(lambda: gw.control_aggregators["trial"].driver_seat.occupants["driver"].session is None)
         await velocity(state, motion["grant"], 403)
-        _, reconnect, _, resumed = await connect("reconnect")
+        _, reconnect, _, resumed = await connect("reconnect", first_device)
         reconnect.send(json.dumps({"type":"resume","role":"driver","resume":motion["resume"]}))
         await until(lambda: "grant" in resumed["roles"]["driver"])
         await velocity(resumed, motion["grant"], 403)
         await velocity(resumed, resumed["roles"]["driver"]["grant"], 200)
         await velocity(other, other["roles"]["camera"]["grant"], 403)
-        print("PASS Drive publication, atomic claim, camera handoff, simulated motion, expiry, REST scope and reconnect.")
+        await layout(None)
+        await until(lambda: "grant" not in other["roles"]["camera"] and resumed["roles"]["camera"]["available"])
+        reconnect.send(json.dumps({"type":"claim","role":"both","acknowledged":resumed["elsewhere"]}))
+        await until(lambda: all("grant" in info for info in resumed["roles"].values()))
+        print("PASS car split, distinct device claim, merge, Drive publication, atomic claim, camera handoff, simulated motion, expiry, REST scope and reconnect.")
 
 
 if __name__ == "__main__":

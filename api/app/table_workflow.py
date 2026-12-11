@@ -17,13 +17,14 @@ bundle = {"protocol": 1, "entry": graphs[0]["implements"],
 catalog = json.loads((folder / "contracts.json").read_text())
 bundle["contracts"] = {name:catalog[name] for name in (*bundle["definitions"], "TakeTurn@1")}
 PUBLICATION = pin(bundle)
+legacy_drive = json.loads((folder / "drive.json").read_text())
 
 
 def resolve_publication(body):
     if isinstance(body, Preset):
         return PUBLICATION
-    return validate_publication(body, {**catalog, **DRIVE["contracts"]},
-                                {**bundle["definitions"], **DRIVE["definitions"]})
+    return validate_publication(body, {**catalog, **legacy_drive["contracts"], **DRIVE["contracts"]},
+                                {**bundle["definitions"], **legacy_drive["definitions"], **DRIVE["definitions"]})
 
 
 def compatible(publication, presentation, supported):
@@ -42,7 +43,8 @@ def resolve_groups(configured, publication):
         return configured
     # Older plans identify seats by display name. Bind them in their original
     # order so claims, custom device requirements and saved scorecards survive.
-    inputs = iter(session_inputs(publication))
+    defaults = publication.get("session_defaults", {})
+    inputs = iter(field for field in session_inputs(publication) if field not in defaults)
     groups = []
     names = {g["name"].casefold() for g in configured}
     for group in configured:
@@ -55,11 +57,18 @@ def resolve_groups(configured, publication):
             label += " seat"
         names.add(label.casefold())
         groups.append({"name":label, "capabilities":[], "distinct_session":True, "workflow_input":field})
+    for field, primary in defaults.items():
+        label = field.capitalize()
+        while label.casefold() in names:
+            label += " seat"
+        names.add(label.casefold())
+        groups.append({"name":label, "capabilities":[], "distinct_session":False,
+                       "workflow_input":field, "default_input":primary})
     return groups
 
 
 def excess_session_seats(groups):
-    return (any("workflow_input" in g for g in groups)
+    return (any("workflow_input" in g and g["distinct_session"] for g in groups)
             and any(g["distinct_session"] and "workflow_input" not in g for g in groups))
 
 

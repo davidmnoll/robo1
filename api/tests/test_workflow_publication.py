@@ -4,7 +4,7 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
-from app.table_workflow import PUBLICATION, resolve_publication, session_inputs
+from app.table_workflow import PUBLICATION, resolve_groups, resolve_publication, session_inputs
 from app.workflow_publication import WorkflowBundle
 
 
@@ -28,6 +28,25 @@ class PublicationTests(unittest.TestCase):
         result = self.resolve()
         self.assertEqual(session_inputs(result), ["starter","finisher"])
         self.assertEqual(resolve_publication(WorkflowBundle.model_validate(result)), result)
+
+    def test_shared_session_with_explicit_split(self):
+        self.parent["distinct"] = []
+        self.bundle["session_defaults"] = {"finisher":"starter"}
+        # An independent host primitive permits either session assignment.
+        signature = self.bundle["contracts"].pop("PlayRound@1")
+        self.bundle["contracts"]["PracticePair@1"] = signature
+        self.step["call"] = "PracticePair@1"
+        del self.bundle["definitions"]["PlayRound@1"], self.bundle["contracts"]["TakeTurn@1"]
+        publication = self.resolve()
+        groups = resolve_groups([], publication)
+        self.assertEqual([(g["workflow_input"], g.get("default_input")) for g in groups],
+                         [("starter", None), ("finisher", "starter")])
+        self.assertEqual(resolve_publication(WorkflowBundle.model_validate(publication)), publication)
+
+    def test_shared_inputs_cannot_weaken_nested_distinct_requirement(self):
+        self.parent["distinct"] = []
+        self.bundle["session_defaults"] = {"finisher":"starter"}
+        self.assert_rejected()
 
     def test_reject_changed_digest(self):
         self.bundle["digest"] = "0" * 64

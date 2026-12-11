@@ -71,19 +71,20 @@ export function installCars({request,token,go,search,refreshStations,editing,wsB
     if(layout){
       const save=role=>act('/car/layout','PUT',{driver_id:car.driver,separate_control:role});
       editor.append(line(split?'Main seat · '+(split==='camera'?'Driving':'Camera control'):'Main seat · Driving and camera control'));
-      if(split)editor.append(line(split==='camera'?'Camera operator':'Driver',...(car.me===car.driver?[button('Merge into main seat',()=>save(null))]:[])));
-      else if(car.me===car.driver)editor.append(button('Split camera control',()=>save('camera')),button('Split driving',()=>save('driver')));
+      if(split && !layout.groups.some(g=>g.split_control))editor.append(line(split==='camera'?'Camera operator':'Driver',...(car.me===car.driver?[button('Merge into main seat',()=>save(null))]:[])));
+      else if(!split && car.me===car.driver)editor.append(button('Split camera control',()=>save('camera')),button('Split driving',()=>save('driver')));
       for(const seat of layout.device_seats)editor.append(line(capNames[seat.capability]+(seat.connected?' · Connected':' · Device needed')));
       for(const g of layout.groups){
-        const caps=g.capabilities.map(c=>capNames[c]).join(', ');
+        const caps=(g.split_control?[]:g.capabilities).map(c=>capNames[c]).join(', ');
         const actions=[];
-        if(g.distinct_session && (g.mine || !g.occupant))actions.push(button(g.mine?'Leave seat':'Use this session',()=>{
+        if((g.distinct_session || g.default_input) && (g.mine || !g.occupant))actions.push(button(g.mine?'Leave seat':'Use this session',()=>{
           const other=layout.groups.some(s=>s.occupant===car.me && !s.mine);
-          if(!g.mine && other && !window.confirm('Your account already has another session in a seat. Take '+g.name+' here too?'))return;
+          if(!g.mine && other && !window.confirm('Your account already has another session in a seat. Take '+(g.label||g.name)+' here too?'))return;
           return act('/car/seats/'+layout.target,'PUT',{device_id:deviceId,seat:g.name,release:g.mine,acknowledge:other});
         }));
-        const who=g.mine?'This session':g.occupant?car.members.find(m=>m.id===g.occupant)?.name:g.distinct_session?'Open':g.available?'Ready':'Device needed';
-        editor.append(line([g.name,caps,who].filter(Boolean).join(' · '),...actions));
+        if(g.split_control && car.me===car.driver)actions.push(button('Merge into main seat',()=>save(null)));
+        const who=g.mine?'This session':g.occupant?car.members.find(m=>m.id===g.occupant)?.name:g.default_input?(g.split_control?'Open':'Shared with main seat'):g.distinct_session?'Open':g.available?'Ready':'Device needed';
+        editor.append(line([g.label || g.name,caps,who].filter(Boolean).join(' · '),...actions));
       }
     }
     const invitations=car.invites.map(p=>line(p.name+' invited you to ride',button('Join car',()=>act('/car/join/'+p.id)),button('Decline',()=>act('/car/invite/'+p.id,'DELETE'))));
@@ -179,7 +180,7 @@ export function installCars({request,token,go,search,refreshStations,editing,wsB
     const data=await api('/stations/'+station.id+'/entry');
     if(editing()?.id!==station.id)return;
     workflowSeats=data.groups.some(group=>group.workflow_input);
-    el('seat-group-list').replaceChildren();data.groups.forEach(groupRow);
+    el('seat-group-list').replaceChildren();data.groups.filter(g=>!g.default_input).forEach(groupRow);
     choices.forEach(box=>box.checked=data.requirements.includes(box.value));
     el('station-play-roles').value=(data.roles||[]).join('\n');
     rules.dataset.sid=station.id;rules.hidden=false;el('rule-status').textContent='';

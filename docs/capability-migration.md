@@ -18,7 +18,7 @@ The shared [composition specification and fixtures](../shared/composition/README
 
 ## Robot Drive preset
 
-The robot preset publishes the built-in `Drive@1` bundle at `GET /api/stations/{id}/workflow`. The driver data channel includes its digest, the command-to-role bindings, the peer's session ID and its current grants. Claiming both controls is atomic. Releasing a role invalidates that grant immediately. Resuming a disconnected seat rotates its grant.
+The robot preset publishes the built-in `Drive@2` bundle at `GET /api/stations/{id}/workflow`. The driver data channel includes its digest, the command-to-role bindings, the peer's session ID and its current grants. The camera input defaults to the driver session. Claiming both controls is atomic. In the car editor the owner can split either control, and a second session can claim it. Changing the layout updates permissions on connected peers while their video continues. Releasing a role invalidates that grant immediately. Resuming a disconnected seat rotates its grant.
 
 On a server-simulated robot station, send a planar Twist to `POST /api/robots/{namespace}/cmd_vel` with the account bearer token, `X-Drive-Session` and `X-Drive-Grant` from the active driver. An accepted command expires after 200 ms unless refreshed. The simulator accepts linear X in world units per second and angular Z in radians per second. The physical adapter still needs calibration and supervised stop verification before it can take velocity commands on this route.
 
