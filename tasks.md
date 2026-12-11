@@ -55,6 +55,7 @@
 - [x] Run the Drive preset through the shared workflow interpreter. Verified atomic motion and camera grants, immediate camera handoff, simulator REST velocity, input expiry and reconnect on the deployed dev image. Verified the controls in two Chrome sessions.
 - [x] Transfer desktop hosting only after the previous window releases the station. Verified a live Yahtzee handoff, Map Studio and screen host replacement, rejection of stale edits and takeover requests, concurrent hosting at another station, and the desktop confirmation UI against dev.
 - [x] Publish finite remote workflow bundles from the station editor, validate and pin their definitions, and negotiate a compatible host. Verified RelayPractice through the public dev editor, two authenticated seats, restart and cancellation.
+- [x] Derive combined, split and distinct session assignments from published workflow inputs. Verify the car editor and live rover grants with two same-account Chrome sessions, remote host input bindings, and the strict two-player game.
 - [ ] Migrate and retire each remaining entry point using the [migration inventory](docs/capability-migration.md).
 
 ## Car layouts and station sessions
