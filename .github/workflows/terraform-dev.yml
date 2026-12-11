@@ -272,9 +272,7 @@ jobs:
             --tunnel-through-iap --ssh-key-expire-after=20m --ssh-flag="-T" \
             --command="set -eu
               curl -fsS --retry 30 --retry-all-errors --retry-delay 5 --max-time 5 -o /dev/null http://127.0.0.1:8080/api/health/ready
-              test \"\$(sudo docker inspect --format '{{.Config.Image}}' robot-gateway)\" = '${IMAGE}'
-              printf '%s\n' '${IMAGE}' | sudo tee /etc/robot-gateway/active-image.next >/dev/null
-              sudo mv /etc/robot-gateway/active-image.next /etc/robot-gateway/active-image"
+              sudo bash -s -- '${IMAGE}'" < terraform/retain-dev-images.sh
 
   deploy_frontend:
     runs-on: ubuntu-latest
