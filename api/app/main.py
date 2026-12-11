@@ -7676,7 +7676,8 @@ async def send_cmd_vel(
     namespace = robot_id.strip()
     if not namespace:
         raise HTTPException(status_code=400, detail="robot namespace required")
-    owners = select(Bot.lobby_id).where(Bot.ros_namespace == namespace, Bot.is_deleted.is_(False)).union(
+    # Retired robot records still reserve their namespace against the legacy command queue.
+    owners = select(Bot.lobby_id).where(Bot.ros_namespace == namespace).union(
         select(VirtualPlayer.lobby_id).where(VirtualPlayer.namespace == namespace, VirtualPlayer.is_deleted.is_(False)))
     stations = (await session.scalars(select(Lobby).where(Lobby.id.in_(owners), Lobby.is_deleted.is_(False)))).all()
     if len(stations) > 1:
@@ -7695,6 +7696,10 @@ async def send_cmd_vel(
                 or "driver" not in await station_control_roles(session, station.id, current_user.id, attachment.device)
                 or not seat.permits_command(x_drive_session, "cmd_vel", x_drive_grant)):
             raise HTTPException(403, "A current station drive grant is required")
+        if not await can_render_lobby(session, station.id):
+            raise HTTPException(409, "Velocity in physical units requires an active server simulator")
+        if not seat.permits_command(x_drive_session, "cmd_vel", x_drive_grant):
+            raise HTTPException(403, "The drive grant has expired")
         world = virtual_ns_world.get(namespace)
         if not world or world.lobby_id != station.id or namespace not in world.players:
             raise HTTPException(409, "Velocity in physical units requires a supported simulator adapter")

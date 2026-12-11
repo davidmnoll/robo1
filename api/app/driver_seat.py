@@ -7,6 +7,8 @@ import secrets
 from dataclasses import dataclass
 from weakref import WeakSet
 
+from app.composition import Run
+
 
 # The robot preset pins this immutable bundle, including for existing stations.
 DRIVE = json.loads((Path(__file__).with_name("workflows") / "drive.json").read_text())
@@ -105,11 +107,29 @@ class RobotControls:
         account, visit, allowed = attachment.account, attachment.visit, attachment.allowed
         if set(self.roles) != set(allowed) or self.elsewhere(session, account) != acknowledged:
             return False
+        # This primitive acquires live connection grants synchronously. Publish
+        # the pair only after the graph accepts the provider's indexed evidence.
+        entry = DRIVE["entry"]
+        inputs = {"rover": {"type": "Rover", "id": self.rover, "indices": []},
+                  "session": {"type": "Session", "id": session, "indices": []}}
+        run = Run.start(DRIVE["definitions"][entry], DRIVE["contracts"], secrets.token_urlsafe(16),
+                        inputs, {"gateway": self.rover})
+        def authorized(provider, capability, args):
+            return provider == self.rover and capability == "ClaimControls@1" and args == inputs
+        call = run.dispatch(authorized)
         if any(o.session != session for o in self.occupants.values()):
+            run.accept(self.rover, call["id"], "busy", {})
             return False
-        for role in self.roles:
-            if role not in self.occupants:
-                self.occupants[role] = Occupant(account, visit, session, secrets.token_urlsafe(32), secrets.token_urlsafe(24))
+        occupants = dict(self.occupants)
+        evidence = {}
+        for role, kind, *indices in DRIVE["contracts"][call["capability"]]["outcomes"]["held"]:
+            if role not in occupants:
+                occupants[role] = Occupant(account, visit, session, secrets.token_urlsafe(32), secrets.token_urlsafe(24))
+            evidence[role] = {"type": kind, "id": occupants[role].grant,
+                              "indices": [call["args"][name]["id"] for name in indices]}
+        if not run.accept(self.rover, call["id"], "held", evidence) or run.state["result"]["tag"] != "held":
+            return False
+        self.occupants = occupants
         self.changed()
         return True
 
