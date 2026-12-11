@@ -243,7 +243,7 @@ resource "google_compute_instance" "api_vm" {
   }
 
   metadata_startup_script = templatefile("${path.module}/templates/startup.sh.tmpl", {
-    api_image   = var.api_image
+    start_api   = chomp(templatefile("${path.module}/templates/start-api.sh.tmpl", { project_id = var.project_id, fallback_tag = local.is_dev ? "dev-latest" : "latest" }))
     api_port    = var.api_app_port
     api_domain  = "${google_compute_address.api_ip.address}.sslip.io"
     env_content = local.api_env_content

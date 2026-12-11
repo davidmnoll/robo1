@@ -137,6 +137,7 @@ jobs:
         uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: 1.7.5
+          terraform_wrapper: false
 
       - name: Terraform Init
         working-directory: ${{ env.TF_WORKING_DIR }}
@@ -148,7 +149,26 @@ jobs:
 
       - name: Terraform Plan
         working-directory: ${{ env.TF_WORKING_DIR }}
-        run: terraform plan -input=false -out=tfplan
+        run: |
+          set -euo pipefail
+          terraform plan -input=false -out=tfplan
+          vm_plan() {
+            terraform show -json tfplan | jq -ec '.resource_changes[] | select(.address == "google_compute_instance.api_vm")'
+          }
+          # GCE can update bootstrap metadata in place. Migrate older per-release startup scripts
+          # before applying, so the provider never replaces the gateway disk and TLS state.
+          if vm_plan | jq -e '.change.actions | index("delete") != null' >/dev/null; then
+            vm_plan | jq -e '.change.replace_paths == [["metadata_startup_script"]]' >/dev/null
+            umask 077
+            bootstrap=$(mktemp)
+            trap 'rm -f "$bootstrap"' EXIT
+            vm_plan | jq -erj '.change.after.metadata_startup_script | select(length > 0)' > "$bootstrap"
+            gcloud compute instances add-metadata "$(terraform output -raw api_vm_name)" \
+              --project="${PROJECT_ID}" --zone="$(terraform output -raw api_vm_zone)" \
+              --metadata-from-file="startup-script=$bootstrap"
+            terraform plan -input=false -out=tfplan
+          fi
+          vm_plan | jq -e '.change.actions | index("delete") == null' >/dev/null
         env:
           TF_VAR_project_id: ${{ env.PROJECT_ID }}
           TF_VAR_region: us-central1
@@ -258,16 +278,21 @@ jobs:
       - name: Verify API health
         if: github.ref == 'refs/heads/main'
         env:
-          API_URL: ${{ steps.tf_outputs.outputs.api_url }}
+          API_VM_NAME: ${{ steps.tf_outputs.outputs.api_vm_name }}
+          API_VM_ZONE: ${{ steps.tf_outputs.outputs.api_vm_zone }}
+          IMAGE: ${{ steps.ensure_image.outputs.api_image }}
         run: |
           set -euo pipefail
-          HEALTH_URL="${API_URL%/}/api/health/ready"
+          HEALTH_URL="https://www.robo1.app/api/health/ready"
           echo "Waiting for API at ${HEALTH_URL}..."
           for i in $(seq 1 30); do
             if curl -fsS --max-time 5 "${HEALTH_URL}" | jq -e --arg mode "$PRODUCTION_BILLING_MODE" '
               .status == "ready" and .db_ok and .billing.mode == $mode and
               .billing.stripe_configured and .billing.webhook_secret_configured and
               .billing.faucet_enabled == false' >/dev/null; then
+              gcloud compute ssh "${API_VM_NAME}" --project="${PROJECT_ID}" --zone="${API_VM_ZONE}" \
+                --tunnel-through-iap --ssh-key-expire-after=10m --ssh-flag="-T" \
+                --command="set -eu; test \"\$(sudo docker inspect --format '{{.Config.Image}}' robot-gateway)\" = '${IMAGE}'; printf '%s\n' '${IMAGE}' | sudo tee /etc/robot-gateway/active-image.next >/dev/null; sudo mv /etc/robot-gateway/active-image.next /etc/robot-gateway/active-image"
               echo "API is healthy (attempt ${i})"
               exit 0
             fi

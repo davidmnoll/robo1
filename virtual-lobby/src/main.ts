@@ -12,6 +12,13 @@
  */
 
 /// <reference types="vite/client" />
+import {confirmReplacement, registerHost} from './DesktopAccount';
+import {invoke,isTauri} from './NativeRuntime';
+import {by, origin, setupAccount, login, openHost, keyStore, mode} from './DesktopAccount';
+import {setupScreen} from './ScreenStudio';
+import {setupRos} from './RosStudio';
+import {acceptOffer, supportedWorkflow, verifyPublication, type Publication} from './games/TableRound';
+import {TableHost} from './games/TableHost';
 import { Editor2D, ElementChangeCallback } from './editor/Editor2D';
 import { Scene3D } from './renderer/Scene3D';
 import { ApiClient } from './ApiClient';
@@ -36,10 +43,7 @@ const activeStreams: Map<string, VideoStream> = new Map();
 const pendingAddLocalIds: number[] = [];
 
 // UI elements
-const apiUrlInput = document.getElementById('api-url') as HTMLInputElement;
 const lobbyKeyInput = document.getElementById('lobby-key') as HTMLInputElement;
-const desktopVideo = document.getElementById('render-on-desktop') as HTMLInputElement;
-desktopVideo.checked = localStorage.getItem('virtual-lobby-desktop-video') === 'true';
 const connectBtn = document.getElementById('connect-btn') as HTMLButtonElement;
 const connectionStatus = document.getElementById('connection-status') as HTMLDivElement;
 const connectionLabel = document.getElementById('connection-label') as HTMLSpanElement;
@@ -55,19 +59,17 @@ const zoomLabel = document.getElementById('zoom-label') as HTMLSpanElement;
 const resetViewBtn = document.getElementById('reset-view') as HTMLButtonElement;
 const overviewBtn = document.getElementById('overview-btn') as HTMLButtonElement | null;
 
-// Persist API URL and lobby key in localStorage
-const API_URL_STORAGE = 'virtual-lobby-api-url';
-const LOBBY_KEY_STORAGE = 'virtual-lobby-key';
-const defaultApiUrl = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8080';
-apiUrlInput.value = localStorage.getItem(API_URL_STORAGE) || defaultApiUrl;
-const savedLobbyKey = localStorage.getItem(LOBBY_KEY_STORAGE);
-if (savedLobbyKey) {
-  lobbyKeyInput.value = savedLobbyKey;
-}
-
 // Initialize editor and renderer
 const editor = new Editor2D(editorCanvas, worldState);
-const scene = new Scene3D(rendererCanvas, worldState);
+let scene: Scene3D | undefined;
+let animation = 0;
+function updateRenderer(){
+  cancelAnimationFrame(animation);
+  if(mode()!=='raycast')return;
+  scene ??= new Scene3D(rendererCanvas,worldState);
+  scene?.resize();
+  animation=requestAnimationFrame(animate);
+}
 
 // Persist player poses back to API while moving
 simulation.setPersistCallback((ns, x, y, z, yaw) => {
@@ -196,8 +198,8 @@ async function startPlayerStream(namespace: string) {
   canvas.height = STREAM_H;
 
   // Render an initial frame immediately so captureStream produces live video right away
-  scene.sync();
-  scene.renderPlayerView(namespace, canvas);
+  scene?.sync();
+  scene?.renderPlayerView(namespace, canvas);
 
   const stream = new VideoStream(
     namespace,
@@ -207,7 +209,7 @@ async function startPlayerStream(namespace: string) {
         if (data?.type === 'joy' && Array.isArray(data.axes)) {
           simulation.setCommandFromJoy(namespace, data.axes);
         } else if (data?.type === 'camera_ptz') {
-          scene.moveCamera(namespace, data.pan_delta, data.tilt_delta);
+          scene?.moveCamera(namespace, data.pan_delta, data.tilt_delta);
         }
       },
       onCapOpen: () => {
@@ -351,32 +353,122 @@ resetViewBtn.addEventListener('click', () => {
 });
 
 overviewBtn?.addEventListener('click', () => {
-  scene.setActivePlayer(null);
+  scene?.setActivePlayer(null);
   renderPlayersList();
 });
 
-// Connection handling
-connectBtn.addEventListener('click', async () => {
-  if (apiClient?.isConnected()) {
-    stopAllStreams();
-    apiClient.disconnect();
-    apiClient = null;
-    updateConnectionUI(false);
-    return;
-  }
-
-  const apiUrl = apiUrlInput.value.trim() || defaultApiUrl;
+let studioSocket:WebSocket|undefined;
+let table:TableHost|undefined;
+const viewers=new Set<string>();
+function frame(peer:string,frame:Record<string,unknown>){
+  if(studioSocket?.readyState===WebSocket.OPEN && (frame.type!=='screen_frame' || studioSocket.bufferedAmount<1024*1024))
+    studioSocket.send(JSON.stringify({type:'table_update',peer,frame}));
+}
+const screen=setupScreen(frame);
+const ros=setupRos(()=>{for(const id of viewers)frame(id,ros.frame());});
+function stopHosting(){
+  const socket=studioSocket;studioSocket=undefined;socket?.close();table?.dispose();table=undefined;viewers.clear();screen.clear();
+  stopAllStreams();apiClient?.disconnect();apiClient=null;
+  by('table-skip').hidden=true;by('table-reset').hidden=true;by('table-status').textContent='Connect a Yahtzee station to host a game.';
+  by('table-preview').replaceChildren();by('account-status').textContent='';updateConnectionUI(false);
+}
+function retireHosting(){
+  stopHosting();
+  ros.disconnect();
+  by('host-window-status').textContent=by('account-status').textContent='Hosting moved to another window.';
+}
+function changeMode(){
+  stopHosting();ros.disconnect();document.body.dataset.mode=mode();
+  by('studio-panel').hidden=mode()==='raycast';by('table-host').hidden=mode()!=='dom';
+  by('ros-panel').hidden=mode()!=='ros';by('screen-panel').hidden=mode()!=='screen';
+  lobbyKeyInput.value=localStorage.getItem(keyStore())||'';
+  updateRenderer();
+  window.dispatchEvent(new Event('resize'));
+}
+by<HTMLSelectElement>('lobby-type').onchange=()=>{
+  const id=by<HTMLSelectElement>('lobbies').value;
+  if(id)localStorage.setItem('studio-mode:'+origin+':'+id,mode());
+  changeMode();
+};
+setupAccount(changeMode);
+by('publish-round').onclick=async()=>{
+  try{
+    const account=login();
+    if(!account)throw Error('Sign in and select a station to publish.');
+    const response=await fetch(origin+'/api/stations/'+account.lobby+'/workflow',{method:'PUT',
+      headers:{Authorization:'Bearer '+account.token,'Content-Type':'application/json'},body:JSON.stringify({entry:'PlayTable@1'})});
+    const result=await response.json();
+    if(!response.ok)throw Error(result.detail || 'Publication failed.');
+    by('table-status').textContent='Two-seat workflow published.';
+  }catch(error){by('table-status').textContent=String(error instanceof Error?error.message:error);}
+};
+async function connectStudio(key:string,account:ReturnType<typeof login>){
+  const supported=mode()==='dom'?await supportedWorkflow():'';
+  const ws=openHost(key,account);studioSocket=ws;
+  return new Promise<void>((resolve,reject)=>{
+    let offered:Publication|undefined;
+    const registration={request_workflow:mode()==='dom',type:'register_studio',presentation:mode()==='screen'?'screen':'board',workflows:supported?[supported]:[]};
+    ws.onopen=()=>registerHost(ws,registration);
+    ws.onmessage=async event=>{
+      if(studioSocket!==ws)return;
+      const msg=JSON.parse(event.data);
+      if(msg.type==='workflow_offer'){
+        try {
+          offered=await acceptOffer(msg.workflow);
+          registration.request_workflow=false;
+          registration.workflows=[offered.digest];
+          if(ws.readyState===WebSocket.OPEN)registerHost(ws,registration);
+        }catch(error){reject(error);ws.close();}
+        return;
+      }
+      if(msg.type==='studio_retire'){retireHosting();return;}
+      if(msg.type==='studio_error' && confirmReplacement(ws,msg.replace_host,registration))return;
+      if(msg.type==='studio_error'){reject(Error(msg.detail));ws.close();return;}
+      if(msg.type==='studio_ready'){
+        if(mode()==='dom'){
+          try{
+          const publication=verifyPublication(msg.workflow,supported,offered);
+          table=new TableHost('yahtzee-v1:'+origin+':'+msg.lobby_id,m=>ws.send(JSON.stringify(m)),(text,tiles,absent)=>{
+            const skip=by('table-skip');skip.hidden=!absent;
+            if(absent){skip.textContent='Skip '+absent.name+' until they return';skip.onclick=()=>table?.skipAbsent(absent.id);}
+            by('table-status').textContent=text;
+            by('table-preview').replaceChildren(...tiles.map(tile=>{const el=document.createElement(tile.kind==='heading'?'h2':'p');el.textContent=tile.text;return el;}));
+          },publication);
+          }catch(error){reject(error);ws.close();return;}
+          by('table-reset').hidden=false;by('table-reset').onclick=()=>{if(confirm('Start a new Yahtzee game?'))table?.reset();};
+        }
+        resolve();return;
+      }
+      if(msg.type!=='table_event')return;
+      if(mode()==='dom')table?.event(msg);
+      if(mode()==='screen')screen.event(msg);
+      if(mode()==='ros'){
+        if(msg.event==='sync'){viewers.add(msg.peer);frame(msg.peer,ros.frame());}
+        if(msg.event==='leave')viewers.delete(msg.peer);
+      }
+    };
+    ws.onclose=()=>{reject(Error('Connection closed. Check the station and sign-in.'));if(studioSocket===ws)stopHosting();};
+    ws.onerror=()=>reject(Error('Could not connect to the gateway.'));
+  });
+}
+async function toggleHost(session?:ReturnType<typeof login>) {
+  if(apiClient?.isConnected() || studioSocket){stopHosting();return;}
+  const apiUrl=origin;
   const lobbyKey = lobbyKeyInput.value.trim();
-  if (!lobbyKey) {
-    alert('Please enter a lobby key');
-    return;
-  }
+
 
   try {
     connectBtn.textContent = 'Connecting...';
     connectBtn.disabled = true;
     pendingAddLocalIds.length = 0;
 
+    const account=session || login();
+    if(!account && !lobbyKey)throw Error('Sign in or enter a station key.');
+    if(mode()!=='raycast'){
+      await connectStudio(lobbyKey,account);
+      if(!account)localStorage.setItem(keyStore(),lobbyKey);
+      updateConnectionUI(true);return;
+    }
     apiClient = new ApiClient(lobbyKey, worldState, apiUrl, {
       onStartStream: (ns) => {
         console.log('[main] start_stream requested for', ns);
@@ -414,36 +506,60 @@ connectBtn.addEventListener('click', async () => {
           worldState.replaceElementId(localId, elementId);
         }
       },
-      onCameraPose: (ns, pan, tilt) => scene.setCameraAngles(ns, pan, tilt),
+      onCameraPose: (ns, pan, tilt) => scene?.setCameraAngles(ns, pan, tilt),
+      onRetire: retireHosting,
       onDisconnect: () => {
         stopAllStreams();
         updateConnectionUI(false);
       },
-    });
+    },account);
 
-    await apiClient.connect(desktopVideo.checked);
-    localStorage.setItem('virtual-lobby-desktop-video', String(desktopVideo.checked));
-    if (desktopVideo.checked) cachedIceServers = await apiClient.fetchIceServers();
+    const client=apiClient;
+    await client.connect(true);
+    const servers=await client.fetchIceServers();
+    if(apiClient!==client || !client.isConnected())return;
+    cachedIceServers=servers;
 
-    localStorage.setItem(API_URL_STORAGE, apiUrl);
-    localStorage.setItem(LOBBY_KEY_STORAGE, lobbyKey);
+    if(!account)localStorage.setItem(keyStore(),lobbyKey);
     updateConnectionUI(true);
   } catch (error) {
     console.error('Connection failed:', error);
     stopAllStreams();
     apiClient = null;
     updateConnectionUI(false);
-    alert(`Connection failed: ${error}`);
+    by('account-status').textContent=String(error);
   } finally {
     connectBtn.disabled = false;
   }
-});
+}
+connectBtn.onclick=()=>toggleHost();
+async function startHostWindow(){
+  const mobile=isTauri() && await invoke<boolean>('mobile_host');
+  const stored=mobile && sessionStorage.getItem('mobile-host-session');
+  if(mobile)sessionStorage.removeItem('mobile-host-session');
+  if(mobile && !stored){location.replace('../index.html');return;}
+  const session = stored ? JSON.parse(stored) : isTauri()
+    ? await invoke<{token:string;station:number;activity:string}>('host_session')
+    : await window.opener?.takeStationHost?.(window);
+  if(!session)return;
+  document.body.classList.add('embedded-host');
+  by('host-window-bar').hidden=false;
+  by('end-host').onclick=async()=>{stopHosting();await ros.dispose();if(mobile)location.replace('../index.html');else if(isTauri())void invoke('close_host');else window.close();};
+  by<HTMLSelectElement>('lobby-type').value=session.activity;changeMode();
+  by('host-window-status').textContent='Connecting…';
+  await toggleHost({token:session.token,lobby:session.station});
+  if(!connectionStatus.classList.contains('connected'))by('host-window-status').textContent=by('account-status').textContent || 'Disconnected';
+}
 
 function updateConnectionUI(connected: boolean) {
-  desktopVideo.disabled = connected;
+  by<HTMLSelectElement>('lobby-type').disabled=connected;
+  by<HTMLSelectElement>('lobbies').disabled=connected;
+  by<HTMLSelectElement>('environment').disabled=connected;
+  by<HTMLFormElement>('signin').querySelector('button')!.disabled=connected;
   connectionStatus.classList.toggle('connected', connected);
   connectionLabel.textContent = connected ? 'Connected' : 'Disconnected';
   connectBtn.textContent = connected ? 'Disconnect' : 'Connect';
+  by('host-window-status').textContent=connected?'Hosting on this computer':'Disconnected';
 }
 
 // World state update handlers
@@ -473,7 +589,7 @@ function renderPlayersList() {
     return;
   }
 
-  const previewNs = scene.getActivePlayer();
+  const previewNs = scene?.getActivePlayer();
   playersList.innerHTML = '';
 
   for (const player of worldState.players) {
@@ -493,10 +609,10 @@ function renderPlayersList() {
     `;
     item.title = 'Click to preview first-person view (click again for overview)';
     item.addEventListener('click', () => {
-      if (scene.getActivePlayer() === player.namespace) {
-        scene.setActivePlayer(null);
+      if (scene?.getActivePlayer() === player.namespace) {
+        scene?.setActivePlayer(null);
       } else {
-        scene.setActivePlayer(player.namespace);
+        scene?.setActivePlayer(player.namespace);
       }
       renderPlayersList();
     });
@@ -512,17 +628,17 @@ function animate(now: number) {
   const dt = Math.min((now - lastFrameTime) / 1000, 0.1);
   lastFrameTime = now;
 
-  const moved = desktopVideo.checked && simulation.step(dt);
+  const moved = mode()==='raycast' && simulation.step(dt);
   if (moved) {
     editor.render();
   }
 
   // Sync Three.js scene once per frame
-  scene.sync();
+  scene?.sync();
 
   // Render each active streaming player's first-person view to its offscreen canvas
   for (const [ns, stream] of activeStreams) {
-    scene.renderPlayerView(ns, stream.canvas);
+    scene?.renderPlayerView(ns, stream.canvas);
   }
 
   // Periodically send telemetry for streaming players
@@ -546,20 +662,19 @@ function animate(now: number) {
   }
 
   // Render preview window (overview or selected player first-person)
-  scene.renderPreview();
+  scene?.renderPreview();
 
-  requestAnimationFrame(animate);
+  animation=requestAnimationFrame(animate);
 }
 
 // Handle window resize
 window.addEventListener('resize', () => {
   editor.resize();
-  scene.resize();
+  scene?.resize();
 });
 
 // Initialize
 editor.resize();
-scene.resize();
-requestAnimationFrame(animate);
+void startHostWindow().catch(error=>{by('account-status').textContent=String(error);}).finally(updateRenderer);
 
-console.log('Virtual Lobby initialized');
+console.log('Robo1 initialized');

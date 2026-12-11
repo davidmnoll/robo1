@@ -2,6 +2,8 @@
 
 This directory contains the shared type definitions for the robot control protocol.
 
+The [composition proposal and executable fixtures](composition/README.md) describe dependent capability contracts and their migration into the existing goal/proof protocol.
+
 ## Files
 
 - `protocol.ts` - TypeScript definitions for the web client

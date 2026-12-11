@@ -4,8 +4,8 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="robot-gateway-api-base" content="%VITE_API_BASE_URL%">
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23111a28'/%3E%3Ctext x='50%25' y='52%25' font-family='Verdana' font-size='28' text-anchor='middle' fill='%23f8fafc'%3ERA%3C/text%3E%3C/svg%3E" />
-    <title>Robot Arena Dashboard</title>
+    <link rel="icon" href="./robo1.svg" type="image/svg+xml">
+    <title>Robo1</title>
     <script type="module">
       const meta = document.querySelector('meta[name="robot-gateway-api-base"]');
       const injected = import.meta.env?.VITE_API_BASE_URL;
@@ -20,9 +20,11 @@
     <main>
       <header class="hero">
         <div>
-          <h1><button id="brand-home-title" type="button" title="Return to home search">Robot Arena Dashboard</button></h1>
+          <h1><button id="brand-home-title" type="button" title="Return to home search">Robo1</button></h1>
         </div>
         <div class="hero-actions">
+          <select id="desktop-environment" aria-label="Environment" hidden><option value="dev">Development</option><option value="local">Local</option><option value="prod">Production</option></select>
+          <button id="car-open" class="ghost" type="button" hidden>My car</button>
           <button id="wallet-header-btn" class="ghost" type="button" hidden title="Wallet, Top-Up &amp; Subscriptions" style="display:none;align-items:center;gap:0.4rem;padding:0.35rem 0.7rem;border:1px solid rgba(148,163,184,0.3);border-radius:999px;font-size:0.84rem;white-space:nowrap;">
             <span>💳</span>
             <strong id="wallet-header-balance">$0.00</strong>
@@ -41,6 +43,17 @@
         </div>
       </header>
 
+      <dialog id="station-signin"><h2>Sign in with Robo1</h2><p>Share your game identity, car and station role with <strong id="station-signin-origin"></strong>?</p>
+        <button id="station-approve" type="button">Continue</button> <button id="station-decline" type="button" class="secondary">Cancel</button><p id="station-signin-status" role="status"></p></dialog>
+      <dialog id="car-dialog" aria-labelledby="car-title">
+        <header><h2 id="car-title">My car</h2><button id="car-close" class="ghost" type="button" aria-label="Close">×</button></header>
+        <details id="car-editor"><summary>Edit car</summary><div id="car-layout"></div></details>
+        <div id="car-riders"></div><button id="car-leave" type="button" class="secondary" hidden>Leave car</button>
+        <div id="car-proposal" aria-live="polite"></div><button id="car-pick" type="button" class="secondary">Pick a station</button>
+        <div id="car-invites"></div><h3>Friends</h3>
+        <form id="friend-form"><input id="friend-name" aria-label="Friend’s username" placeholder="Username" required><button>Add friend</button></form>
+        <div id="car-friends"></div><p id="car-message" role="status"></p>
+      </dialog>
       <!-- Public / Shareable Individual Pre-Paid Reservation Page (#reserve/<lobbyId>/<botNs>) -->
       <section class="card" id="reserve-public-card" hidden style="max-width:640px;margin:0 auto;">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.75rem;">
@@ -62,9 +75,10 @@
           </div>
         </div>
         <form id="auth-form">
-          <h2>Sign in</h2>
+          <h2 id="auth-heading">Sign in</h2>
           <input id="auth-email" type="text" aria-label="Username or email" placeholder="Username or email" autocomplete="username" required>
           <input id="auth-password" type="password" aria-label="Password" placeholder="Password" autocomplete="current-password" required>
+          <input id="auth-confirm" type="password" aria-label="Confirm password" placeholder="Confirm password" autocomplete="new-password" hidden disabled>
           <label class="remember-choice"><input type="checkbox" id="remember-me" checked> Remember me</label>
           <button type="submit" id="login-btn">Sign In</button>
           <button type="button" id="register-btn" class="secondary">Sign Up</button>
@@ -76,8 +90,8 @@
         <!-- main landing view: search box only + topic pages -->
         <div id="view-home" class="view active">
           <header class="home-intro">
-            <h2>Find a robot lobby or capability</h2>
-            <p class="hint">Search by capability, region, cargo, or lobby name — or jump into a topic.</p>
+            <h2>Find a robot station or capability</h2>
+            <p class="hint">Search by capability, region, cargo, or station name — or jump into a topic.</p>
           </header>
           <form id="home-search-form">
             <input id="home-search-input" type="search" placeholder="Search delivery, inspection, San Francisco, FPV..." autocomplete="off">
@@ -102,8 +116,8 @@
             </a>
           </div>
           <div class="home-actions">
-            <button id="home-new-lobby-btn" class="secondary" type="button">+ New Lobby</button>
-            <a href="#search" id="home-browse-all-link" class="hint">Browse all lobbies</a>
+            <button id="home-new-lobby-btn" class="secondary" type="button">+ New Station</button>
+            <a href="#search" id="home-browse-all-link" class="hint">Browse all stations</a>
           </div>
         </div>
 
@@ -123,9 +137,9 @@
             </div>
           </div>
           <div class="search-toolbar">
-            <input id="lobby-search-input" type="search" placeholder="Search lobbies by name, region, or capability..." style="flex:1 1 220px;margin:0;" autocomplete="off">
+            <input id="lobby-search-input" type="search" placeholder="Search stations by name, region, or capability..." style="flex:1 1 220px;margin:0;" autocomplete="off">
             <button id="cap-discover-toggle-btn" class="secondary" type="button" style="white-space:nowrap;">Filters</button>
-            <button id="new-lobby-btn" style="white-space:nowrap;">New Lobby</button>
+            <button id="new-lobby-btn" style="white-space:nowrap;">New Station</button>
           </div>
           <div id="lobby-cap-chips" style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;margin-bottom:0.55rem;">
             <span class="hint" style="font-size:0.78rem;margin-right:0.15rem;">Capabilities:</span>
@@ -210,12 +224,12 @@
             <span id="lobby-filter-summary-text"></span>
             <button type="button" id="lobby-filter-clear-btn" class="ghost" style="padding:0.15rem 0.5rem;font-size:0.76rem;">Clear filters</button>
           </div>
-          <div id="lobby-empty" class="empty-state" hidden>Sign in to view and create lobbies.</div>
+          <div id="lobby-empty" class="empty-state" hidden>Sign in to view and create stations.</div>
           <div id="lobby-list">
             <div id="lobby-online-list" class="lobby-list"></div>
             <section id="offline-section" class="offline-section" hidden>
               <button id="offline-toggle-btn" class="ghost offline-toggle" type="button" aria-expanded="false">
-                <span id="offline-toggle-label">Show offline lobbies</span>
+                <span id="offline-toggle-label">Show offline stations</span>
                 <span id="offline-count">(0)</span>
               </button>
               <div id="offline-list" class="lobby-list" hidden></div>
@@ -229,7 +243,7 @@
             <button id="detail-back-btn" class="ghost" title="Back">←</button>
             <div style="display:flex;align-items:center;gap:0.4rem;">
               <button id="detail-broadcast-btn" class="secondary" type="button" title="Stream bot viewpoint to Twitch, YouTube, Kick, RTMP or Discord" style="padding:0.35rem 0.7rem;font-size:0.82rem;">📡 Broadcast</button>
-              <button id="detail-edit-btn" class="ghost" title="Edit lobby" style="font-size:1.2rem;padding:0.5rem;">✏️</button>
+              <button id="detail-edit-btn" class="ghost" title="Edit station" style="font-size:1.2rem;padding:0.5rem;">✏️</button>
             </div>
           </div>
           <div id="detail-header">
@@ -238,18 +252,308 @@
           </div>
 
           <div class="tab-nav" hidden>
-            <button data-tab="lobby" class="active">Lobby</button>
+            <button data-tab="lobby" class="active">Station</button>
             <button data-tab="teleop" hidden>Teleop</button>
           </div>
 
           <div data-panel="lobby" class="view active">
             <div class="lobby-content">
+            <section id="station-role-choices" hidden><h3>Choose a station role</h3><div id="station-role-buttons"></div><p id="station-role-status" role="status"></p></section>
+            <section id="station-website" hidden><a id="station-website-open" target="_blank" rel="noopener noreferrer"></a><span id="website-launch-status" role="status"></span>
+              <iframe id="station-website-frame" title="Station website" sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer" hidden></iframe></section>
+            <button id="enter-table" type="button" hidden>Play Yahtzee</button>
+            <video id="station-feed" hidden autoplay muted playsinline controls aria-label="Live station camera"></video>
+            <div id="detail-capabilities" hidden></div>
             <div id="detail-robots" class="robot-grid"></div>
+            <!-- Stripe Session Checkout Modal -->
+            <div id="billing-checkout-modal" hidden style="position:fixed;inset:0;z-index:1200;background:rgba(2,6,23,0.75);display:none;align-items:center;justify-content:center;padding:1rem;">
+              <div class="arena-dialog" style="width:100%;max-width:440px;display:grid;gap:0.75rem;">
+                <div style="display:flex;justify-content:space-between;align-items:center;">
+                  <strong style="font-size:1.05rem;">Start Paid Robot Session</strong>
+                  <button id="billing-checkout-close-btn" type="button" class="ghost" style="padding:0.2rem 0.5rem;">✕</button>
+                </div>
+                <p id="billing-checkout-subtitle" class="hint" style="margin:0;"></p>
+                <div id="billing-checkout-approval-note" hidden style="padding:0.5rem 0.65rem;border-radius:6px;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.35);font-size:0.78rem;color:#fde68a;">
+                  Owner approval required — your card will be authorized (held) via Stripe and only captured once the station owner approves your reservation.
+                </div>
+                <div id="billing-checkout-avail-box" style="padding:0.45rem 0.6rem;border-radius:6px;background:rgba(30,41,59,0.55);border:1px solid rgba(148,163,184,0.18);font-size:0.78rem;"></div>
+                <div id="billing-checkout-mode-tabs" style="display:flex;gap:0.4rem;">
+                  <button type="button" id="billing-tab-ondemand" class="active" style="flex:1;padding:0.35rem 0.5rem;font-size:0.8rem;">On-Demand (Subscribers)</button>
+                  <button type="button" id="billing-tab-reserved" class="secondary" style="flex:1;padding:0.35rem 0.5rem;font-size:0.8rem;">Pre-Paid Reservation</button>
+                </div>
+                <div id="billing-checkout-sub-banner" hidden style="padding:0.65rem 0.75rem;border-radius:8px;background:rgba(59,130,246,0.12);border:1px solid rgba(59,130,246,0.4);display:none;justify-content:space-between;align-items:center;gap:0.6rem;flex-wrap:wrap;font-size:0.8rem;">
+                  <div>
+                    <strong>On-Demand Membership required</strong>
+                    <div class="hint" style="font-size:0.74rem;">Subscribe ($20/mo — includes $20/mo credits) for instant on-demand sessions, or switch to <strong>Pre-Paid Reservation</strong> to pay individually on Stripe.</div>
+                  </div>
+                  <button id="billing-checkout-subscribe-btn" type="button" style="padding:0.35rem 0.7rem;font-size:0.78rem;white-space:nowrap;">Subscribe ($20/mo)</button>
+                </div>
+                <div id="billing-checkout-schedule-wrap" hidden>
+                  <label for="billing-checkout-start" style="font-size:0.78rem;">Reservation Start Time (local)</label>
+                  <input id="billing-checkout-start" type="datetime-local" style="margin:0;">
+                </div>
+                <div>
+                  <label for="billing-checkout-minutes" style="font-size:0.78rem;">Pre-pay Duration (minutes)</label>
+                  <div style="display:flex;gap:0.4rem;align-items:center;">
+                    <input id="billing-checkout-minutes" type="number" min="1" max="1440" value="15" style="width:90px;margin:0;">
+                    <button type="button" class="ghost billing-dur-preset" data-mins="5" style="padding:0.25rem 0.5rem;font-size:0.78rem;">5m</button>
+                    <button type="button" class="ghost billing-dur-preset" data-mins="15" style="padding:0.25rem 0.5rem;font-size:0.78rem;">15m</button>
+                    <button type="button" class="ghost billing-dur-preset" data-mins="30" style="padding:0.25rem 0.5rem;font-size:0.78rem;">30m</button>
+                    <button type="button" class="ghost billing-dur-preset" data-mins="60" style="padding:0.25rem 0.5rem;font-size:0.78rem;">60m</button>
+                  </div>
+                </div>
+                <div id="billing-checkout-quote-box" style="padding:0.7rem;border-radius:8px;background:rgba(30,41,59,0.7);border:1px solid rgba(148,163,184,0.2);font-size:0.85rem;"></div>
+                <div style="display:grid;gap:0.35rem;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <label style="font-size:0.78rem;margin:0;">Payment Method</label>
+                    <button id="billing-checkout-open-wallet-btn" type="button" class="ghost" style="padding:0.1rem 0.45rem;font-size:0.74rem;">+ Add Funds / Wallet</button>
+                  </div>
+                  <div style="display:flex;gap:0.4rem;">
+                    <button type="button" id="billing-pay-src-wallet" class="secondary" style="flex:1;padding:0.4rem 0.5rem;font-size:0.8rem;">💳 Wallet (<span id="billing-checkout-wallet-avail">$0.00</span>)</button>
+                    <button type="button" id="billing-pay-src-stripe" class="active" style="flex:1;padding:0.4rem 0.5rem;font-size:0.8rem;">Stripe Card</button>
+                  </div>
+                  <span id="billing-checkout-wallet-hint" class="hint" style="font-size:0.74rem;" hidden></span>
+                </div>
+                <span id="billing-checkout-msg" class="hint" style="font-size:0.8rem;"></span>
+                <div style="display:flex;justify-content:flex-end;gap:0.5rem;">
+                  <button id="billing-checkout-cancel-btn" type="button" class="ghost">Cancel</button>
+                  <button id="billing-checkout-pay-btn" type="button">Pay with Stripe</button>
+                </div>
+              </div>
+            </div>
+            </div>
+            <!-- Lobby chat panel -->
+            <div id="lobby-chat" class="chat-panel">
+              <div class="chat-header">Chat</div>
+              <div id="chat-messages" class="chat-messages"></div>
+              <form id="chat-form" class="chat-input-row">
+                <input type="text" id="chat-input" placeholder="Type a message..." maxlength="2000" autocomplete="off">
+                <button type="submit" id="chat-send-btn">Send</button>
+              </form>
+            </div>
+          </div>
+          <div data-panel="teleop" class="view">
+            <div id="teleop-empty" class="empty-state">Select a robot from the station tab to begin streaming.</div>
+            <div id="teleop-pane" hidden>
+              <!-- full-width video with HUD overlay -->
+              <div class="video-wrapper" id="video-wrapper">
+                <video id="robot-video" autoplay playsinline controls controlsList="nofullscreen"></video>
+                <span id="aim-reticle" aria-hidden="true" hidden>+</span>
+                <div class="video-controls-top-left">
+                  <button id="video-back-btn" class="ghost" type="button" aria-label="Exit stream">←</button>
+                  <output id="waypoint-result" aria-live="polite"></output>
+                </div>
+                <div class="video-controls-top-right">
+                  <div class="top-right-buttons">
+                    <button id="take-controls" class="ghost" type="button" hidden>Drive</button>
+                    <details id="split-controls" hidden><summary>Separate controls</summary>
+                      <button id="driver-action" type="button">Drive only</button>
+                      <button id="camera-action" type="button">Camera only</button>
+                    </details>
+                    <span id="other-controls" role="status" hidden></span>
+                    <button id="mic-toggle-btn" class="ghost mic-btn muted" type="button" title="Voice to other streamers">🎤</button>
+                    <button id="robot-mic-btn" class="ghost mic-btn speaker-vote vote-none" type="button" title="Voice to robot speaker" hidden>🔊</button>
+                    <button id="teleop-broadcast-btn" class="ghost" type="button" title="Broadcast this bot viewpoint to Twitch / RTMP / Discord">📡</button>
+                    <button id="video-fullscreen-btn" class="ghost" type="button" aria-label="Toggle fullscreen">⤢</button>
+                  </div>
+                  <!-- Capability widgets, rendered from declared manifests by
+                       type shape (slider for ranged floats, toggle for bools).
+                       Empty until the robot's capabilities arrive. -->
+                  <div class="cap-widgets" id="cap-widgets"></div>
+                  <!-- Custom icon UI controls wired in the Lobby Editor's visual patchbay -->
+                  <div class="cap-widgets" id="hud-custom-ui-controls"></div>
+                  <div class="hud-minimap" id="hud-minimap" hidden title="Click or press M to expand">
+                    <canvas id="minimap-canvas" width="150" height="150"></canvas>
+                    <button id="minimap-expand-btn" class="minimap-expand-btn" type="button" aria-label="Expand map (M)" title="Expand map (M)">⤢</button>
+                  </div>
+                </div>
+                <button class="mobile-exit-btn" id="mobile-exit-btn" type="button">✕ Exit</button>
+                <div class="touch-joystick-zone left" id="joystick-zone-left">
+                  <div class="joystick-indicator"></div>
+                  <div class="ghost-joystick" id="ghost-move-joystick">
+                    <div class="ghost-knob" id="ghost-move-knob"></div>
+                  </div>
+                  <span class="joystick-label">Move</span>
+                </div>
+                <div class="touch-joystick-zone right" id="joystick-zone-right">
+                  <div class="joystick-indicator"></div>
+                  <div class="ghost-joystick" id="ghost-camera-joystick">
+                    <div class="ghost-knob" id="ghost-camera-knob"></div>
+                  </div>
+                  <span class="joystick-label">Look</span>
+                </div>
+                <div id="hud-billing-toast" hidden style="position:absolute;top:0.75rem;left:50%;transform:translateX(-50%);z-index:25;padding:0.45rem 0.85rem;border-radius:999px;background:rgba(15,23,42,0.92);border:1px solid rgba(245,158,11,0.65);color:#fde68a;font-size:0.82rem;font-weight:600;box-shadow:0 4px 16px rgba(0,0,0,0.45);pointer-events:auto;white-space:nowrap;"></div>
+                <div class="hud-overlay">
+                  <div class="hud-left-column">
+                    <div class="hud-panel hud-robot-name" id="hud-robot-name">
+                      <strong>Robot</strong>
+                    </div>
+                    <div class="hud-panel" id="hud-billing-timer" hidden style="display:none;flex-direction:column;gap:0.25rem;pointer-events:auto;">
+                      <div style="display:flex;align-items:center;gap:0.35rem;">
+                        <strong id="hud-billing-countdown" style="font-variant-numeric:tabular-nums;">--:--</strong>
+                        <span id="hud-billing-auto-badge" hidden style="font-size:0.62rem;padding:0.05rem 0.3rem;border-radius:999px;background:rgba(34,197,94,0.22);color:#86efac;border:1px solid rgba(34,197,94,0.45);">AUTO</span>
+                      </div>
+                      <div id="hud-billing-metrics" hidden style="font-size:0.68rem;color:#cbd5e1;line-height:1.25;"></div>
+                      <button id="hud-billing-extend-btn" type="button" class="secondary" style="padding:0.18rem 0.45rem;font-size:0.7rem;">+5m Extend</button>
+                    </div>
+                    <div class="hud-panel">
+                      <strong id="linear-speed-value">0.00</strong>
+                    </div>
+                    <div class="hud-panel">
+                      <strong id="angular-speed-value">0.00</strong>
+                    </div>
+                    <div class="hud-panel">
+                      <strong id="front-distance-value">--</strong>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <!-- hidden elements for compatibility -->
+              <p id="active-robot-label" hidden></p>
+              <p id="video-meta" hidden></p>
+              <input type="range" id="mic-volume" hidden min="0" max="100" value="80">
+              <pre id="telemetry" hidden></pre>
+            </div>
+          </div>
+        </div>
+
+        <div id="view-lobby-manage" class="view">
+          <button id="manage-back-btn" class="ghost" title="Back">←</button>
+          <h2 id="manage-title">Create station</h2>
+          <section id="desktop-host" hidden>
+            <select id="host-activity" aria-label="Host activity"><option value="raycast">Map Studio</option><option value="dom">Yahtzee</option><option value="ros">ROS 2</option><option value="screen">Screen or window sharing</option></select>
+            <button id="host-toggle" type="button">Start hosting</button> <span id="host-status" role="status"></span>
+          </section>
+          <button id="start-phone-guide" type="button" hidden>Host guided camera</button>
+          <details id="workflow-editor" hidden>
+            <summary>Capability workflow</summary>
+            <form id="workflow-publish">
+              <p>Publishing pins this version to the station. <a id="workflow-example" download="relay-practice.json">Download example bundle</a></p>
+              <label>Workflow bundle <input type="file" name="bundle" accept=".json,application/json" required></label>
+              <button type="submit">Publish workflow</button>
+            </form>
+            <output id="workflow-publication" aria-live="polite"></output>
+          </details>
+          <form id="robot-equipment" hidden>
+            <label>Rover <select name="rover" required></select></label>
+            <label>Room camera <select name="camera"></select></label>
+            <button type="submit">Save equipment</button>
+            <button type="button" id="preview-room">Preview camera</button>
+            <output></output>
+            <video id="room-preview" autoplay muted playsinline controls hidden></video>
+          </form>
+          <div class="manage-columns">
+          <form id="lobby-form">
+            <label for="lobby-name">Name</label>
+            <input id="lobby-name" required placeholder="Arena Prime">
+            <label for="lobby-desc">Description</label>
+            <textarea id="lobby-desc" placeholder="What makes this station special?"></textarea>
+            <label for="lobby-visibility">Visibility</label>
+            <select id="lobby-visibility">
+              <option value="public">Public</option>
+              <option value="private">Private</option>
+            </select>
+            <label for="lobby-style">Hosting</label>
+            <select id="lobby-style">
+              <option value="remote">Remote host</option>
+              <option value="robot">Robot station</option>
+              <option value="website">Website</option>
+              <option value="server_raycast">Server-rendered map · Membership</option>
+            </select>
+            <div id="website-fields" hidden><label for="website-url">Website URL</label><input id="website-url" placeholder="https://example.com/game" autocomplete="off">
+              <label><input type="checkbox" id="website-embed"> Show inside station</label>
+              <details><summary>Game sign-in</summary><label for="website-callback">OAuth callback URL</label><input id="website-callback" type="url"><small id="website-client-id"></small></details>
+            </div>
+            <label id="spawn-toggle-row" style="display:none;align-items:center;gap:0.5rem;margin-top:0.5rem;">
+              <input type="checkbox" id="lobby-allow-spawn">
+              Allow players to spawn (enables the "Add Player" request)
+            </label>
+            <div class="key-row" id="key-row" hidden>
+              <div>
+                <label>Access key</label>
+                <code id="lobby-key">---</code>
+              </div>
+              <button type="button" id="copy-key-btn" class="secondary">Copy</button>
+            </div>
+            <div class="lobby-actions">
+              <button type="submit" id="create-lobby-btn">Create station</button>
+              <button type="button" id="delete-lobby-btn" class="secondary">Delete station</button>
+            </div>
+            <p id="lobby-message" class="hint"></p>
+          </form>
+
+          <details id="booking-editor" class="telemetry-panel" hidden>
+            <summary>Public booking page</summary>
+            <form id="booking-settings">
+              <label><input type="checkbox" name="enabled"> Publish booking page</label>
+              <label>Location<input name="location" maxlength="180" placeholder="Venue or site name"></label>
+              <label>Robot<select name="robot"></select></label>
+              <label>Station time zone<input name="timezone" placeholder="America/Los_Angeles"></label>
+              <div class="form-row"><label>Opening hour (0–23)<input name="opens" type="number" min="0" max="23" required></label>
+              <label>Closing hour (1–24)<input name="closes" type="number" min="1" max="24" required></label></div>
+              <label>Live preview URL (optional)<input name="preview" type="url" placeholder="https://…"></label>
+              <small>Use a browser-playable video stream. Leave blank for a booking-only page.</small>
+              <button type="submit">Save booking page</button>
+              <a id="public-booking-link" target="_blank" rel="noopener" hidden>Open public booking page</a>
+              <span role="status" id="booking-message"></span>
+            </form>
+          </details>
+
+          <section id="bot-management" class="telemetry-panel">
+            <h3 style="margin-top:0;">Robots in station</h3>
+            <div id="manage-robot-list" class="robot-grid"></div>
+            <h4>Add / edit robot</h4>
+            <form id="bot-form">
+              <div class="form-row">
+                <div>
+                  <label for="bot-name">Display name</label>
+                  <input id="bot-name" required placeholder="Arena Bot">
+                </div>
+                <div>
+                  <label for="bot-namespace">Namespace</label>
+                  <input id="bot-namespace" required placeholder="bot_alpha">
+                </div>
+              </div>
+              <label for="bot-desc">Description</label>
+              <textarea id="bot-desc" placeholder="Optional summary"></textarea>
+              <!-- Volume/mute moved to the live robot view: they are capability
+                   widgets (bot:<ns>/audio/*) rendered from manifests, not bot
+                   metadata. See renderCapWidgets(). -->
+              <div class="lobby-actions">
+                <button type="submit" id="save-bot-btn">Save robot</button>
+                <button type="button" id="cancel-bot-edit" class="secondary">Cancel edit</button>
+              </div>
+              <p id="bot-message" class="hint"></p>
+            </form>
+          </section>
+
+          </div>
+          <section id="lobby-members" hidden class="telemetry-panel">
+            <h3>Station roles</h3>
+            <form id="lobby-member-form">
+              <label for="member-account">Account email or username</label>
+              <input id="member-account" required>
+              <label for="member-role">Role</label>
+              <select id="member-role"><option value="viewer">Viewer</option><option value="pilot">Pilot</option><option value="editor">Editor</option></select>
+              <button type="submit">Assign role</button>
+            </form>
+            <div id="member-list"></div><p id="member-message" role="status"></p>
+          </section>
+          <form id="guest-access-form" class="telemetry-panel" hidden>
+            <label for="guest-access-mode">Station access</label>
+            <select id="guest-access-mode"><option value="private">Private</option><option value="public">Public · guests welcome</option><option value="password">Public · password required</option></select>
+            <label id="guest-password-label" hidden>Guest password<input id="guest-access-password" type="password" autocomplete="new-password" maxlength="128" placeholder="Enter or replace password"></label>
+            <button>Save access</button><button id="guest-invite-copy" type="button" class="secondary" hidden>Copy guest invite</button>
+            <span id="guest-access-msg" role="status"></span>
+          </form>
+          <form id="station-rules" hidden><label>Game roles to fill (one per line)<textarea id="station-play-roles" rows="2"></textarea></label><details><summary>Suggested seats</summary><div id="seat-group-list"></div><button type="button" id="add-seat-group">Add seat</button></details>
+            <fieldset><legend>Required across the car</legend></fieldset><button type="submit" class="secondary">Save entry requirements</button><span id="rule-status" role="status"></span></form>
+          <div id="lobby-management-settings" hidden>
             <!-- Published Lobby Capabilities (delivery, inspection, fpv_exploration, etc.) -->
             <div id="lobby-services-panel">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;margin-bottom:0.5rem;">
                 <strong style="font-size:0.95rem;">Published Capabilities</strong>
-                <button id="toggle-publish-service-btn" class="secondary" type="button" hidden style="padding:0.25rem 0.65rem;font-size:0.8rem;">+ Publish Capability</button>
+                <button id="toggle-publish-service-btn" class="secondary" type="button" style="padding:0.25rem 0.65rem;font-size:0.8rem;">+ Publish Capability</button>
               </div>
               <form id="publish-service-form" hidden style="margin-bottom:0.75rem;padding:0.75rem;border-radius:8px;background:rgba(30,41,59,0.65);border:1px solid rgba(148,163,184,0.2);display:grid;gap:0.5rem;">
                 <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:0.5rem;">
@@ -321,6 +625,7 @@
                     <input id="svc-tz" type="text" value="UTC" placeholder="America/Los_Angeles">
                   </div>
                 </div>
+                <fieldset id="svc-audience"><legend>Visible to</legend></fieldset>
                 <div>
                   <label for="svc-desc" style="font-size:0.75rem;">Description</label>
                   <input id="svc-desc" type="text" placeholder="Optional details about equipment or limits">
@@ -425,216 +730,6 @@
                 <div id="billing-recent-sessions" style="margin-top:0.25rem;"></div>
               </div>
             </div>
-            <!-- Stripe Session Checkout Modal -->
-            <div id="billing-checkout-modal" hidden style="position:fixed;inset:0;z-index:1200;background:rgba(2,6,23,0.75);display:none;align-items:center;justify-content:center;padding:1rem;">
-              <div class="arena-dialog" style="width:100%;max-width:440px;display:grid;gap:0.75rem;">
-                <div style="display:flex;justify-content:space-between;align-items:center;">
-                  <strong style="font-size:1.05rem;">Start Paid Robot Session</strong>
-                  <button id="billing-checkout-close-btn" type="button" class="ghost" style="padding:0.2rem 0.5rem;">✕</button>
-                </div>
-                <p id="billing-checkout-subtitle" class="hint" style="margin:0;"></p>
-                <div id="billing-checkout-approval-note" hidden style="padding:0.5rem 0.65rem;border-radius:6px;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.35);font-size:0.78rem;color:#fde68a;">
-                  Owner approval required — your card will be authorized (held) via Stripe and only captured once the lobby owner approves your reservation.
-                </div>
-                <div id="billing-checkout-avail-box" style="padding:0.45rem 0.6rem;border-radius:6px;background:rgba(30,41,59,0.55);border:1px solid rgba(148,163,184,0.18);font-size:0.78rem;"></div>
-                <div id="billing-checkout-mode-tabs" style="display:flex;gap:0.4rem;">
-                  <button type="button" id="billing-tab-ondemand" class="active" style="flex:1;padding:0.35rem 0.5rem;font-size:0.8rem;">On-Demand (Subscribers)</button>
-                  <button type="button" id="billing-tab-reserved" class="secondary" style="flex:1;padding:0.35rem 0.5rem;font-size:0.8rem;">Pre-Paid Reservation</button>
-                </div>
-                <div id="billing-checkout-sub-banner" hidden style="padding:0.65rem 0.75rem;border-radius:8px;background:rgba(59,130,246,0.12);border:1px solid rgba(59,130,246,0.4);display:none;justify-content:space-between;align-items:center;gap:0.6rem;flex-wrap:wrap;font-size:0.8rem;">
-                  <div>
-                    <strong>On-Demand Membership required</strong>
-                    <div class="hint" style="font-size:0.74rem;">Subscribe ($20/mo — includes $20/mo credits) for instant on-demand sessions, or switch to <strong>Pre-Paid Reservation</strong> to pay individually on Stripe.</div>
-                  </div>
-                  <button id="billing-checkout-subscribe-btn" type="button" style="padding:0.35rem 0.7rem;font-size:0.78rem;white-space:nowrap;">Subscribe ($20/mo)</button>
-                </div>
-                <div id="billing-checkout-schedule-wrap" hidden>
-                  <label for="billing-checkout-start" style="font-size:0.78rem;">Reservation Start Time (local)</label>
-                  <input id="billing-checkout-start" type="datetime-local" style="margin:0;">
-                </div>
-                <div>
-                  <label for="billing-checkout-minutes" style="font-size:0.78rem;">Pre-pay Duration (minutes)</label>
-                  <div style="display:flex;gap:0.4rem;align-items:center;">
-                    <input id="billing-checkout-minutes" type="number" min="1" max="1440" value="15" style="width:90px;margin:0;">
-                    <button type="button" class="ghost billing-dur-preset" data-mins="5" style="padding:0.25rem 0.5rem;font-size:0.78rem;">5m</button>
-                    <button type="button" class="ghost billing-dur-preset" data-mins="15" style="padding:0.25rem 0.5rem;font-size:0.78rem;">15m</button>
-                    <button type="button" class="ghost billing-dur-preset" data-mins="30" style="padding:0.25rem 0.5rem;font-size:0.78rem;">30m</button>
-                    <button type="button" class="ghost billing-dur-preset" data-mins="60" style="padding:0.25rem 0.5rem;font-size:0.78rem;">60m</button>
-                  </div>
-                </div>
-                <div id="billing-checkout-quote-box" style="padding:0.7rem;border-radius:8px;background:rgba(30,41,59,0.7);border:1px solid rgba(148,163,184,0.2);font-size:0.85rem;"></div>
-                <div style="display:grid;gap:0.35rem;">
-                  <div style="display:flex;justify-content:space-between;align-items:center;">
-                    <label style="font-size:0.78rem;margin:0;">Payment Method</label>
-                    <button id="billing-checkout-open-wallet-btn" type="button" class="ghost" style="padding:0.1rem 0.45rem;font-size:0.74rem;">+ Add Funds / Wallet</button>
-                  </div>
-                  <div style="display:flex;gap:0.4rem;">
-                    <button type="button" id="billing-pay-src-wallet" class="secondary" style="flex:1;padding:0.4rem 0.5rem;font-size:0.8rem;">💳 Wallet (<span id="billing-checkout-wallet-avail">$0.00</span>)</button>
-                    <button type="button" id="billing-pay-src-stripe" class="active" style="flex:1;padding:0.4rem 0.5rem;font-size:0.8rem;">Stripe Card</button>
-                  </div>
-                  <span id="billing-checkout-wallet-hint" class="hint" style="font-size:0.74rem;" hidden></span>
-                </div>
-                <span id="billing-checkout-msg" class="hint" style="font-size:0.8rem;"></span>
-                <div style="display:flex;justify-content:flex-end;gap:0.5rem;">
-                  <button id="billing-checkout-cancel-btn" type="button" class="ghost">Cancel</button>
-                  <button id="billing-checkout-pay-btn" type="button">Pay with Stripe</button>
-                </div>
-              </div>
-            </div>
-            </div>
-            <!-- Lobby chat panel -->
-            <div id="lobby-chat" class="chat-panel">
-              <div class="chat-header">Chat</div>
-              <div id="chat-messages" class="chat-messages"></div>
-              <form id="chat-form" class="chat-input-row">
-                <input type="text" id="chat-input" placeholder="Type a message..." maxlength="2000" autocomplete="off">
-                <button type="submit" id="chat-send-btn">Send</button>
-              </form>
-            </div>
-          </div>
-          <div data-panel="teleop" class="view">
-            <div id="teleop-empty" class="empty-state">Select a robot from the lobby tab to begin streaming.</div>
-            <div id="teleop-pane" hidden>
-              <!-- full-width video with HUD overlay -->
-              <div class="video-wrapper" id="video-wrapper">
-                <video id="robot-video" autoplay playsinline controls controlsList="nofullscreen"></video>
-                <div class="video-controls-top-left">
-                  <button id="video-back-btn" class="ghost" type="button" aria-label="Exit stream">←</button>
-                </div>
-                <div class="video-controls-top-right">
-                  <div class="top-right-buttons">
-                    <button id="mic-toggle-btn" class="ghost mic-btn muted" type="button" title="Voice to other streamers">🎤</button>
-                    <button id="robot-mic-btn" class="ghost mic-btn speaker-vote vote-none" type="button" title="Voice to robot speaker" hidden>🔊</button>
-                    <button id="teleop-broadcast-btn" class="ghost" type="button" title="Broadcast this bot viewpoint to Twitch / RTMP / Discord">📡</button>
-                    <button id="video-fullscreen-btn" class="ghost" type="button" aria-label="Toggle fullscreen">⤢</button>
-                  </div>
-                  <!-- Capability widgets, rendered from declared manifests by
-                       type shape (slider for ranged floats, toggle for bools).
-                       Empty until the robot's capabilities arrive. -->
-                  <div class="cap-widgets" id="cap-widgets"></div>
-                  <!-- Custom icon UI controls wired in the Lobby Editor's visual patchbay -->
-                  <div class="cap-widgets" id="hud-custom-ui-controls"></div>
-                  <div class="hud-minimap" id="hud-minimap" title="Click or press M to expand">
-                    <canvas id="minimap-canvas" width="150" height="150"></canvas>
-                    <button id="minimap-expand-btn" class="minimap-expand-btn" type="button" aria-label="Expand map (M)" title="Expand map (M)">⤢</button>
-                  </div>
-                </div>
-                <button class="mobile-exit-btn" id="mobile-exit-btn" type="button">✕ Exit</button>
-                <div class="touch-joystick-zone left" id="joystick-zone-left">
-                  <div class="joystick-indicator"></div>
-                  <div class="ghost-joystick" id="ghost-move-joystick">
-                    <div class="ghost-knob" id="ghost-move-knob"></div>
-                  </div>
-                  <span class="joystick-label">Move</span>
-                </div>
-                <div class="touch-joystick-zone right" id="joystick-zone-right">
-                  <div class="joystick-indicator"></div>
-                  <div class="ghost-joystick" id="ghost-camera-joystick">
-                    <div class="ghost-knob" id="ghost-camera-knob"></div>
-                  </div>
-                  <span class="joystick-label">Look</span>
-                </div>
-                <div id="hud-billing-toast" hidden style="position:absolute;top:0.75rem;left:50%;transform:translateX(-50%);z-index:25;padding:0.45rem 0.85rem;border-radius:999px;background:rgba(15,23,42,0.92);border:1px solid rgba(245,158,11,0.65);color:#fde68a;font-size:0.82rem;font-weight:600;box-shadow:0 4px 16px rgba(0,0,0,0.45);pointer-events:auto;white-space:nowrap;"></div>
-                <div class="hud-overlay">
-                  <div class="hud-left-column">
-                    <div class="hud-panel hud-robot-name" id="hud-robot-name">
-                      <strong>Robot</strong>
-                    </div>
-                    <div class="hud-panel" id="hud-billing-timer" hidden style="display:none;flex-direction:column;gap:0.25rem;pointer-events:auto;">
-                      <div style="display:flex;align-items:center;gap:0.35rem;">
-                        <strong id="hud-billing-countdown" style="font-variant-numeric:tabular-nums;">--:--</strong>
-                        <span id="hud-billing-auto-badge" hidden style="font-size:0.62rem;padding:0.05rem 0.3rem;border-radius:999px;background:rgba(34,197,94,0.22);color:#86efac;border:1px solid rgba(34,197,94,0.45);">AUTO</span>
-                      </div>
-                      <div id="hud-billing-metrics" hidden style="font-size:0.68rem;color:#cbd5e1;line-height:1.25;"></div>
-                      <button id="hud-billing-extend-btn" type="button" class="secondary" style="padding:0.18rem 0.45rem;font-size:0.7rem;">+5m Extend</button>
-                    </div>
-                    <div class="hud-panel">
-                      <strong id="linear-speed-value">0.00</strong>
-                    </div>
-                    <div class="hud-panel">
-                      <strong id="angular-speed-value">0.00</strong>
-                    </div>
-                    <div class="hud-panel">
-                      <strong id="front-distance-value">--</strong>
-                    </div>
-                  </div>
-                </div>
-              </div>
-              <!-- hidden elements for compatibility -->
-              <p id="active-robot-label" hidden></p>
-              <p id="video-meta" hidden></p>
-              <input type="range" id="mic-volume" hidden min="0" max="100" value="80">
-              <pre id="telemetry" hidden></pre>
-            </div>
-          </div>
-        </div>
-
-        <div id="view-lobby-manage" class="view">
-          <button id="manage-back-btn" class="ghost" title="Back">←</button>
-          <h2 id="manage-title">Create lobby</h2>
-          <div class="manage-columns">
-          <form id="lobby-form">
-            <label for="lobby-name">Name</label>
-            <input id="lobby-name" required placeholder="Arena Prime">
-            <label for="lobby-desc">Description</label>
-            <textarea id="lobby-desc" placeholder="What makes this lobby special?"></textarea>
-            <label for="lobby-visibility">Visibility</label>
-            <select id="lobby-visibility">
-              <option value="public">Public</option>
-              <option value="private">Private</option>
-            </select>
-            <label for="lobby-style">Style</label>
-            <select id="lobby-style">
-              <option value="remote">Remote (external robots)</option>
-              <option value="raycast">Raycast (first-person world)</option>
-              <option value="dom" disabled>DOM (coming soon)</option>
-            </select>
-            <label id="spawn-toggle-row" style="display:none;align-items:center;gap:0.5rem;margin-top:0.5rem;">
-              <input type="checkbox" id="lobby-allow-spawn">
-              Allow players to spawn (enables the "Add Player" request)
-            </label>
-            <div class="key-row" id="key-row" hidden>
-              <div>
-                <label>Access key</label>
-                <code id="lobby-key">---</code>
-              </div>
-              <button type="button" id="copy-key-btn" class="secondary">Copy</button>
-            </div>
-            <div class="lobby-actions">
-              <button type="submit" id="create-lobby-btn">Create lobby</button>
-              <button type="button" id="delete-lobby-btn" class="secondary">Delete lobby</button>
-            </div>
-            <p id="lobby-message" class="hint"></p>
-          </form>
-
-          <section id="bot-management" class="telemetry-panel">
-            <h3 style="margin-top:0;">Robots in lobby</h3>
-            <div id="manage-robot-list" class="robot-grid"></div>
-            <h4>Add / edit robot</h4>
-            <form id="bot-form">
-              <div class="form-row">
-                <div>
-                  <label for="bot-name">Display name</label>
-                  <input id="bot-name" required placeholder="Arena Bot">
-                </div>
-                <div>
-                  <label for="bot-namespace">Namespace</label>
-                  <input id="bot-namespace" required placeholder="bot_alpha">
-                </div>
-              </div>
-              <label for="bot-desc">Description</label>
-              <textarea id="bot-desc" placeholder="Optional summary"></textarea>
-              <!-- Volume/mute moved to the live robot view: they are capability
-                   widgets (bot:<ns>/audio/*) rendered from manifests, not bot
-                   metadata. See renderCapWidgets(). -->
-              <div class="lobby-actions">
-                <button type="submit" id="save-bot-btn">Save robot</button>
-                <button type="button" id="cancel-bot-edit" class="secondary">Cancel edit</button>
-              </div>
-              <p id="bot-message" class="hint"></p>
-            </form>
-          </section>
-
           </div>
           <section id="lobby-media-graph-section" class="telemetry-panel" hidden style="margin-top:1rem;">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.45rem;">
@@ -651,6 +746,33 @@
       </section>
     </main>
 
+    <dialog id="phone-guide">
+      <h2>Guided camera</h2><p id="guide-status" role="status"></p>
+      <video id="guide-preview" muted autoplay playsinline></video>
+      <p id="guide-cue" aria-live="polite">Stand by</p>
+      <label>Receive cues from <select id="guide-pilot"><option value="">Nobody</option></select></label>
+      <details id="guide-walk"><summary>Waypoint tasks</summary>
+        <label>Station map <input type="file" id="guide-map-file" accept=".json,application/json"></label>
+        <button id="guide-refresh" type="button">Refresh tasks</button>
+        <label>Task <select id="guide-task"></select></label><button id="guide-accept" type="button">Accept or resume</button> <button id="guide-check" type="button">Check destination marker</button>
+        <div id="guide-localize" hidden><label>Current landmark <select id="guide-position" disabled></select></label>
+          <label>Facing <select id="guide-heading"><option value="0">North</option><option value="45">Northeast</option><option value="90">East</option><option value="135">Southeast</option><option value="180">South</option><option value="225">Southwest</option><option value="270">West</option><option value="315">Northwest</option></select></label>
+          <button id="guide-observe" type="button">Confirm heading</button>
+          <button id="guide-blocked" type="button">Link blocked here</button><button id="guide-pause" type="button">Pause task</button>
+        </div><p id="guide-progress" role="status"></p></details>
+      <button id="guide-end" type="button">Stop sharing</button>
+    </dialog>
+    <dialog id="table-room">
+      <header><button id="table-exit" type="button" aria-label="Leave station">←</button><strong id="table-title"></strong><button id="table-car" type="button" hidden>My car</button>
+        <button id="table-fullscreen" type="button" aria-label="Toggle fullscreen">⤢</button></header>
+      <p id="table-status" role="status"></p>
+      <form id="table-join" hidden><label>Your name<input id="table-guest-name" required maxlength="40" autocomplete="nickname"></label>
+        <label id="table-guest-password-label" hidden>Station password<input id="table-guest-password" type="password" autocomplete="current-password"></label><button>Join station</button></form>
+      <div id="table-play" hidden><div id="table-board"></div><footer><button id="table-mic" type="button" aria-pressed="false">Mic off</button>
+        <button id="table-rejoin" type="button" class="ghost">Reconnect</button><details><summary>Station chat</summary>
+          <div id="table-chat-log" role="log"></div><form id="table-chat-form"><input id="table-chat-input" aria-label="Chat message" maxlength="1000" placeholder="Message the station"><button>Send</button></form>
+        </details></footer><audio id="table-audio" autoplay></audio></div>
+    </dialog>
     <!-- Wallet, Test Faucet, Top-Up & Subscriptions Modal -->
     <div id="wallet-modal" hidden style="position:fixed;inset:0;z-index:1300;background:rgba(2,6,23,0.78);display:none;align-items:center;justify-content:center;padding:1rem;overflow-y:auto;">
       <div class="arena-dialog" style="width:100%;max-width:620px;max-height:90vh;overflow-y:auto;display:grid;gap:0.9rem;">
@@ -770,8 +892,8 @@
         <!-- Composable Multi-Lobby Media Pipes (Negotiable Cross-Lobby Offers) -->
         <div id="streaming-pipes-section" style="padding:0.85rem;border-radius:10px;background:rgba(30,41,59,0.55);border:1px solid rgba(99,102,241,0.3);display:grid;gap:0.65rem;">
           <div>
-            <strong style="font-size:0.92rem;">🔀 Compose &amp; Pipe Streams Across Lobbies</strong>
-            <div class="hint" style="font-size:0.75rem;">Combine 1–4 bot feeds into one composed stream (`pipe:&lt;id&gt;`). Cross-lobby inputs are metered: offers ≥ the source rate auto-accept (proceeds go to the original streamer); lower offers go to the source lobby's inbox.</div>
+            <strong style="font-size:0.92rem;">🔀 Compose &amp; Pipe Streams Across Stations</strong>
+            <div class="hint" style="font-size:0.75rem;">Combine 1–4 bot feeds into one composed stream (`pipe:&lt;id&gt;`). Cross-station inputs are metered: offers ≥ the source rate auto-accept (proceeds go to the original streamer); lower offers go to the source station's inbox.</div>
           </div>
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:0.5rem;">
             <div>
@@ -795,7 +917,7 @@
           <div id="pipe-inputs-draft-list" style="display:grid;gap:0.35rem;"></div>
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(115px,1fr));gap:0.45rem;align-items:end;padding:0.55rem;border-radius:8px;background:rgba(15,23,42,0.6);">
             <div>
-              <label for="pipe-in-lobby-id" style="font-size:0.72rem;">Source Lobby ID</label>
+              <label for="pipe-in-lobby-id" style="font-size:0.72rem;">Source Station ID</label>
               <input id="pipe-in-lobby-id" type="number" min="1" placeholder="1" style="margin:0;">
             </div>
             <div>
@@ -868,10 +990,20 @@
       </div>
     </div>
 
+      <script type="module">
+        import example from '../../shared/composition/examples/relay-practice.json?url';
+        document.getElementById('workflow-example').href = example;
+      </script>
+      <script type="module" src="./js/phoneGuide.js"></script>
+      <script type="module" src="./js/desktopHost.js"></script>
+      <script type="module" src="./js/websiteStation.js"></script>
+      <script type="module" src="./js/cars.js"></script>
+      <script type="module" src="./js/tableRoom.js"></script>
       <script type="module" src="./js/mediaGraphEditor.js"></script>
       <script type="module" src="./js/streamingModal.js"></script>
       <script>
-      (function() {
+      (async function() {
+        const modulesReady = new Promise(resolve => window.addEventListener('DOMContentLoaded', resolve, {once:true}));
         const apiStatus = document.getElementById('api-status');
         const authForm = document.getElementById('auth-form');
         const authEmailInput = document.getElementById('auth-email');
@@ -942,9 +1074,13 @@
         const lobbyStyleInput = document.getElementById('lobby-style');
         const lobbyAllowSpawnInput = document.getElementById('lobby-allow-spawn');
         const spawnToggleRow = document.getElementById('spawn-toggle-row');
-        const VIRTUAL_GAME_STYLES = ['raycast', 'dom'];
+        const VIRTUAL_GAME_STYLES = ['server_raycast'];
         function isVirtualStyle(style) { return VIRTUAL_GAME_STYLES.includes(style); }
         function updateSpawnToggleVisibility() {
+          const site=lobbyStyleInput.value==='website';
+          document.getElementById('website-fields').hidden=!site;
+          document.getElementById('website-url').required=site;
+          lobbyNameInput.required=!site;
           spawnToggleRow.style.display = isVirtualStyle(lobbyStyleInput.value) ? 'flex' : 'none';
         }
         const lobbyMessage = document.getElementById('lobby-message');
@@ -974,7 +1110,39 @@
           metaValue.includes('VITE_API_BASE_URL');
         const resolvedMeta = isPlaceholder ? '' : metaValue;
         const fallbackApiBase = 'http://localhost:8080/api';
-        const staticApiBase = (resolvedMeta || fallbackApiBase).replace(/\/+$/, '');
+        const desktopConfig=window.stationDesktop;
+        const preferred=localStorage.getItem('studio-environment') || 'dev';
+        window.stationEnvironment=desktopConfig?.developer && Object.hasOwn(desktopConfig.endpoints,preferred) ? preferred:'prod';
+        const gatedMobile = desktopConfig?.mobile && !desktopConfig.developer;
+        const mobilePreference = 'robo1-mobile-environment';
+        let testerId = null;
+        function productionToken() {
+          const key = 'arenaToken:' + desktopConfig.endpoints.prod.replace(/\/+$/, '');
+          return localStorage.getItem(key) || sessionStorage.getItem(key);
+        }
+        async function verifiedTester() {
+          const token = productionToken();
+          if (!token || !desktopConfig.mobileTesterIds.length) return null;
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 6000);
+          try {
+            const base = desktopConfig.endpoints.prod.replace(/(?:\/api)?\/?$/, '');
+            const response = await fetch(base + '/api/billing/wallet', {
+              headers: {Authorization:'Bearer ' + token}, signal:controller.signal, cache:'no-store', redirect:'error'
+            });
+            if (!response.ok) return null;
+            const {wallet} = await response.json();
+            const id = wallet?.user_id;
+            return productionToken() === token && desktopConfig.mobileTesterIds.includes(id) ? id : null;
+          } catch { return null; } finally { clearTimeout(timeout); }
+        }
+        if (gatedMobile && localStorage.getItem(mobilePreference) === 'dev') {
+          testerId = await verifiedTester();
+          if (testerId) window.stationEnvironment = 'dev';
+          else localStorage.removeItem(mobilePreference);
+        }
+        const desktopBase=desktopConfig?.endpoints[window.stationEnvironment];
+        const staticApiBase = (desktopBase || resolvedMeta || fallbackApiBase).replace(/\/+$/, '');
         const DEFAULT_ICE_SERVERS = [
           { urls: 'stun:stun.l.google.com:19302' },
         ];
@@ -1009,11 +1177,29 @@
           menuToggle.setAttribute('aria-expanded', String(state.menuOpen));
         }
 
-        const initialToken = localStorage.getItem('arenaToken') || sessionStorage.getItem('arenaToken') || '';
-        const initialEmail = localStorage.getItem('arenaUserEmail') || sessionStorage.getItem('arenaUserEmail') || '';
+        const authKey=key=>desktopConfig ? key+':'+staticApiBase+(gatedMobile && window.stationEnvironment==='dev' ? ':'+testerId : '') : key;
+        let switchRevision = 0;
+        async function refreshMobileSwitch() {
+          if (!gatedMobile) return;
+          const revision = ++switchRevision;
+          const selector = document.getElementById('desktop-environment');
+          selector.hidden = true;
+          const verified = await verifiedTester();
+          if (revision !== switchRevision) return;
+          if (window.stationEnvironment === 'dev' && verified !== testerId) {
+            localStorage.removeItem(mobilePreference);
+            location.reload();
+            return;
+          }
+          testerId = verified;
+          selector.hidden = !testerId;
+          selector.value = window.stationEnvironment;
+        }
+        const initialToken = localStorage.getItem(authKey('arenaToken')) || sessionStorage.getItem(authKey('arenaToken')) || '';
+        const initialEmail = localStorage.getItem(authKey('arenaUserEmail')) || sessionStorage.getItem(authKey('arenaUserEmail')) || '';
 
         // Pending changes storage for offline editing
-        const PENDING_CHANGES_KEY = 'arenaPendingChanges';
+        const PENDING_CHANGES_KEY = authKey('arenaPendingChanges');
         function loadPendingChanges() {
           try {
             return JSON.parse(localStorage.getItem(PENDING_CHANGES_KEY) || '{}');
@@ -1073,7 +1259,7 @@
                 synced++;
               }
             } catch (err) {
-              console.error(`Failed to sync lobby ${lobbyId}:`, err);
+              console.error(`Failed to sync station ${lobbyId}:`, err);
             }
           }
 
@@ -1228,12 +1414,14 @@
                 }
               } else if (msg.type === 'cap' && typeof msg.message === 'string') {
                 handleCapMessage(msg.message, msg.lobby_id);
+              } else if (msg.type === 'lobby_role_changed' || msg.type === 'lobby_services_changed') {
+                refreshLobbyAccess(msg.lobby_id, msg.type === 'lobby_role_changed').catch(console.warn);
               } else if (msg.type === 'billing_session_event') {
                 if (typeof handleBillingSessionEvent === 'function') {
                   handleBillingSessionEvent(msg);
                 }
               } else if (msg.type === 'pipe_offer_event') {
-                if (state.currentLobby && state.currentLobby.id === msg.lobby_id && typeof loadLobbyPipeOffers === 'function') {
+                if (editingLobby()?.id === msg.lobby_id) {
                   loadLobbyPipeOffers(msg.lobby_id);
                 }
                 if (typeof loadStreamingData === 'function') {
@@ -1271,10 +1459,11 @@
         }
 
         function isLobbyAvailable(lobby) {
-          return Boolean(lobby && (lobby.ros_connected || lobby.is_virtual));
+          return Boolean(lobby && (lobby.game_style==='website' || lobby.ros_connected || lobby.is_virtual));
         }
 
         function lobbyStatusBadge(lobby) {
+          if(lobby.game_style==='website')return {cls:'connected',label:'Website'};
           const rootFact = state.caps[`lobby:${lobby.id}`];
           const rendererFact = state.caps[`lobby:${lobby.id}/sim/renderer`];
           const rendererProv = rendererFact && rendererFact.value && rendererFact.value.provider;
@@ -1390,21 +1579,31 @@
             state.lobbyStatusWs.close();
             state.lobbyStatusWs = null;
           }
+          if(state.authToken && state.authToken!==token){desktopHost?.logout();tableRoom?.leave();}
           state.authToken = token || '';
+          cars?.sync(true);websites?.signin();
           connectLobbyStatusWs();
           state.userEmail = email || '';
           if (!state.authToken) {
             cancelLobbyFetch();
           }
           // Clear both storages first
-          localStorage.removeItem('arenaToken');
-          localStorage.removeItem('arenaUserEmail');
-          sessionStorage.removeItem('arenaToken');
-          sessionStorage.removeItem('arenaUserEmail');
+          localStorage.removeItem(authKey('arenaToken'));
+          localStorage.removeItem(authKey('arenaUserEmail'));
+          sessionStorage.removeItem(authKey('arenaToken'));
+          sessionStorage.removeItem(authKey('arenaUserEmail'));
           if (state.authToken) {
             const storage = remember ? localStorage : sessionStorage;
-            storage.setItem('arenaToken', state.authToken);
-            storage.setItem('arenaUserEmail', state.userEmail);
+            storage.setItem(authKey('arenaToken'), state.authToken);
+            storage.setItem(authKey('arenaUserEmail'), state.userEmail);
+          }
+          if (gatedMobile) {
+            if (!token && window.stationEnvironment === 'dev') {
+              localStorage.removeItem(mobilePreference);
+              location.reload();
+              return;
+            }
+            void refreshMobileSwitch();
           }
           state.offlineLobbies = [];
           state.offlineCollapsed = true;
@@ -1478,7 +1677,7 @@
             state.lobbies = [];
             state.offlineLobbies = [];
             lobbyEmptyEl.hidden = false;
-            lobbyEmptyEl.textContent = 'Sign in to view and create lobbies.';
+            lobbyEmptyEl.textContent = 'Sign in to view and create stations.';
             offlineSection.hidden = true;
             renderLobbies();
             if (isReserveHash && typeof window.applyRouteFromHash === 'function') {
@@ -1491,8 +1690,90 @@
           }
         }
 
+        let guidedStation = null;
+        let previewStation = null;
+        let feedVideo = document.getElementById('station-feed');
+        let feedSession = null;
+        let feedRetry;
+        function syncStationFeed() {
+          const preview = state.view === 'manage' && previewStation && previewStation === state.manageLobby?.id;
+          const id = preview ? previewStation : state.currentLobby?.id;
+          const wanted = preview ? !document.hidden : state.view === 'detail' && state.lobbyTab === 'lobby' && !document.hidden &&
+            state.authToken && (guidedStation===id || state.caps[`lobby:${id}/video/feed`]?.value === true);
+          if (wanted && feedSession?.id === id && feedSession.preview === preview) return;
+          clearTimeout(feedRetry);
+          if (feedSession) {
+            const previous = feedSession;
+            feedSession = null;
+            previous.socket?.close();
+            previous.peer?.close();
+          }
+          feedVideo.srcObject = null;
+          feedVideo.hidden = true;
+          if (!wanted) return;
+          feedVideo = document.getElementById(preview ? 'room-preview' : 'station-feed');
+          const session = feedSession = {id, preview};
+          connectStationFeed(session).catch(() => retryStationFeed(session));
+        }
+
+        function retryStationFeed(session) {
+          if (feedSession !== session) return;
+          session.socket?.close();
+          session.peer?.close();
+          feedVideo.hidden = true;
+          feedVideo.srcObject = null;
+          clearTimeout(feedRetry);
+          feedRetry = setTimeout(() => {
+            if (feedSession === session) {
+              feedSession = null;
+              syncStationFeed();
+            }
+          }, 5000);
+        }
+
+        async function connectStationFeed(session) {
+          const iceServers = await fetchIceServers();
+          if (feedSession !== session) return;
+          const peer = session.peer = new RTCPeerConnection({iceServers});
+          peer.addTransceiver('video', {direction:'recvonly'});
+          peer.ontrack = ({track}) => {
+            if (feedSession === session) {
+              feedVideo.srcObject = new MediaStream([track]);
+              feedVideo.hidden = false;
+            }
+          };
+          peer.onconnectionstatechange = () => {
+            if (peer.connectionState === 'failed') retryStationFeed(session);
+          };
+          await peer.setLocalDescription(await peer.createOffer());
+          if (peer.iceGatheringState !== 'complete') {
+            await new Promise(resolve => {
+              const timer = setTimeout(resolve, 3500);
+              peer.onicegatheringstatechange = () => {
+                if (peer.iceGatheringState === 'complete') { clearTimeout(timer); resolve(); }
+              };
+            });
+          }
+          if (feedSession !== session) return;
+          const socket = session.socket = new WebSocket(`${resolveWsBaseUrl()}/lobbies/${session.id}/feed`);
+          socket.onopen = () => {
+            socket.send(JSON.stringify({type:'authenticate', token:state.authToken}));
+            socket.send(JSON.stringify({sdp:peer.localDescription.sdp}));
+          };
+          socket.onmessage = async ({data}) => {
+            if (feedSession !== session) return;
+            try { await peer.setRemoteDescription(JSON.parse(data)); }
+            catch { retryStationFeed(session); }
+          };
+          socket.onclose = () => retryStationFeed(session);
+        }
+        document.addEventListener('visibilitychange', syncStationFeed);
+        window.addEventListener('pagehide', () => { feedSession?.socket?.close(); });
+
         function showView(view) {
           state.view = view;
+          if (view !== 'manage') previewStation = null;
+          syncStationFeed();
           if (view === 'home' || view === 'lobbies') {
             lastBrowseView = view;
           }
@@ -1506,6 +1787,35 @@
           listView.hidden = view !== 'lobbies';
           detailView.hidden = view !== 'detail';
           manageView.hidden = view !== 'manage';
+          const owner = editingLobby();
+          if(view!=='detail')websites?.clear();
+          desktopHost?.update();
+          document.getElementById("start-phone-guide").hidden=!(view==="manage" && owner?.can_edit_settings && owner.game_style==="remote" && owner.id);
+          if(view==='manage'){tableRoom?.settings(owner).catch(console.warn);cars?.settings(owner).catch(console.warn);}
+          lobbyVisibilityInput.closest('form').querySelector('label[for=lobby-visibility]').hidden=!!owner;
+          lobbyVisibilityInput.hidden=!!owner;
+          document.getElementById('lobby-management-settings').hidden = !owner;
+          document.querySelector('.manage-columns').hidden = Boolean(owner && !owner.is_owner);
+          document.getElementById('lobby-members').hidden = !owner?.is_owner;
+          if (view === 'manage') {
+            managerBilling = null;
+            document.getElementById('publish-service-form').reset();
+            document.getElementById('svc-custom-type-wrap').hidden = true;
+            document.getElementById('billing-editor-msg').textContent = '';
+            document.getElementById('publish-service-form').hidden = true;
+            document.getElementById('lobby-billing-panel').hidden = true;
+            document.getElementById('lobby-billing-editor').hidden = true;
+            document.getElementById('lobby-pipe-offers-inbox').hidden = true;
+            syncLobbyMediaGraphEditor(owner?.is_owner ? owner.id : null);
+            if (owner) {
+              document.getElementById('lobby-services-list').replaceChildren();
+              document.getElementById('member-list').replaceChildren();
+              document.getElementById('member-message').textContent = '';
+              loadEditorServices(owner.id);
+              if (owner.is_owner) loadLobbyMembers(owner.id);
+              loadManagerBilling(owner.id);
+            }
+          }
           if (view !== 'detail') {
             setLobbyTab('lobby');
             teardownTeleop();
@@ -1513,6 +1823,35 @@
           }
         }
 
+        let tableRoom, cars, desktopHost, websites;
+        modulesReady.then(() => {
+          websites=window.installWebsites({request:(path,opts)=>authFetch(apiBase()+path,opts),token:()=>state.authToken});websites.signin();
+          window.installPhoneGuide({api:apiBase,editing:editingLobby,token:()=>state.authToken,wsBase:resolveWsBaseUrl,ice:fetchIceServers});
+          desktopHost=window.installDesktopHost({editing:editingLobby,token:()=>state.authToken});
+          desktopHost.update();
+          if (gatedMobile) {
+            const selector = document.getElementById('desktop-environment');
+            selector.querySelector('[value="local"]').remove();
+            selector.onchange = async () => {
+              const destination = selector.value;
+              selector.disabled = true;
+              if (destination === 'dev' && testerId && await verifiedTester() === testerId)
+                localStorage.setItem(mobilePreference, 'dev');
+              else localStorage.removeItem(mobilePreference);
+              location.reload();
+            };
+            void refreshMobileSwitch();
+          }
+          cars=window.installCars({wsBase:resolveWsBaseUrl,request:(path,opts)=>authFetch(apiBase()+path,opts),token:()=>state.authToken,
+            async go(id){if(document.getElementById("phone-guide").open)return;const station=await openLobbyDetail(id);if(cars.ready(id) && station?.studio_presentation)tableRoom.play(station,station.studio_presentation==='map');else tableRoom?.leave();}, editing:editingLobby,refreshStations:()=>{if(!document.getElementById('lobby-search-input').closest('[hidden]'))fetchLobbies();},
+            search(route){tableRoom?.leave();history.replaceState(null,"","#"+route);window.applyRouteFromHash();}});
+          tableRoom=window.installTableRoom({api:apiBase, token:()=>state.authToken, editing:editingLobby, copy:copyText, ice:fetchIceServers, watchGuide(id){guidedStation=id;syncStationFeed();}, device:()=>cars?.deviceId});
+          document.getElementById('enter-table').onclick=()=>{
+            if(cars.at(state.currentLobby.id)){if(cars.ready(state.currentLobby.id))tableRoom.play(state.currentLobby);}
+            else cars.choose(state.currentLobby.id).catch(e=>alert(e.message));
+          };
+          document.getElementById('table-car').onclick=()=>document.getElementById('car-open').click();
+        });
         const lobbyFilters = {
           q: '',
           serviceTypes: new Set(),
@@ -1597,14 +1936,14 @@
           if (lobbyFilters.pricing) parts.push(lobbyFilters.pricing === 'free' ? 'free only' : 'paid only');
           if (lobbyFilters.bookingMode) parts.push(`mode: ${lobbyFilters.bookingMode}`);
           if (lobbyFilters.availableNow) parts.push('available now');
-          txt.textContent = `Showing ${total} matching lobb${total === 1 ? 'y' : 'ies'} (${parts.join(' • ')})`;
+          txt.textContent = `Showing ${total} matching station${total === 1 ? '' : 's'} (${parts.join(' • ')})`;
         }
 
         async function fetchLobbies() {
           if (!state.authToken) {
             cancelLobbyFetch();
             lobbyEmptyEl.hidden = false;
-            lobbyEmptyEl.textContent = 'Sign in to view and create lobbies.';
+            lobbyEmptyEl.textContent = 'Sign in to view and create stations.';
             lobbyListEl.innerHTML = '';
             return;
           }
@@ -1617,7 +1956,7 @@
               signal: lobbyFetchController.signal,
             });
             if (resp.status === 401) return;
-            if (!resp.ok) throw new Error('Failed to load lobbies');
+            if (!resp.ok) throw new Error('Failed to load stations');
             const data = await resp.json();
             const items = Array.isArray(data.items) ? data.items : [];
             // Split lobbies: online external hosts AND API-hosted virtual lobbies are playable
@@ -1633,12 +1972,12 @@
             if (err && err.name === 'AbortError') {
               return;
             }
-            console.error('Failed to load lobbies', err);
+            console.error('Failed to load stations', err);
             state.lobbies = [];
             state.offlineLobbies = [];
             renderLobbies();
             lobbyEmptyEl.hidden = false;
-            lobbyEmptyEl.textContent = 'Failed to load lobbies.';
+            lobbyEmptyEl.textContent = 'Failed to load stations.';
           } finally {
             lobbyFetchController = null;
           }
@@ -1650,7 +1989,7 @@
           updateLobbyFilterSummary();
           if (!authed) {
             lobbyEmptyEl.hidden = false;
-            lobbyEmptyEl.textContent = 'Sign in to view and create lobbies.';
+            lobbyEmptyEl.textContent = 'Sign in to view and create stations.';
             updateOfflineSection();
             return;
           }
@@ -1661,12 +2000,12 @@
             lobbyEmptyEl.hidden = false;
             if (hasActiveLobbyFilters()) {
               lobbyEmptyEl.textContent = state.offlineLobbies.length
-                ? 'No online lobbies match these filters (see offline matches below).'
-                : 'No lobbies match your search and capability filters.';
+                ? 'No online stations match these filters (see offline matches below).'
+                : 'No stations match your search and capability filters.';
             } else {
               lobbyEmptyEl.textContent = state.offlineLobbies.length
                 ? 'No online lobbies. Expand below to view offline lobbies.'
-                : 'No lobbies yet. Create one to get started.';
+                : 'No stations yet. Create one to get started.';
             }
           }
           updateOfflineSection();
@@ -1746,20 +2085,31 @@
             if (options.offline) {
               const offlineNote = document.createElement('p');
               offlineNote.className = 'hint';
-              offlineNote.textContent = 'Offline copy — reconnect to interact.';
+              offlineNote.textContent = 'Waiting for a host.';
               card.appendChild(offlineNote);
             }
             const actions = document.createElement('div');
             actions.className = 'lobby-actions';
             const enterBtn = document.createElement('button');
-            enterBtn.textContent = options.offline ? 'Offline' : 'Enter';
+            enterBtn.textContent = options.offline ? 'Offline' : cars?.group() ? 'Suggest station' : 'Enter';
             if (options.offline) {
               enterBtn.disabled = true;
-              enterBtn.title = 'Reconnect to open this lobby.';
+              enterBtn.title = 'Connect a host to open this station.';
             } else {
-              enterBtn.addEventListener('click', () => openLobbyDetail(lobby.id));
+              const blocked=lobby.car_access?.allowed===false;
+              const prepare = blocked && (lobby.car_access?.open_groups?.length || lobby.car_access?.missing_devices?.length);
+              enterBtn.disabled=blocked && !prepare;
+              if(prepare){enterBtn.textContent='Set up car';enterBtn.onclick=()=>cars.prepare(lobby.id);}
+              if(blocked){const why=document.createElement('span');why.className='hint';why.textContent=lobby.car_access.reason;actions.append(why);}
+              else enterBtn.addEventListener('click', async ()=>{
+                try{await cars.choose(lobby.id);}catch(e){enterBtn.title=e.message;alert(e.message);fetchLobbies();}
+              });
             }
             actions.appendChild(enterBtn);
+            if ((options.offline || lobby.car_access?.allowed===false) && lobby.car_access?.can_manage) {
+              const edit=document.createElement('button');edit.type='button';edit.className='secondary';edit.textContent='Edit station';
+              edit.onclick=()=>openManageLobby(lobby.id);actions.append(edit);
+            }
             card.appendChild(actions);
             container.appendChild(card);
           });
@@ -1774,7 +2124,7 @@
             offlineListEl.innerHTML = '';
             return;
           }
-          offlineToggleLabel.textContent = state.offlineCollapsed ? 'Show offline lobbies' : 'Hide offline lobbies';
+          offlineToggleLabel.textContent = state.offlineCollapsed ? 'Show offline stations' : 'Hide offline stations';
           offlineToggleBtn.setAttribute('aria-expanded', String(!state.offlineCollapsed));
           offlineListEl.hidden = state.offlineCollapsed;
           if (state.offlineCollapsed) {
@@ -1791,17 +2141,33 @@
             if (resp.status === 401) return;
             if (!resp.ok) throw new Error(await resp.text());
             const data = await resp.json();
+            if(data.car_access?.allowed===false){state.currentLobby=null;showView('lobbies');return;}
+            const keepTeleop = state.currentLobby?.id === data.id && state.activeRobot && state.lobbyTab === 'teleop';
             state.currentLobby = data;
             showView('detail');
-            setLobbyTab('lobby');
+            setLobbyTab(keepTeleop ? 'teleop' : 'lobby');
             renderLobbyDetail();
             // Subscribe to lobby-scoped capabilities (e.g. lobby:<id>/player/spawn)
             subscribeLobbyCaps(lobbyId);
             // Initialize chat for this lobby
             initLobbyChat(lobbyId);
+            return data;
           } catch (err) {
             console.error(err);
           }
+        }
+
+        function renderVisibleServices(lobby) {
+          const capabilities = document.getElementById('detail-capabilities');
+          capabilities.replaceChildren();
+          for (const svc of lobby.published_capabilities || []) {
+            const item = document.createElement('span');
+            item.className = 'badge';
+            item.textContent = svc.title || svc.service_type;
+            if (svc.description) item.title = svc.description;
+            capabilities.appendChild(item);
+          }
+          capabilities.hidden = !capabilities.childElementCount;
         }
 
         function renderLobbyDetail() {
@@ -1811,13 +2177,17 @@
           const statusInfo = lobbyStatusBadge(lobby);
           detailRosStatus.textContent = statusInfo.label;
           detailRosStatus.className = `status ${statusInfo.cls}`;
-          detailEditBtn.style.display = lobby.is_owner ? 'inline-flex' : 'none';
-          const togglePubBtn = document.getElementById('toggle-publish-service-btn');
-          const pubForm = document.getElementById('publish-service-form');
-          if (togglePubBtn) togglePubBtn.hidden = !lobby.is_owner;
-          if (pubForm && !lobby.is_owner) pubForm.hidden = true;
+          detailEditBtn.style.display = lobby.can_edit_settings ? 'inline-flex' : 'none';
+          const roomButton = document.getElementById('enter-table');
+          const ready=cars?.ready(lobby.id);
+          websites?.show(lobby,cars?.visit(),ready);
+          cars?.renderRoles(lobby.id);
+          roomButton.hidden = (cars?.at(lobby.id) && !ready) || (lobby.game_style !== 'remote' && !lobby.guest_room_enabled);
+          roomButton.textContent = lobby.game_style === 'remote' ? 'Open station room' : 'Join station voice & chat';
+          renderVisibleServices(lobby);
+          billingState.config = { ...lobby.billing_summary, summary: lobby.billing_summary };
+          if (billingState.lobbyId !== lobby.id) billingState.userSessions = [];
           renderLobbyRobots();
-          renderLobbyServices();
           loadLobbyBilling(lobby.id);
         }
 
@@ -1848,53 +2218,115 @@
           return bits;
         }
 
-        function collectLobbyServices(lobby) {
-          if (!lobby) return [];
-          const prefix = `lobby:${lobby.id}/services/`;
-          const byId = new Map();
-          // Seed from REST response before WS cap facts arrive
-          if (Array.isArray(lobby.published_capabilities)) {
-            lobby.published_capabilities.forEach((s) => {
-              if (s && s.service_id) byId.set(s.service_id, s);
-            });
-          }
-          // Overlay live proofs from state.caps (source of truth once subscribed)
-          const hasCapSnapshot = Object.keys(state.caps).some((k) => k === `lobby:${lobby.id}` || k.startsWith(`lobby:${lobby.id}/`));
-          if (hasCapSnapshot) byId.clear();
-          for (const [path, fact] of Object.entries(state.caps)) {
-            if (!path.startsWith(prefix) || !fact || !fact.value) continue;
-            const sid = path.slice(prefix.length);
-            const v = fact.value;
-            byId.set(sid, {
-              path,
-              lobby_id: lobby.id,
-              service_id: v.service_id || sid,
-              service_type: v.service_type || 'custom',
-              title: v.title || sid,
-              description: v.description || '',
-              params: v.params || {},
-              requires: (fact.manifest && fact.manifest.requires) || [],
-              active: v.active !== false,
-              ready: v.ready !== false,
-              citation: fact.citation || null,
-            });
-          }
-          return Array.from(byId.values());
+        function editingLobby() {
+          return state.view === 'manage' && state.manageLobby?.can_edit_settings ? state.manageLobby : null;
         }
+
+        async function refreshLobbyAccess(id, roleChanged) {
+          if (state.view === 'lobbies') { fetchLobbies(); return; }
+          const view = state.view;
+          const lobby = view === 'manage' ? editingLobby() : view === 'detail' ? state.currentLobby : null;
+          if (lobby?.id !== id) return;
+          const res = await authFetch(`${apiBase()}/lobbies/${id}`);
+          if (state.view !== view || (view === 'manage' ? editingLobby() : state.currentLobby)?.id !== id) return;
+          if (res.status === 403 || res.status === 404) {
+            state.manageLobby = state.currentLobby = null;
+            showView('home');
+            return;
+          }
+          if (!res.ok) return;
+          const detail = await res.json();
+          if (state.view !== view || (view === 'manage' ? editingLobby() : state.currentLobby)?.id !== id) return;
+          if (view === 'manage') {
+            if (!detail.can_edit_settings) { await openLobbyDetail(id); return; }
+            if (roleChanged && detail.is_owner) loadLobbyMembers(id);
+            if (!roleChanged) loadEditorServices(id);
+          } else {
+            state.currentLobby = detail;
+            detailEditBtn.style.display = detail.can_edit_settings ? 'inline-flex' : 'none';
+            renderVisibleServices(detail);
+          }
+        }
+
+        async function loadEditorServices(id) {
+          const r = await authFetch(`${apiBase()}/lobbies/${id}/capabilities?management=true`);
+          if (!r.ok) return;
+          const data = await r.json();
+          if (editingLobby()?.id !== id) return;
+          state.manageLobby.published_capabilities = data.services;
+          renderLobbyServices();
+        }
+
+        async function loadLobbyMembers(id) {
+          const r = await authFetch(`${apiBase()}/lobbies/${id}/members`);
+          if (!r.ok) return;
+          const members = await r.json();
+          if (editingLobby()?.id !== id) return;
+          const list = document.getElementById('member-list');
+          list.replaceChildren();
+          for (const member of members) {
+            const row = document.createElement('div');
+            row.append(document.createTextNode(`${member.email} · ${member.role} `));
+            const remove = document.createElement('button');
+            remove.type = 'button';
+            remove.className = 'ghost';
+            remove.textContent = 'Remove';
+            remove.onclick = async () => {
+              const res = await authFetch(`${apiBase()}/lobbies/${id}/members/${member.id}`, {method:'DELETE'});
+              if (res.ok) loadLobbyMembers(id);
+            };
+            row.append(remove);
+            list.append(row);
+          }
+        }
+
+        document.getElementById('lobby-member-form').addEventListener('submit', async event => {
+          event.preventDefault();
+          const lobby = editingLobby();
+          if (!lobby?.is_owner) return;
+          const input = document.getElementById('member-account');
+          const res = await authFetch(`${apiBase()}/lobbies/${lobby.id}/members`, {
+            method: 'PUT', headers: {'Content-Type':'application/json'},
+            body: JSON.stringify({email: input.value.trim(), role: document.getElementById('member-role').value}),
+          });
+          if (editingLobby()?.id !== lobby.id) return;
+          const msg = document.getElementById('member-message');
+          if (!res.ok) { msg.textContent = (await res.json()).detail || 'Could not assign role'; return; }
+          msg.textContent = '';
+          input.value = '';
+          loadLobbyMembers(lobby.id);
+        });
+
+        const audienceRoles = ['joiner', 'viewer', 'pilot'];
+        function audienceInputs(container, selected) {
+          for (const role of audienceRoles) {
+            const label = document.createElement('label');
+            const input = document.createElement('input');
+            input.type = 'checkbox';
+            input.value = role;
+            input.checked = input.defaultChecked = selected.includes(role);
+            label.append(input, role[0].toUpperCase() + role.slice(1) + 's');
+            container.append(label);
+          }
+        }
+
+        function selectedAudience(container) {
+          return Array.from(container.querySelectorAll('input:checked'), input => input.value);
+        }
+
+        audienceInputs(document.getElementById('svc-audience'), audienceRoles);
 
         function renderLobbyServices() {
           const listEl = document.getElementById('lobby-services-list');
-          const lobby = state.currentLobby;
-          if (!listEl || !lobby) return;
-          const services = collectLobbyServices(lobby);
+          const lobby = editingLobby();
+          if (!lobby) return;
+          const services = lobby.published_capabilities || [];
           listEl.innerHTML = '';
           if (!services.length) {
             const empty = document.createElement('p');
             empty.className = 'hint';
             empty.style.margin = '0.25rem 0';
-            empty.textContent = lobby.is_owner
-              ? 'No capabilities published yet. Click "+ Publish Capability" to advertise delivery, inspection, FPV exploration, etc.'
-              : 'This lobby has not published any service capabilities yet.';
+            empty.textContent = 'No published capabilities yet.';
             listEl.appendChild(empty);
             return;
           }
@@ -1936,19 +2368,34 @@
             }
             row.appendChild(left);
 
-            if (lobby.is_owner) {
+            if (lobby.can_edit_settings) {
+              const audience = document.createElement('fieldset');
+              const label = document.createElement('legend');
+              label.textContent = 'Visible to';
+              audience.append(label);
+              audienceInputs(audience, svc.audience || audienceRoles);
+              const save = document.createElement('button');
+              save.type = 'button';
+              save.className = 'secondary';
+              save.textContent = 'Save audience';
+              save.onclick = async () => {
+                const res = await authFetch(`${apiBase()}/lobbies/${lobby.id}/capabilities/${encodeURIComponent(svc.service_id)}`, {
+                  method:'PATCH', headers:{'Content-Type':'application/json'},
+                  body:JSON.stringify({audience:selectedAudience(audience)}),
+                });
+                if (res.ok) loadEditorServices(lobby.id);
+              };
+              audience.append(save);
+              row.append(audience);
               const delBtn = document.createElement('button');
               delBtn.type = 'button';
               delBtn.className = 'ghost';
               delBtn.style.cssText = 'padding:0.2rem 0.55rem;font-size:0.78rem;color:#fca5a5;';
               delBtn.textContent = 'Remove';
               delBtn.addEventListener('click', async () => {
-                const svcPath = `lobby:${lobby.id}/services/${svc.service_id}`;
-                if (state.lobbyStatusWs && state.lobbyStatusWs.readyState === WebSocket.OPEN) {
-                  await sendCapGoalPath(svcPath, { tombstone: true }, { preferDataChannel: false });
-                } else {
-                  await authFetch(`${apiBase()}/lobbies/${lobby.id}/capabilities/${encodeURIComponent(svc.service_id)}`, { method: 'DELETE' });
-                  delete state.caps[svcPath];
+                const resp = await authFetch(`${apiBase()}/lobbies/${lobby.id}/capabilities/${encodeURIComponent(svc.service_id)}`, { method: 'DELETE' });
+                if (resp.ok && editingLobby()?.id === lobby.id) {
+                  state.manageLobby.published_capabilities = state.manageLobby.published_capabilities.filter(s => s.service_id !== svc.service_id);
                   renderLobbyServices();
                 }
               });
@@ -1983,7 +2430,7 @@
           if (pubForm) {
             pubForm.addEventListener('submit', async (e) => {
               e.preventDefault();
-              const lobby = state.currentLobby;
+              const lobby = editingLobby();
               if (!lobby) return;
               const rawType = typeSelect.value === 'custom'
                 ? (document.getElementById('svc-custom-type').value.trim() || 'custom')
@@ -2031,6 +2478,7 @@
                 params.cargo = cargo;
               }
               const payload = {
+                audience: selectedAudience(document.getElementById('svc-audience')),
                 service_type: rawType,
                 title,
                 description,
@@ -2038,21 +2486,14 @@
                 requires: [`lobby:${lobby.id}`],
                 active: true,
               };
-              if (state.lobbyStatusWs && state.lobbyStatusWs.readyState === WebSocket.OPEN) {
-                await sendCapGoalPath(`lobby:${lobby.id}/service/publish`, payload, { preferDataChannel: false });
-              } else {
-                const resp = await authFetch(`${apiBase()}/lobbies/${lobby.id}/capabilities`, {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify(payload),
-                });
-                if (resp.ok) {
-                  const created = await resp.json();
-                  if (!lobby.published_capabilities) lobby.published_capabilities = [];
-                  lobby.published_capabilities.push(created);
-                  renderLobbyServices();
-                }
-              }
+              const resp = await authFetch(`${apiBase()}/lobbies/${lobby.id}/capabilities`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+              });
+              if (!resp.ok) return;
+              if (editingLobby()?.id !== lobby.id) return;
+              await loadEditorServices(lobby.id);
               pubForm.hidden = true;
               pubForm.reset();
               document.getElementById('svc-always-avail').checked = true;
@@ -2127,7 +2568,7 @@
 
           function resetAllLobbyFilters() {
             activeTopicKey = '';
-            if (searchPageTitle) searchPageTitle.textContent = 'All Lobbies';
+            if (searchPageTitle) searchPageTitle.textContent = 'All Stations';
             syncTopicNavHighlight('all');
             clearFiltersState();
             if (window.location.hash !== '#search') {
@@ -2231,7 +2672,7 @@
               const caps = rawCaps ? rawCaps.split(',').map((s) => s.trim()).filter(Boolean) : [];
               const mm = params.get('match_mode') || 'all';
               openSearchWithPreset({
-                title: q ? `Search: "${q}"` : (caps.length ? 'Filtered Lobbies' : 'All Lobbies'),
+                title: q ? `Search: "${q}"` : (caps.length ? 'Filtered Stations' : 'All Stations'),
                 topicKey: q || caps.length ? '' : 'all',
                 q,
                 serviceTypes: caps,
@@ -2295,7 +2736,9 @@
             searchInput.addEventListener('input', () => {
               lobbyFilters.q = searchInput.value.trim();
               if (searchTimer) clearTimeout(searchTimer);
-              searchTimer = setTimeout(() => fetchLobbies(), 200);
+              searchTimer = setTimeout(() => {
+                fetchLobbies();
+              }, 200);
             });
           }
 
@@ -2352,11 +2795,11 @@
         function getBotRateInfo(namespace) {
           const cfg = billingState.config;
           if (!cfg || !cfg.enabled) return { paid: false, label: 'Free' };
-          const rules = cfg.rate_card || [];
+          const prices = cfg.summary?.bot_rates || {};
           const pick = (dim) => {
-            const exact = rules.find((r) => r.dimension === dim && r.bot_namespace === namespace);
+            const exact = prices[namespace]?.find(r => r.dimension === dim);
             if (exact) return exact;
-            return rules.find((r) => r.dimension === dim && r.bot_namespace === '*');
+            return prices['*']?.find(r => r.dimension === dim);
           };
           const minRule = pick('time_minute');
           const hrRule = pick('time_hour');
@@ -2389,7 +2832,7 @@
 
         function populateBillingBotSelect() {
           const sel = document.getElementById('billing-rule-bot');
-          const lobby = state.currentLobby;
+          const lobby = editingLobby();
           if (!sel || !lobby) return;
           sel.innerHTML = '<option value="*">All bots (*)</option><option value="__spawn__">New Virtual Character (__spawn__)</option>';
           (lobby.bots || []).forEach((b) => {
@@ -2450,13 +2893,14 @@
           const approvalHint = document.getElementById('billing-approval-lock-hint');
           const pendingEl = document.getElementById('billing-pending-approvals');
           const recentEl = document.getElementById('billing-recent-sessions');
-          const lobby = state.currentLobby;
-          const cfg = billingState.config;
+          const lobby = editingLobby();
+          const cfg = managerBilling;
           if (!panel || !lobby) return;
 
           const enabled = Boolean(cfg && cfg.enabled);
-          panel.hidden = !lobby.is_owner && !enabled;
-          if (ownerActions) ownerActions.hidden = !lobby.is_owner;
+          panel.hidden = !cfg;
+          if (ownerActions) ownerActions.hidden = false;
+          if (connectBtn) connectBtn.hidden = !lobby.is_owner;
           if (pill) {
             const bmLabels = { hybrid: 'Hybrid', reserved: 'Reserved Only', on_demand: 'On-Demand Only' };
             const bmTag = enabled ? ` • ${bmLabels[cfg.booking_mode || 'hybrid'] || 'Hybrid'}` : '';
@@ -2504,7 +2948,7 @@
                 const slotTxt = req.booking_type === 'reserved' && req.scheduled_start
                   ? `Reserved ${new Date(req.scheduled_start).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
                   : 'On-Demand';
-                info.innerHTML = `<strong>${escapeHtml(req.user_email)}</strong> → <code>${escapeHtml(req.bot_namespace)}</code> • ${slotTxt} (${req.authorized_minutes} min) • <strong>${formatMoneyCents(req.quoted_cents, req.currency)}</strong> <span class="hint">(held)</span>`;
+                info.innerHTML = `<strong>${escapeHtml(req.user_email || 'Guest')}</strong> → <code>${escapeHtml(req.bot_namespace)}</code> • ${slotTxt} (${req.authorized_minutes} min) • <strong>${formatMoneyCents(req.quoted_cents, req.currency)}</strong> <span class="hint">(held)</span>`;
                 const btns = document.createElement('div');
                 btns.style.cssText = 'display:flex;gap:0.35rem;';
                 const approveBtn = document.createElement('button');
@@ -2514,7 +2958,7 @@
                 approveBtn.addEventListener('click', async () => {
                   approveBtn.disabled = true;
                   await authFetch(`${apiBase()}/billing/sessions/${req.id}/approve`, { method: 'POST' });
-                  await loadLobbyBilling(lobby.id);
+                  await loadManagerBilling(lobby.id);
                   loadUserWallet();
                 });
                 const rejectBtn = document.createElement('button');
@@ -2527,9 +2971,9 @@
                   await authFetch(`${apiBase()}/billing/sessions/${req.id}/reject`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ reason: 'Declined by lobby owner' }),
+                    body: JSON.stringify({ reason: 'Declined by station owner' }),
                   });
-                  await loadLobbyBilling(lobby.id);
+                  await loadManagerBilling(lobby.id);
                   loadUserWallet();
                 });
                 btns.append(approveBtn, rejectBtn);
@@ -2584,13 +3028,17 @@
                   settleBtn.disabled = true;
                   settleBtn.textContent = 'Transferring...';
                   await authFetch(`${apiBase()}/lobbies/${lobby.id}/billing/settle-pending-payouts`, { method: 'POST' });
-                  await loadLobbyBilling(lobby.id);
+                  await loadManagerBilling(lobby.id);
                 });
               }
             } else {
               earningsEl.hidden = true;
               earningsEl.style.display = 'none';
             }
+          }
+          if (recentEl) {
+            recentEl.hidden = !lobby.is_owner;
+            recentEl.replaceChildren();
           }
           if (recentEl && lobby.is_owner && cfg && Array.isArray(cfg.recent_sessions)) {
             if (!cfg.recent_sessions.length) {
@@ -2601,44 +3049,51 @@
                   const payoutTag = s.status === 'completed' && s.owner_payout_cents > 0
                     ? ` • payout ${formatMoneyCents(s.owner_payout_cents, s.currency)} (${escapeHtml(s.owner_payout_status || 'none')})`
                     : '';
-                  return `<div class="hint" style="font-size:0.76rem;padding:0.2rem 0;">#${s.id} • ${escapeHtml(s.user_email)} • ${escapeHtml(s.bot_namespace)} • ${s.payment_source || 'stripe'} • ${Math.round((s.duration_seconds || 0) / 60)}m • ${formatMoneyCents(s.billed_cents || s.quoted_cents, s.currency)} • <strong>${escapeHtml(s.status)}</strong>${payoutTag}</div>`;
+                  return `<div class="hint" style="font-size:0.76rem;padding:0.2rem 0;">#${s.id} • ${escapeHtml(s.user_email || 'Guest')} • ${escapeHtml(s.bot_namespace)} • ${s.payment_source || 'stripe'} • ${Math.round((s.duration_seconds || 0) / 60)}m • ${formatMoneyCents(s.billed_cents || s.quoted_cents, s.currency)} • <strong>${escapeHtml(s.status)}</strong>${payoutTag}</div>`;
                 }).join('');
             }
           }
         }
 
+        let managerBilling = null;
+
+        async function loadManagerBilling(lobbyId) {
+          if (editingLobby()?.id !== lobbyId) return;
+          try {
+            const resp = await authFetch(`${apiBase()}/lobbies/${lobbyId}/billing?management=true`);
+            if (!resp.ok) return;
+            const data = await resp.json();
+            if (editingLobby()?.id !== lobbyId) return;
+            managerBilling = data;
+            billingState.draftRules = structuredClone(data.rate_card || []);
+            document.getElementById('billing-enabled-checkbox').checked = Boolean(data.enabled);
+            document.getElementById('billing-currency-select').value = data.currency || 'usd';
+            document.getElementById('billing-booking-mode-select').value = data.booking_mode || 'hybrid';
+            populateBillingBotSelect();
+            renderBillingDraftRules();
+            renderLobbyBillingPanel();
+            if (editingLobby()?.is_owner) loadLobbyPipeOffers(lobbyId);
+          } catch (err) {
+            console.warn('Failed to load station billing settings:', err);
+          }
+        }
+
         async function loadLobbyBilling(lobbyId) {
-          if (!state.authToken) return;
+          if (!state.authToken || state.view !== 'detail' || state.currentLobby?.id !== lobbyId) return;
           billingState.lobbyId = lobbyId;
           try {
             const resp = await authFetch(`${apiBase()}/lobbies/${lobbyId}/billing`);
             if (!resp.ok) return;
             const data = await resp.json();
-            if (billingState.lobbyId !== lobbyId) return;
-            billingState.config = data;
-            billingState.draftRules = JSON.parse(JSON.stringify(data.rate_card || []));
-            if (state.currentLobby && state.currentLobby.id === lobbyId) {
-              state.currentLobby.billing_summary = data.summary;
-            }
-            const enCb = document.getElementById('billing-enabled-checkbox');
-            const curSel = document.getElementById('billing-currency-select');
-            const bmSel = document.getElementById('billing-booking-mode-select');
-            if (enCb) enCb.checked = Boolean(data.enabled);
-            if (curSel) curSel.value = data.currency || 'usd';
-            if (bmSel) bmSel.value = data.booking_mode || 'hybrid';
-            // Also fetch current user's active/pending reservations for this lobby
             const sResp = await authFetch(`${apiBase()}/billing/sessions?lobby_id=${lobbyId}`);
-            if (sResp.ok) {
-              const sData = await sResp.json();
-              billingState.userSessions = (sData.sessions || []).filter((s) => s.user_email === state.userEmail);
-            }
-            populateBillingBotSelect();
-            renderBillingDraftRules();
-            renderLobbyBillingPanel();
+            const sessions = sResp.ok ? (await sResp.json()).sessions : [];
+            if (state.view !== 'detail' || state.currentLobby?.id !== lobbyId) return;
+            state.currentLobby.billing_summary = data.summary;
+            billingState.config = data;
+            billingState.userSessions = sessions.filter(s => s.user_email === state.userEmail);
             renderLobbyRobots();
-            if (typeof loadLobbyPipeOffers === 'function') loadLobbyPipeOffers(lobbyId);
           } catch (err) {
-            console.warn('Failed to load lobby billing:', err);
+            console.warn('Failed to load station pricing:', err);
           }
         }
 
@@ -2899,7 +3354,7 @@
           }
           if (saveBtn) {
             saveBtn.addEventListener('click', async () => {
-              const lobby = state.currentLobby;
+              const lobby = editingLobby();
               if (!lobby) return;
               const enabled = Boolean(document.getElementById('billing-enabled-checkbox')?.checked);
               const currency = document.getElementById('billing-currency-select')?.value || 'usd';
@@ -2918,7 +3373,8 @@
                 });
                 if (!resp.ok) throw new Error(await resp.text());
                 const saved = await resp.json();
-                billingState.config = { ...(billingState.config || {}), ...saved };
+                if (editingLobby()?.id !== lobby.id) return;
+                managerBilling = { ...(managerBilling || {}), ...saved };
                 billingState.draftRules = JSON.parse(JSON.stringify(saved.rate_card || []));
                 lobby.billing_summary = saved.summary;
                 renderLobbyBillingPanel();
@@ -2930,7 +3386,7 @@
           }
           if (connectBtn) {
             connectBtn.addEventListener('click', async () => {
-              const lobby = state.currentLobby;
+              const lobby = editingLobby();
               if (!lobby) return;
               try {
                 const resp = await authFetch(`${apiBase()}/lobbies/${lobby.id}/billing/connect`, { method: 'POST' });
@@ -2939,7 +3395,7 @@
                 if (data.onboarding_url) {
                   window.open(data.onboarding_url, '_blank', 'noopener');
                 }
-                await loadLobbyBilling(lobby.id);
+                await loadManagerBilling(lobby.id);
               } catch (err) {
                 if (editorMsg) editorMsg.textContent = `Stripe connect failed: ${err.message}`;
               }
@@ -2949,7 +3405,7 @@
           const dashBtn = document.getElementById('billing-dashboard-link-btn');
           if (dashBtn) {
             dashBtn.addEventListener('click', async () => {
-              const lobby = state.currentLobby;
+              const lobby = editingLobby();
               if (!lobby) return;
               try {
                 const resp = await authFetch(`${apiBase()}/lobbies/${lobby.id}/billing/dashboard-link`, { method: 'POST' });
@@ -3061,7 +3517,7 @@
                   if (st === 'pending_approval' || st === 'scheduled') {
                     if (checkoutMsg) {
                       checkoutMsg.textContent = st === 'pending_approval'
-                        ? 'Wallet funds held! Waiting for lobby owner approval.'
+                        ? 'Wallet funds held! Waiting for station owner approval.'
                         : 'Time block reserved from wallet!';
                     }
                     await loadLobbyBilling(lid);
@@ -3088,7 +3544,7 @@
                   if (st === 'pending_approval' || st === 'scheduled') {
                     if (checkoutMsg) {
                       checkoutMsg.textContent = st === 'pending_approval'
-                        ? 'Reservation authorized! Waiting for lobby owner approval.'
+                        ? 'Reservation authorized! Waiting for station owner approval.'
                         : 'Time block reserved and confirmed!';
                     }
                     await loadLobbyBilling(lid);
@@ -3745,7 +4201,9 @@
             copyBtn.dataset.bound = '1';
             copyBtn.addEventListener('click', async () => {
               try {
-                await navigator.clipboard.writeText(window.location.href);
+                const url=new URL(window.stationDesktop?.webUrls?.[window.stationEnvironment] || location.href);
+                url.hash=location.hash;
+                await navigator.clipboard.writeText(url.href);
                 copyBtn.textContent = '✓ Link Copied!';
                 setTimeout(() => { copyBtn.textContent = '🔗 Copy Share Link'; }, 1800);
               } catch {}
@@ -3760,6 +4218,7 @@
               throw new Error(txt || `HTTP ${resp.status}`);
             }
             const info = await resp.json();
+            if (info.guest_booking && !state.authToken) { location.replace(publicBookingUrl(lobbyId)); return; }
             const lob = info.lobby || {};
             const bot = info.bot || {};
             const bill = info.billing || {};
@@ -3783,7 +4242,7 @@
               <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:0.5rem;flex-wrap:wrap;">
                 <div>
                   <h2 style="margin:0 0 0.25rem;">${escapeHtml(bot.name || botNamespace)}</h2>
-                  <div class="hint" style="font-size:0.84rem;">Lobby: <strong>${escapeHtml(lob.name || '')}</strong> • <code>${escapeHtml(botNamespace)}</code></div>
+                  <div class="hint" style="font-size:0.84rem;">Station: <strong>${escapeHtml(lob.name || '')}</strong> • <code>${escapeHtml(botNamespace)}</code></div>
                 </div>
                 <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
                   <span class="badge ${isPaid ? 'private' : 'public'}">${isPaid ? `From ${formatMoneyCents(quotes['15'].total_cents, cur)} / 15m` : 'Free'}</span>
@@ -3865,7 +4324,7 @@
             } else if (!isPaid || usr.is_owner) {
               const openBtn = document.createElement('button');
               openBtn.type = 'button';
-              openBtn.textContent = 'Open Lobby & Stream';
+              openBtn.textContent = 'Open Station & Stream';
               openBtn.addEventListener('click', async () => {
                 window.location.hash = '#home';
                 await openLobbyDetail(lobbyId);
@@ -3947,7 +4406,7 @@
           }
           return _streamingCtrl;
         }
-        window.addEventListener('DOMContentLoaded', () => _ensureStreamingCtrl());
+        modulesReady.then(() => _ensureStreamingCtrl());
         function openStreamingModal(preferredBotNs = '', initialMsg = '') {
           const c = _ensureStreamingCtrl();
           if (c) c.openStreamingModal(preferredBotNs, initialMsg);
@@ -3992,11 +4451,12 @@
         async function loadLobbyPipeOffers(lobbyId) {
           const box = document.getElementById('lobby-pipe-offers-inbox');
           const panel = document.getElementById('lobby-billing-panel');
-          if (!box || !state.authToken) return;
+          if (!box || !editingLobby()?.is_owner || editingLobby().id !== lobbyId) return;
           try {
             const r = await authFetch(`${apiBase()}/lobbies/${lobbyId}/pipe-offers`);
             if (!r.ok) return;
             const data = await r.json();
+            if (editingLobby()?.id !== lobbyId) return;
             const pending = data.pending_offers || [];
             if (!pending.length) {
               box.hidden = true;
@@ -4010,7 +4470,7 @@
             box.innerHTML = '';
             const title = document.createElement('div');
             title.style.cssText = 'font-size:0.84rem;font-weight:600;color:#c7d2fe;';
-            title.textContent = `📥 Incoming Cross-Lobby Pipe Offers (${pending.length})`;
+            title.textContent = `📥 Incoming Cross-Station Pipe Offers (${pending.length})`;
             box.appendChild(title);
             pending.forEach((o) => {
               const row = document.createElement('div');
@@ -4039,7 +4499,7 @@
                 await authFetch(`${apiBase()}/pipes/offers/${o.id}/reject`, {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ reason: 'Offer declined by lobby owner' }),
+                  body: JSON.stringify({ reason: 'Offer declined by station owner' }),
                 });
                 await loadLobbyPipeOffers(lobbyId);
               });
@@ -4053,6 +4513,10 @@
         function renderLobbyRobots() {
           const lobby = state.currentLobby;
           detailRobots.innerHTML = '';
+          const website = lobby?.game_style === 'website';
+          document.getElementById('detail-broadcast-btn').hidden = website;
+          detailRobots.hidden = website;
+          if (website) return;
 
           const hasBots = lobby?.bots?.length > 0;
           const hasVirtualPlayers = lobby?.virtual_players?.length > 0;
@@ -4073,7 +4537,7 @@
 
           // Render physical robots
           lobby.bots.forEach((bot) => {
-            if (bot.is_deleted) return;
+            if (bot.is_deleted || (lobby.robot_preset && lobby.rover && lobby.rover !== bot.ros_namespace)) return;
             const card = document.createElement('div');
             card.className = 'robot-card';
             const streamerNames = bot.active_streamers || [];
@@ -4107,17 +4571,17 @@
               button.textContent = `Stream (${remMin}m left)`;
               if (!isOffline) button.addEventListener('click', () => selectRobot(bot, false));
             } else if (isUserStreaming) {
-              button.textContent = 'Resume streaming';
+              button.textContent = lobby.robot_preset ? 'Watch robot' : 'Resume streaming';
               if (!isOffline) button.addEventListener('click', () => selectRobot(bot, false));
             } else if (!lobby.is_owner && rateInfo.paid) {
               button.textContent = billingState.config?.require_reservation_approval ? 'Reserve & Pre-pay' : 'Rent & Stream';
               if (!isOffline) button.addEventListener('click', () => selectRobot(bot, false));
             } else if (otherStreaming) {
-              button.textContent = 'Join stream';
+              button.textContent = lobby.robot_preset ? 'Watch robot' : 'Join stream';
               button.className = 'secondary';
               if (!isOffline) button.addEventListener('click', () => selectRobot(bot, false));  // Multi-user: controls enabled
             } else {
-              button.textContent = 'Stream robot';
+              button.textContent = lobby.robot_preset ? 'Watch robot' : 'Stream robot';
               if (!isOffline) button.addEventListener('click', () => selectRobot(bot, false));
             }
             if (isOffline) {
@@ -4136,6 +4600,7 @@
             shareBtn.style.cssText = 'padding:0.25rem 0.5rem;font-size:0.9rem;';
             shareBtn.addEventListener('click', (e) => {
               e.stopPropagation();
+              if (lobby.booking_page?.enabled && lobby.booking_page.robot === bot.ros_namespace) { window.open(publicBookingUrl(lobby.id), "_blank", "noopener"); return; }
               window.location.hash = `#reserve/${lobby.id}/${encodeURIComponent(bot.ros_namespace)}`;
             });
             actions.appendChild(shareBtn);
@@ -4238,7 +4703,7 @@
           const spawnCap = state.caps[`lobby:${lobby.id}/player/spawn`];
           const hasSpawnManifest = Boolean(spawnCap && spawnCap.manifest && !spawnCap.manifest.readOnly);
           const hasSpawnListener = (lobby.game_listeners || []).includes('spawn_player');
-          const enabled = hasSpawnManifest || (!!lobby.is_virtual && hasSpawnListener);
+          const enabled = hasSpawnManifest || (hasSpawnListener);
           const inProgress = !!state.spawnRequestInProgress;
 
           const addCard = document.createElement('div');
@@ -4259,7 +4724,7 @@
             addCard.addEventListener('click', () => createVirtualPlayer());
           } else {
             addCard.style.cssText = base + 'border:2px dashed rgba(148,163,184,0.25);cursor:not-allowed;opacity:0.5;';
-            addCard.title = 'Spawning players is not enabled for this lobby';
+            addCard.title = 'Spawning players is not enabled for this station';
             addCard.innerHTML = `
               <span style="font-size:2rem;color:#475569;">+</span>
               <span style="color:#64748b;font-size:0.9rem;">Add Player</span>
@@ -4377,7 +4842,7 @@
           const ws = state.lobbyStatusWs;
           if (ws && ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'subscribe_chat', lobby_id: lobbyId }));
-            console.log('[chat] Subscribed to lobby', lobbyId);
+            console.log('[chat] Subscribed to station', lobbyId);
           }
         }
 
@@ -4386,7 +4851,7 @@
           const ws = state.lobbyStatusWs;
           if (ws && ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'unsubscribe_chat', lobby_id: state.chatSubscribedLobbyId }));
-            console.log('[chat] Unsubscribed from lobby', state.chatSubscribedLobbyId);
+            console.log('[chat] Unsubscribed from station', state.chatSubscribedLobbyId);
           }
           state.chatSubscribedLobbyId = null;
         }
@@ -4479,7 +4944,7 @@
 
         async function openBotEdit(bot) {
           const lobby = state.currentLobby;
-          if (!lobby) return;
+          if (!lobby?.is_owner) return;
           state.manageLobby = lobby;
           manageTitle.textContent = `Manage ${lobby.name}`;
           populateLobbyForm(lobby);
@@ -4493,6 +4958,7 @@
             tab = 'lobby';
           }
           state.lobbyTab = tab;
+          syncStationFeed();
           tabButtons.forEach((btn) => btn.classList.toggle('active', btn.dataset.tab === tab));
           tabPanels.forEach((panel) => {
             const match = panel.getAttribute('data-panel') === tab;
@@ -4614,7 +5080,96 @@
           }
         }
 
+        const roleButtons = {driver:document.getElementById('driver-action'), camera:document.getElementById('camera-action')};
+        const takeControls = document.getElementById('take-controls');
+        const splitControls = document.getElementById('split-controls');
+        const otherControls = document.getElementById('other-controls');
+        let controlGrants = {};
+        let driveCommandRoles = null;
+        function robotPreset() {
+          return state.currentLobby?.robot_preset;
+        }
+        function sendRobotCommand(payload) {
+          const dc = state.controlChannel;
+          if (dc?.readyState !== 'open') return;
+          if (robotPreset()) {
+            const role = driveCommandRoles ? driveCommandRoles[payload.type] : (payload.type.startsWith('camera_') ? 'camera' : 'driver');
+            if (!controlGrants[role]) return;
+            payload.driver_grant = controlGrants[role];
+          }
+          dc.send(JSON.stringify(payload));
+        }
+        function connectDriver(pc, namespace) {
+          const channel = pc.createDataChannel('driver');
+          const storageKey = role => JSON.stringify(['robot-controls', state.userEmail, state.currentLobby.id, namespace, role]);
+          controlGrants = {};
+          driveCommandRoles = null;
+          takeControls.hidden = false;
+          takeControls.disabled = true;
+          takeControls.textContent = 'Drive';
+          splitControls.hidden = false;
+          splitControls.open = false;
+          for (const button of Object.values(roleButtons)) {
+            button.hidden = false;
+            button.disabled = true;
+          }
+          channel.onopen = () => {
+            if (state.pc !== pc) return;
+            for (const role of Object.keys(roleButtons)) {
+              const resume = sessionStorage.getItem(storageKey(role));
+              if (resume) channel.send(JSON.stringify({type:'resume', role, resume}));
+            }
+            channel.send(JSON.stringify({type:'status'}));
+          };
+          channel.onmessage = event => {
+            if (state.pc !== pc) return;
+            const msg = JSON.parse(event.data);
+            if (msg.type !== 'driver_state') return;
+            driveCommandRoles = msg.commands;
+            const elsewhere = msg.elsewhere;
+            otherControls.textContent = elsewhere.length ? 'Your other session: ' + elsewhere.join(', ') : '';
+            otherControls.hidden = !elsewhere.length;
+            const act = (type, role, label) => {
+              if (channel.readyState !== 'open') return;
+              if (type === 'claim' && elsewhere.length && !window.confirm(
+                'Your account already holds ' + elsewhere.join(', ') + ' in another session. ' + label + ' here too?')) return;
+              channel.send(JSON.stringify({type, role, acknowledged:elsewhere}));
+            };
+            const all = Object.values(msg.roles);
+            const separate = cars?.separateControl();
+            const eligible = Object.keys(msg.roles).filter(role => msg.roles[role].eligible);
+            const primary = eligible.length === 1 ? eligible[0]
+              : separate === 'camera' ? 'driver' : separate === 'driver' ? 'camera' : 'both';
+            const primaryRoles = primary==='both' ? all : [msg.roles[primary]];
+            const both = primaryRoles.every(info=>info.grant);
+            const canTakeBoth = primaryRoles.every(info=>info.grant || info.available);
+            takeControls.disabled = !canTakeBoth;
+            takeControls.textContent = both ? 'Release controls' : canTakeBoth ? (primary==='camera' ? 'Operate camera' : 'Drive') : 'Controls in use';
+            takeControls.onclick = () => act(both ? 'release' : 'claim', primary, primary==='both' ? 'Drive and operate the camera' : 'Use this control');
+            for (const [role, button] of Object.entries(roleButtons)) {
+              const info = msg.roles[role];
+              const label = role === 'driver' ? 'Drive only' : 'Camera only';
+              controlGrants[role] = info.grant;
+              if (info.resume) sessionStorage.setItem(storageKey(role), info.resume);
+              if (info.available) sessionStorage.removeItem(storageKey(role));
+              button.disabled = !(info.available || info.grant);
+              button.textContent = info.grant ? (role === 'driver' ? 'Release drive' : 'Release camera')
+                : info.available ? label : (role === 'driver' ? 'Driver busy' : 'Camera busy');
+              button.onclick = () => act(info.grant ? 'release' : 'claim', role, label);
+            }
+          };
+          channel.onclose = () => {
+            if (state.pc !== pc) return;
+            controlGrants = {};
+            takeControls.disabled = true;
+            for (const button of Object.values(roleButtons)) button.disabled = true;
+          };
+        }
+
         function teardownTeleop() {
+          takeControls.hidden = splitControls.hidden = true;
+          otherControls.hidden = true;
+          controlGrants = {};
           stopIdleTimeout();
           if (typeof stopBillingSessionHud === 'function') stopBillingSessionHud();
           state.activeRobot = null;
@@ -4653,6 +5208,8 @@
           }
           // Clear minimap and collapse it if expanded
           state.mapData = null;
+          state.mapPose = null;
+          document.getElementById("waypoint-result").textContent="";
           setMinimapExpanded(false);
           if (state.pc) {
             state.pc.close();
@@ -4795,6 +5352,9 @@
             }
           }
 
+          if ([capPrefix()+'navigation/map', capPrefix()+'ui/minimap'].includes(msg.path)) renderMinimap();
+          if (msg.path === `lobby:${state.currentLobby?.id}/video/feed`) syncStationFeed();
+
           // Judge FRESH witness proofs via provenance.goal matching (works for both lobby & bot caps!)
           const provGoal = body.provenance?.goal;
           if (provGoal && provGoal in state.capPendingHashes) {
@@ -4845,13 +5405,9 @@
               detailRosStatus.textContent = badge.label;
               detailRosStatus.className = `status ${badge.cls}`;
             }
-            if (msg.path === `lobby:${lid}` || msg.path.startsWith(`lobby:${lid}/services/`)) {
-              renderLobbyServices();
-            }
             if (msg.path === `lobby:${lid}/billing/rates` && body.value) {
               billingState.config = { ...(billingState.config || { lobby_id: lid }), ...body.value };
               if (state.currentLobby) state.currentLobby.billing_summary = body.value.summary;
-              renderLobbyBillingPanel();
               renderLobbyRobots();
             }
             if (msg.path.startsWith(`lobby:${lid}/billing/reservations/`)) {
@@ -4981,7 +5537,59 @@
         // presence-driven: no manifest, no widget. Renders both active
         // robot capabilities (bot:<ns>/...) and dynamic role-scoped
         // capabilities (lobby:<id>/role/<role>/<inst>/...).
+        function canAim(input='camera') {
+          const waypoint=state.caps[capPrefix()+'navigation/waypoint']?.value;
+          if(waypoint)return !state.viewOnly && waypoint.ready!==false && waypoint.inputs?.includes(input);
+          return input==='camera' && !state.viewOnly && state.caps[capPrefix() + 'navigation/aim_point']?.value?.ready === true;
+        }
+
+        let aimTimer, aimLease, aimDeadline;
+        function stopAiming() {
+          clearInterval(aimTimer);
+          aimTimer = aimLease = null;
+        }
+
+        function aimAt(u, v, location=null) {
+          const input=location?'map':'camera';
+          const dc = state.controlChannel;
+          if (!canAim(input) || dc?.readyState !== 'open' || (!location && videoElement.readyState < 2)) return false;
+          stopAiming();
+          document.getElementById("waypoint-result").textContent="";
+          const lease = crypto.randomUUID();
+          sendRobotCommand({type: 'aim_point', ...(location || {u,v}), lease});
+          aimLease = lease;
+          aimDeadline = performance.now() + 15000;
+          aimTimer = setInterval(() => {
+            if (dc !== state.controlChannel || dc.readyState !== 'open' || !canAim(input) ||
+                (!location && videoElement.paused) || document.hidden || performance.now() >= aimDeadline) {
+              clearInterval(aimTimer);
+              aimTimer = null; // Keep the lease ID to display the rover's eventual stop report.
+              return;
+            }
+            sendRobotCommand({type: 'aim_hold', lease});
+          }, 120);
+          return true;
+        }
+
+        function aimAtPointer(event) {
+          const rect = videoElement.getBoundingClientRect();
+          if (!videoElement.videoWidth || !videoElement.videoHeight) return;
+          const scales = [rect.width / videoElement.videoWidth, rect.height / videoElement.videoHeight];
+          const fit = getComputedStyle(videoElement).objectFit;
+          const scale = fit === 'cover' ? Math.max(...scales) : Math.min(...scales);
+          const width = fit === 'fill' ? rect.width : videoElement.videoWidth * scale;
+          const height = fit === 'fill' ? rect.height : videoElement.videoHeight * scale;
+          const u = 0.5 + (event.clientX - rect.left - rect.width / 2) / width;
+          const v = 0.5 + (event.clientY - rect.top - rect.height / 2) / height;
+          if (u >= 0 && u <= 1 && v >= 0 && v <= 1 && aimAt(u, v)) event.preventDefault();
+        }
+        videoElement.addEventListener('contextmenu', aimAtPointer);
+        videoElement.addEventListener('pointerup', event => {
+          if (event.pointerType === 'touch' || (event.pointerType === 'mouse' && event.button === 0)) aimAtPointer(event);
+        });
+
         function renderCapWidgets() {
+          document.getElementById('aim-reticle').hidden = !canAim();
           const container = document.getElementById('cap-widgets');
           const prefix = capPrefix();
           const rolePrefix = state.currentLobby ? `lobby:${state.currentLobby.id}/role/` : null;
@@ -5355,7 +5963,7 @@
                 body: JSON.stringify({
                   sdp: state.pc.localDescription.sdp,
                   type: state.pc.localDescription.type,
-                  client_id: state.clientId,
+                  device_id: cars?.deviceId, client_id: state.clientId,
                 }),
               });
 
@@ -5542,7 +6150,7 @@
 
         function resolveWsBaseUrl() {
           try {
-            const parsed = new URL(apiBase(), window.location.origin);
+            const parsed = new URL(apiBase(), window.location.href);
             const wsProtocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
             const path = parsed.pathname.replace(/\/$/, '');
             return `${wsProtocol}//${parsed.host}${path}`;
@@ -5581,7 +6189,7 @@
           }
 
           try {
-            state.controlChannel.send(JSON.stringify(payload));
+            sendRobotCommand(payload);
           } catch (err) {
             console.error('[data] control channel send failed:', err);
           }
@@ -5597,6 +6205,7 @@
           let fwdBack = 0;
           if (keys['w'] || keys['arrowup']) fwdBack = 1;
           if (keys['s'] || keys['arrowdown']) fwdBack = -1;
+          if (!keys.shift) fwdBack *= 0.65;
 
           // Turn on axes[3] (positive = left, negative = right)
           let turn = 0;
@@ -5768,6 +6377,7 @@
 
           // Create control data channel only if not view-only (browser -> robot, unordered for low latency)
           if (!state.viewOnly) {
+            if (robotPreset()) connectDriver(pc, namespace);
             const controlChannel = pc.createDataChannel('control', {
               ordered: false,
               maxRetransmits: 2,
@@ -5910,7 +6520,7 @@
               return authFetch(`${apiBase()}/robots/${encodeURIComponent(namespace)}/webrtc`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ sdp: offer.sdp, type: offer.type, client_id: state.clientId }),
+                body: JSON.stringify({ sdp: offer.sdp, type: offer.type, device_id: cars?.deviceId, client_id: state.clientId }),
               });
             })
             .then((resp) => {
@@ -5982,7 +6592,7 @@
               body: JSON.stringify({
                 sdp: state.pc.localDescription.sdp,
                 type: state.pc.localDescription.type,
-                client_id: state.clientId,
+                device_id: cars?.deviceId, client_id: state.clientId,
               }),
             });
 
@@ -6008,6 +6618,17 @@
           try {
             const data = JSON.parse(message);
             if (data.type === 'telemetry') {
+              if(aimLease && data.navigation?.lease===aimLease){
+                if(['active','stopping'].includes(data.navigation.state))aimDeadline=performance.now()+2000;
+                else {
+                  const label={blocked:'Route blocked',arrived:'Waypoint reached',paused:'Waypoint paused'};
+                  document.getElementById('waypoint-result').textContent=label[data.navigation.state] || '';
+                  stopAiming();
+                }
+              }
+              if(data.navigation?.map_id && [data.x,data.y,data.yaw].every(Number.isFinite)){
+                state.mapPose={...data.navigation,x:data.x,y:data.y,yaw:data.yaw};renderMinimap();
+              }
               // Update actual speed from robot telemetry
               // (robot sends linear_speed + steering; there is no
               // angular_speed field — the old read of it was dead code)
@@ -6062,6 +6683,14 @@
           const canvas = document.getElementById('minimap-canvas');
           if (!canvas) return;
           const ctx = canvas.getContext('2d');
+          const model = state.caps[capPrefix()+'navigation/map']?.value;
+          const mini = state.caps[capPrefix()+'ui/minimap']?.value;
+          const hud=document.getElementById('hud-minimap');
+          hud.hidden=!model || mini?.requested!==true || (model.map_id && mini.map_id!==model.map_id);
+          canvas.mapPoint=null;
+          if(hud.hidden){clearMinimap();return;}
+          const pose = model?.map_id && model.map_id===state.mapPose?.map_id ? state.mapPose : null;
+          if (window.renderRobo1Map?.(canvas,model,mini,pose))return;
           const map = state.mapData;
           if (!map) {
             clearMinimap();
@@ -6169,11 +6798,7 @@
             canvas.width = size;
             canvas.height = size;
           }
-          if (state.mapData) {
-            renderMinimap();
-          } else {
-            clearMinimap();
-          }
+          renderMinimap();
         }
 
         function toggleMinimap() {
@@ -6207,6 +6832,17 @@
           if (!window.__teleopKeysEnabled) return;
           const key = event.key.toLowerCase();
 
+          if (event.altKey && event.code === 'KeyW' && isKeyDown && canAim()) {
+            event.preventDefault();
+            if (!event.repeat) aimAt(0.5, 0.72);
+            return;
+          }
+          if (key === 'shift') {
+            state.keysPressed.shift = event.shiftKey;
+            if (anyMovementKeyHeld()) updateAxesFromKeyboard();
+            return;
+          }
+
           // Movement keys (WASD / arrows)
           if (MOVEMENT_KEYS.includes(key)) {
             event.preventDefault();
@@ -6235,6 +6871,7 @@
           // Camera pan/tilt keys (IJKL)
           if (CAMERA_KEYS.includes(key)) {
             event.preventDefault();
+            state.keysPressed.shift = event.shiftKey;
             state.keysPressed[key] = isKeyDown;
 
             // Start/stop camera movement based on whether any camera key is held
@@ -6296,13 +6933,15 @@
           const keys = state.keysPressed;
           let changed = false;
 
-          // I = tilt up, K = tilt down
-          if (keys['i']) {
-            cameraTiltDelta += CAMERA_STEP;
-            changed = true;
-          }
-          if (keys['k']) {
-            cameraTiltDelta -= CAMERA_STEP;
+          const vertical = Number(Boolean(keys.i)) - Number(Boolean(keys.k));
+          if (vertical && keys.shift) {
+            if (!state.viewOnly && state.controlChannel?.readyState === 'open' &&
+                state.caps[capPrefix() + 'camera/optical_zoom']?.value === true) {
+              sendRobotCommand({type:'camera_optical_zoom', step:vertical});
+              resetIdleTimeout();
+            }
+          } else if (vertical) {
+            cameraTiltDelta += vertical * CAMERA_STEP;
             changed = true;
           }
 
@@ -6345,13 +6984,17 @@
           cameraTiltDelta = 0;
           resetIdleTimeout();
           try {
-            state.controlChannel.send(JSON.stringify(payload));
+            sendRobotCommand(payload);
           } catch (err) {
             console.error('[data] camera_ptz send failed:', err);
           }
         }
 
         function resetJoy(sendCommands = true) {
+          if (aimTimer && sendCommands && state.controlChannel?.readyState === 'open') {
+            sendRobotCommand({type:'aim_cancel'});
+          }
+          stopAiming();
           stopKeySending();
           stopCameraPtz();
           state.joyAxes = [0, 0, 0, 0, 0, 0];
@@ -6421,6 +7064,8 @@
           state.joyAxes[3] = applyDeadzone(gp.axes[2] || 0);  // right stick X
           state.joyAxes[4] = -applyDeadzone(gp.axes[3] || 0); // right stick Y (inverted)
           state.joyAxes[5] = gp.buttons[7] ? gp.buttons[7].value : 0;  // right trigger
+
+          if (gp.buttons[10]?.pressed && !state.joyButtons[10]) aimAt(0.5, 0.72);
 
           // Map buttons
           for (let i = 0; i < Math.min(gp.buttons.length, state.joyButtons.length); i++) {
@@ -6601,7 +7246,14 @@
         }
         const hudMinimap = document.getElementById('hud-minimap');
         if (hudMinimap) {
-          hudMinimap.addEventListener('click', () => toggleMinimap());
+          hudMinimap.addEventListener('click', event => {
+            const model=state.caps[capPrefix()+'navigation/map']?.value;
+            const control=state.caps[capPrefix()+'navigation/waypoint']?.value;
+            if(event.target.id==='minimap-canvas' && canAim('map') && model?.map_id && model.map_id===control?.map_id){
+              const point=event.target.mapPoint?.(event);
+              if(point)aimAt(null,null,{map_id:model.map_id,point});
+            }else toggleMinimap();
+          });
         }
         window.addEventListener('keydown', (event) => {
           if (event.key.toLowerCase() !== 'm') return;
@@ -6715,8 +7367,8 @@
         // Also show ghost camera joystick for local IJKL inputs
         function updateLocalCameraGhost() {
           const keys = state.keysPressed;
-          const hasI = keys['i'];
-          const hasK = keys['k'];
+          const hasI = !keys.shift && keys['i'];
+          const hasK = !keys.shift && keys['k'];
           const hasJ = keys['j'];
           const hasL = keys['l'];
 
@@ -6853,21 +7505,23 @@
           if (!state.authToken) return;
           if (lobbyId) {
             const detail = await fetchLobbyDetail(lobbyId);
+            if (!detail?.can_edit_settings) {
+              if (detail) await openLobbyDetail(lobbyId);
+              return;
+            }
             state.manageLobby = detail;
             manageTitle.textContent = `Manage ${detail.name}`;
             populateLobbyForm(detail);
             renderManageRobots();
             showView('manage');
             resetBotForm();
-            syncLobbyMediaGraphEditor(detail.id);
           } else {
             state.manageLobby = null;
-            manageTitle.textContent = 'Create lobby';
+            manageTitle.textContent = 'Create station';
             populateLobbyForm(null);
             renderManageRobots();
             showView('manage');
             resetBotForm();
-            syncLobbyMediaGraphEditor(null);
           }
         }
 
@@ -6878,7 +7532,134 @@
           return resp.json();
         }
 
+        const bookingSettings = document.getElementById('booking-settings');
+        function publicBookingUrl(id) {
+          const url = new URL('booking.html', window.stationDesktop?.webUrls?.[window.stationEnvironment] || location.href);
+          url.hash = 'station/' + id;
+          return url.href;
+        }
+        function showBookingSettings(lobby) {
+          document.getElementById('booking-editor').hidden = !lobby?.can_edit_settings;
+          if (!lobby?.can_edit_settings) return;
+          const page = lobby.booking_page || {};
+          const fields = bookingSettings.elements;
+          fields.enabled.checked = !!page.enabled;
+          fields.location.value = page.location || '';
+          fields.timezone.value = page.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+          fields.opens.value = page.opens ?? 0;
+          fields.closes.value = page.closes ?? 24;
+          fields.preview.value = page.preview || '';
+          const robots = [...(lobby.bots || []), ...(lobby.virtual_players || [])].filter(b => !b.is_deleted);
+          fields.robot.replaceChildren(...robots.map(b => new Option(b.name, b.ros_namespace || b.namespace)));
+          if (page.robot) fields.robot.value = page.robot;
+          const link = document.getElementById('public-booking-link');
+          link.href = publicBookingUrl(lobby.id);
+          link.hidden = !lobby.is_public || !page.enabled;
+          document.getElementById('booking-message').textContent = '';
+        }
+        bookingSettings.onsubmit = async event => {
+          event.preventDefault();
+          const lobby = state.manageLobby;
+          if (!lobby?.can_edit_settings) return;
+          const f = bookingSettings.elements;
+          const body = {enabled:f.enabled.checked, location:f.location.value.trim(), robot:f.robot.value,
+            opens:Number(f.opens.value), closes:Number(f.closes.value), timezone:f.timezone.value.trim(), preview:f.preview.value.trim()};
+          const msg = document.getElementById('booking-message');
+          try {
+            const res = await authFetch(apiBase() + '/lobbies/' + lobby.id + '/booking-page', {
+              method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+            const data = await res.json();
+            if (!res.ok) throw Error(typeof data.detail === 'string' ? data.detail : data.detail?.[0]?.msg || 'Could not save booking page.');
+            lobby.booking_page = data;
+            showBookingSettings(lobby); msg.textContent = 'Saved.';
+          } catch(error) { msg.textContent = error.message; }
+        };
+
+        const equipmentForm = document.getElementById('robot-equipment');
+        async function showEquipment(lobby) {
+          equipmentForm.hidden = !(lobby?.robot_preset && lobby.can_edit_settings);
+          if (equipmentForm.hidden) return;
+          const status = equipmentForm.querySelector('output');
+          const fields = equipmentForm.elements;
+          fields.rover.replaceChildren();
+          fields.camera.replaceChildren();
+          status.textContent = '';
+          try {
+            const response = await authFetch(apiBase() + '/lobbies/' + lobby.id + '/equipment');
+            if (!response.ok) throw Error('Could not load station equipment.');
+            const data = await response.json();
+            if (state.manageLobby?.id !== lobby.id) return;
+            fields.rover.replaceChildren(...lobby.bots.filter(b=>!b.is_deleted).map(b=>new Option(b.name,b.ros_namespace)));
+            if (data.rover) fields.rover.value = data.rover;
+            fields.camera.replaceChildren(new Option('None',''), ...[...new Set([...data.cameras,data.camera].filter(Boolean))].map(t=>new Option(t,t)));
+            fields.camera.value = data.camera;
+          } catch (err) { status.textContent = err.message; }
+        }
+        equipmentForm.onsubmit = async event => {
+          event.preventDefault();
+          const lobby = state.manageLobby;
+          const fields = equipmentForm.elements;
+          const status = equipmentForm.querySelector('output');
+          try {
+            const response = await authFetch(apiBase() + '/lobbies/' + lobby.id + '/equipment', {
+              method:'PUT', headers:{'Content-Type':'application/json'},
+              body:JSON.stringify({rover:fields.rover.value, camera:fields.camera.value})});
+            if (!response.ok) throw Error((await response.json()).detail || 'Save failed.');
+            lobby.rover = fields.rover.value;
+            status.textContent = 'Saved.';
+          } catch(err) { status.textContent = err.message; }
+        };
+        document.getElementById('preview-room').onclick = () => {
+          previewStation = state.manageLobby.id;
+          syncStationFeed();
+        };
+        const workflowEditor = document.getElementById('workflow-editor');
+        const publishForm = document.getElementById('workflow-publish');
+        const publicationStatus = document.getElementById('workflow-publication');
+        let workflowStation;
+        async function showWorkflowEditor(lobby) {
+          workflowStation = lobby?.can_edit_settings && lobby.game_style === 'remote' && !lobby.robot_preset ? lobby.id : null;
+          workflowEditor.hidden = !workflowStation;
+          workflowEditor.open = false;
+          publishForm.reset();
+          publishForm.hidden = true;
+          publicationStatus.textContent = '';
+          if (!workflowStation) return;
+          const id = workflowStation;
+          try {
+            const response = await authFetch(apiBase() + '/stations/' + id + '/workflow');
+            if (!response.ok) throw Error('Could not load the published workflow.');
+            const publication = await response.json();
+            if (workflowStation !== id) return;
+            publishForm.hidden = Boolean(publication);
+            publicationStatus.textContent = publication ? 'Published ' + publication.entry : '';
+          } catch (error) { if (workflowStation === id) publicationStatus.textContent = error.message; }
+        }
+        publishForm.onsubmit = async event => {
+          event.preventDefault();
+          const id = workflowStation, file = publishForm.elements.bundle.files[0];
+          if (!id || !file) return;
+          const button = publishForm.querySelector('button');
+          button.disabled = true;
+          try {
+            if (file.size > 256 * 1024) throw Error('Choose a workflow JSON file under 256 KiB.');
+            const bundle = JSON.parse(await file.text());
+            if (workflowStation !== id) return;
+            const response = await authFetch(apiBase() + '/stations/' + id + '/workflow', {
+              method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify(bundle)
+            });
+            const result = await response.json();
+            if (!response.ok) throw Error(typeof result.detail === 'string' ? result.detail : 'Invalid workflow bundle.');
+            if (workflowStation !== id) return;
+            publishForm.hidden = true;
+            publicationStatus.textContent = 'Published ' + result.entry;
+          } catch (error) { if (workflowStation === id) publicationStatus.textContent = error.message; }
+          finally { button.disabled = false; }
+        };
         function populateLobbyForm(lobby) {
+          showWorkflowEditor(lobby);
+          showEquipment(lobby);
+          showBookingSettings(lobby);
           // Apply any pending offline changes on top of server data
           let pendingChanges = null;
           if (lobby?.id) {
@@ -6891,7 +7672,14 @@
           lobbyNameInput.value = lobby?.name || '';
           lobbyDescInput.value = lobby?.description || '';
           lobbyVisibilityInput.value = lobby?.is_public ? 'public' : 'private';
-          lobbyStyleInput.value = lobby?.game_style || 'remote';
+          const preset = lobby?.robot_preset;
+          lobbyStyleInput.querySelector('[value="robot"]').disabled = Boolean(lobby && !preset);
+          lobbyStyleInput.disabled = Boolean(preset);
+          lobbyStyleInput.value = preset ? 'robot' : lobby?.game_style || 'remote';
+          document.getElementById('website-url').value=lobby?.website?.url || '';
+          document.getElementById('website-embed').checked=!!lobby?.website?.embed;
+          document.getElementById('website-callback').value=lobby?.website?.callback || '';
+          document.getElementById('website-client-id').textContent=lobby?'Client ID: station-'+lobby.id:'';
           lobbyAllowSpawnInput.checked = lobby ? (lobby.game_listeners || []).includes('spawn_player') : true;
           updateSpawnToggleVisibility();
 
@@ -6979,16 +7767,20 @@
         }
 
         // Auto-save lobby fields on change (supports offline mode)
+        function websiteConfig(){
+          if(lobbyStyleInput.value!=='website')return null;
+          return {url:document.getElementById('website-url').value.trim(),embed:document.getElementById('website-embed').checked,callback:document.getElementById('website-callback').value.trim()};
+        }
         async function autoSaveLobby() {
           if (!state.manageLobby) return;
           const lobbyId = state.manageLobby.id;
-          const style = lobbyStyleInput.value;
+          const style = lobbyStyleInput.value === 'robot' ? 'remote' : lobbyStyleInput.value;
           const allowSpawn = lobbyAllowSpawnInput.checked;
           const body = {
             name: lobbyNameInput.value,
             description: lobbyDescInput.value || null,
-            is_public: lobbyVisibilityInput.value === 'public',
             game_style: style,
+            website: websiteConfig(),
             allow_spawn_players: allowSpawn,
           };
           // Mirror server-derived fields locally for immediate UI feedback
@@ -7018,6 +7810,15 @@
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(body),
             });
+            if (resp.status === 402 || resp.status===422) {
+              const problem = await resp.json();
+              const saved = await fetchLobbyDetail(lobbyId);
+              state.manageLobby = saved;
+              if (state.currentLobby?.id === lobbyId) { state.currentLobby = saved; renderLobbyDetail(); }
+              populateLobbyForm(saved);
+              lobbyMessage.textContent = typeof problem.detail==='string'?problem.detail:problem.detail[0]?.msg || 'Invalid settings.';
+              return;
+            }
             if (!resp.ok) throw new Error(await resp.text());
             lobbyMessage.textContent = 'Saved';
             removePendingLobbyChange(lobbyId);  // Clear any pending changes
@@ -7051,7 +7852,8 @@
         lobbyNameInput.addEventListener('blur', () => { if (state.manageLobby) autoSaveLobby(); });
         lobbyDescInput.addEventListener('blur', () => { if (state.manageLobby) autoSaveLobby(); });
         lobbyVisibilityInput.addEventListener('change', () => { if (state.manageLobby) autoSaveLobby(); });
-        lobbyStyleInput.addEventListener('change', () => { updateSpawnToggleVisibility(); if (state.manageLobby) autoSaveLobby(); });
+        lobbyStyleInput.addEventListener('change', () => { updateSpawnToggleVisibility(); if (state.manageLobby && (lobbyStyleInput.value!=='website' || websiteConfig().url)) autoSaveLobby(); });
+        for(const id of ['website-url','website-embed','website-callback'])document.getElementById(id).addEventListener('change',()=>{if(state.manageLobby)autoSaveLobby();});
         lobbyAllowSpawnInput.addEventListener('change', () => { if (state.manageLobby) autoSaveLobby(); });
 
         // For new lobbies, create on first field blur if name is filled
@@ -7060,8 +7862,11 @@
           // Only used for creating new lobbies now
           if (state.manageLobby) return;  // Already exists, auto-save handles updates
           if (!state.authToken) return;
+          if(!lobbyNameInput.value.trim() && lobbyStyleInput.value==='website'){
+            try{lobbyNameInput.value=new URL(websiteConfig().url).hostname;}catch{}
+          }
           if (!lobbyNameInput.value.trim()) {
-            lobbyMessage.textContent = 'Enter a lobby name';
+            lobbyMessage.textContent = 'Enter a station name';
             return;
           }
           lobbyMessage.textContent = 'Creating...';
@@ -7069,7 +7874,9 @@
             name: lobbyNameInput.value,
             description: lobbyDescInput.value || null,
             is_public: lobbyVisibilityInput.value === 'public',
-            game_style: lobbyStyleInput.value,
+            game_style: lobbyStyleInput.value === 'robot' ? 'remote' : lobbyStyleInput.value,
+            robot_preset: lobbyStyleInput.value === 'robot',
+            website: websiteConfig(),
             allow_spawn_players: lobbyAllowSpawnInput.checked,
           };
           try {
@@ -7080,12 +7887,13 @@
             });
             if (!resp.ok) throw new Error(await resp.text());
             const created = await resp.json();
-            lobbyMessage.textContent = 'Lobby created. Key copied to clipboard.';
-            copyText(created.access_key, 'Lobby key copied');
+            lobbyMessage.textContent = 'Station created. Key copied to clipboard.';
+            if(created.game_style==='website')lobbyMessage.textContent='Station created.';else copyText(created.access_key, 'Station key copied');
             const detail = await fetchLobbyDetail(created.id);
             state.manageLobby = detail;
             populateLobbyForm(detail);
             renderManageRobots();
+            showView('manage');
             fetchLobbies();
           } catch (err) {
             console.error(err);
@@ -7095,13 +7903,13 @@
 
         deleteLobbyBtn.addEventListener('click', async () => {
           if (!state.manageLobby) return;
-          if (!confirm('Delete this lobby?')) return;
+          if (!confirm('Delete this station?')) return;
           try {
             const resp = await authFetch(`${apiBase()}/lobbies/${state.manageLobby.id}`, {
               method: 'DELETE',
             });
             if (!resp.ok) throw new Error(await resp.text());
-            lobbyMessage.textContent = 'Lobby deleted.';
+            lobbyMessage.textContent = 'Station deleted.';
             const deletedId = state.manageLobby.id;
             state.manageLobby = null;
             if (state.currentLobby?.id === deletedId) {
@@ -7118,14 +7926,14 @@
 
         copyKeyBtn.addEventListener('click', () => {
           if (state.manageLobby?.access_key) {
-            copyText(state.manageLobby.access_key, 'Lobby key copied');
+            copyText(state.manageLobby.access_key, 'Station key copied');
           }
         });
 
         botForm.addEventListener('submit', async (event) => {
           event.preventDefault();
           if (!state.manageLobby) {
-            botMessage.textContent = 'Save the lobby first.';
+            botMessage.textContent = 'Save the station first.';
             return;
           }
           const payload = {
@@ -7217,6 +8025,22 @@
           return (rawText && rawText.trim()) || fallback;
         }
 
+        const authConfirm = document.getElementById('auth-confirm');
+        let registering = false;
+        function setRegistrationMode(enabled) {
+          registering = enabled;
+          document.getElementById('auth-heading').textContent = enabled ? 'Create an account' : 'Sign in';
+          loginBtn.textContent = enabled ? 'Create account' : 'Sign In';
+          registerBtn.textContent = enabled ? 'Back to sign in' : 'Sign Up';
+          authPasswordInput.autocomplete = enabled ? 'new-password' : 'current-password';
+          authPasswordInput.minLength = enabled ? 6 : 1;
+          authEmailInput.minLength = enabled ? 3 : 1;
+          authConfirm.hidden = authConfirm.disabled = !enabled;
+          authConfirm.required = enabled;
+          authConfirm.value = '';
+          authMessage.textContent = '';
+        }
+
         async function handleAuth(path) {
           const email = authEmailInput.value.trim();
           const password = authPasswordInput.value;
@@ -7224,7 +8048,13 @@
             authMessage.textContent = 'Enter a username and password.';
             return;
           }
-          authMessage.textContent = 'Working...';
+          if (path === 'register' && password !== authConfirm.value) {
+            authMessage.textContent = 'Passwords do not match. Enter the confirmation again.';
+            authConfirm.focus();
+            return;
+          }
+          loginBtn.disabled = registerBtn.disabled = true;
+          authMessage.textContent = path === 'register' ? 'Creating account…' : 'Signing in…';
           try {
             const resp = await fetch(`${apiBase()}/auth/${path}`, {
               method: 'POST',
@@ -7241,10 +8071,13 @@
             }
             const data = await resp.json();
             setAuth(data.access_token, data.user.email, rememberMeCheckbox.checked);
-            authMessage.textContent = path === 'login' ? 'Welcome back!' : 'Account created.';
+            authPasswordInput.value = '';
+            setRegistrationMode(false);
           } catch (err) {
             console.error(err);
             authMessage.textContent = 'Could not reach the server. Check your connection and try again.';
+          } finally {
+            loginBtn.disabled = registerBtn.disabled = false;
           }
         }
 
@@ -7267,11 +8100,11 @@
 
         authForm.addEventListener('submit', (e) => {
           e.preventDefault();
-          handleAuth('login');
+          if (!loginBtn.disabled) handleAuth(registering ? 'register' : 'login');
         });
 
         reauthForm.addEventListener('submit', handleReauth);
-        registerBtn.addEventListener('click', () => handleAuth('register'));
+        registerBtn.addEventListener('click', () => setRegistrationMode(!registering));
         logoutBtn.addEventListener('click', () => {
           setAuth('', '');
           setMenuOpen(false);

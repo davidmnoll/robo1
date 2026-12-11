@@ -58,7 +58,25 @@ export WEBOTS_PROJECT_PATH="${WEBOTS_PROJECT_PATH:-${SIM_WORKSPACE_ROOT}}"
 log "Sim logs will be written to ${LOG_PATH} and stdout"
 log "Launching Webots world ${WORLD_PATH}"
 
-if [[ "$GUI_MODE" == "true" ]]; then
+if [[ -n "${WEBOTS_VNC_PASSWORD_FILE:-}" ]]; then
+  [[ -s "$WEBOTS_VNC_PASSWORD_FILE" ]] || { log "Missing VNC password file"; exit 1; }
+  export QT_QPA_PLATFORM=xcb LIBGL_ALWAYS_SOFTWARE=1
+  display_file=$(mktemp)
+  Xvfb -displayfd 3 -screen 0 1440x900x24 -nolisten tcp 3>"$display_file" &
+  display_pid=$!
+  trap 'kill "$display_pid" 2>/dev/null || true; rm -f "$display_file"' EXIT
+  for ((i=0;i<100;i++)); do
+    [[ -s "$display_file" ]] && break
+    sleep 0.1
+  done
+  read -r display_number < "$display_file"
+  export DISPLAY=":$display_number"
+  xdpyinfo >/dev/null
+  openbox >/tmp/webots-openbox.log 2>&1 &
+  x11vnc -display "$DISPLAY" -passwdfile "$WEBOTS_VNC_PASSWORD_FILE" \
+    -rfbport 5900 -forever -shared -noxdamage -o /tmp/webots-vnc.log &
+  webots --stdout --stderr --batch --mode=realtime "$WORLD_PATH" 2>&1 | tee -a "$LOG_PATH"
+elif [[ "$GUI_MODE" == "true" ]]; then
   log "Running in GUI mode"
   # GUI mode - use host display
   webots --stdout --stderr --mode=realtime "${WORLD_PATH}" \

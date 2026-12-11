@@ -29,3 +29,16 @@ terraform apply
 ```
 
 Outputs include the App Engine URL, Cloud SQL connection name, and generated database credentials. These values feed the ROS camera forwarder (API base URL + lobby key) and any other consumers (e.g., analytics jobs).
+
+### Dev TLS recovery
+
+The dev dashboard deployment restores its Google Public CA account and certificate from the latest version of `robo1-dev-caddy-recovery` in Secret Manager when they are missing from the gateway. The workflow validates the files before enabling the hostname. The dev VM can add versions of this secret; the deployment identity reads it for recovery. The secret payload stays out of Terraform state.
+
+The gateway checks for changed keys, account metadata, or a renewed certificate every six hours and on dashboard deployments. To exercise recovery from the repository root, run `bash scripts/site/dev-tls.sh drill` with dev SSH and secret read access. It restores into a temporary directory and checks a TLS handshake in an offline Caddy container. A conflicting partial restore fails before overwriting existing keys.
+
+When provisioning a new dev project, a project operator grants the two identities access after Terraform creates the secret. For the current dev project the commands are
+
+```sh
+gcloud secrets add-iam-policy-binding robo1-dev-caddy-recovery --project=robo1-489405 --role=roles/secretmanager.secretVersionAdder --member=serviceAccount:robot-gateway-vm-dev@robo1-489405.iam.gserviceaccount.com
+gcloud secrets add-iam-policy-binding robo1-dev-caddy-recovery --project=robo1-489405 --role=roles/secretmanager.secretAccessor --member=serviceAccount:terraform@robo1-489405.iam.gserviceaccount.com
+```

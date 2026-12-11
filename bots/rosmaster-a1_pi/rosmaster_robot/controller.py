@@ -22,6 +22,7 @@ import time
 from pathlib import Path
 
 import rclpy
+from rclpy.clock import Clock, ClockType
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import Joy, LaserScan
@@ -98,7 +99,7 @@ class RosmasterController(Node):
     LINEAR_DECEL = 2.0      # m/s^2 - how fast to decelerate (faster than accel)
 
     # Timeout for auto-stop (seconds) - if no joy messages received
-    CMD_TIMEOUT = 0.5
+    CMD_TIMEOUT = 0.35
 
     # Control loop rate (Hz) - higher = smoother ramping
     CONTROL_RATE = 50.0
@@ -153,8 +154,8 @@ class RosmasterController(Node):
         self.current_steering = 0.0
 
         # Timing
-        self.last_joy_time = 0.0
-        self.last_control_time = time.time()
+        self.last_joy_time = None
+        self.last_control_time = time.monotonic()
         self.telemetry_counter = 0
 
         # Current camera servo angles
@@ -203,7 +204,8 @@ class RosmasterController(Node):
         self.get_logger().info(f"Publishing telemetry to {telemetry_topic}")
 
         # Timer for control loop (ramping) - runs at high rate
-        self.create_timer(1.0 / self.CONTROL_RATE, self.control_callback)
+        self.create_timer(1.0 / self.CONTROL_RATE, self.control_callback,
+                          clock=Clock(clock_type=ClockType.STEADY_TIME))
 
         # Telemetry is published from control callback at lower rate
         self.telemetry_interval = int(self.CONTROL_RATE / self.TELEMETRY_RATE)
@@ -225,13 +227,19 @@ class RosmasterController(Node):
         fwd_back = axes[1] if len(axes) > 1 else 0.0
         turn = axes[3] if len(axes) > 3 else 0.0
 
+        if not math.isfinite(fwd_back) or not math.isfinite(turn):
+            self.last_joy_time = None
+            return
+        fwd_back = max(-1.0, min(1.0, fwd_back))
+        turn = max(-1.0, min(1.0, turn))
+
         # Set target linear velocity (will be ramped)
         self.target_linear_x = fwd_back * self.MAX_LINEAR_SPEED
 
         # Set steering directly (-1 to +1, converted to servo angle in _set_motion)
         self.current_steering = turn
 
-        self.last_joy_time = time.time()
+        self.last_joy_time = time.monotonic()
 
         # Log every message to debug control issues
         if not hasattr(self, '_joy_msg_count'):
@@ -380,17 +388,18 @@ class RosmasterController(Node):
 
     def control_callback(self) -> None:
         """High-rate control loop for velocity ramping."""
-        current_time = time.time()
+        current_time = time.monotonic()
         dt = current_time - self.last_control_time
         self.last_control_time = current_time
 
         # Check for joy timeout - if no joy messages, stop
-        if self.last_joy_time > 0 and current_time - self.last_joy_time > self.CMD_TIMEOUT:
+        if self.last_joy_time is None or current_time - self.last_joy_time >= self.CMD_TIMEOUT:
             if self.target_linear_x != 0.0 or self.current_steering != 0.0:
                 self.get_logger().info(
                     f"Joy TIMEOUT: was target={self.target_linear_x:.2f}, steer={self.current_steering:.2f}"
                 )
             self.target_linear_x = 0.0
+            self.current_linear_x = 0.0
             self.current_steering = 0.0
 
         # Ramp linear velocity toward target
@@ -418,7 +427,7 @@ class RosmasterController(Node):
         self.telemetry_counter += 1
         if self.telemetry_counter >= self.telemetry_interval:
             self.telemetry_counter = 0
-            self._publish_telemetry(current_time)
+            self._publish_telemetry(time.time())
 
     def _ramp_velocity(
         self, current: float, target: float, accel: float, decel: float, dt: float

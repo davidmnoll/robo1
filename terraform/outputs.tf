@@ -1,6 +1,6 @@
 output "api_url" {
   description = "Public URL for the API endpoint"
-  value       = "https://${google_compute_address.api_ip.address}.sslip.io"
+  value       = local.is_dev ? "https://dev.robo1.app" : "https://${google_compute_address.api_ip.address}.sslip.io"
 }
 
 output "api_vm_ip" {

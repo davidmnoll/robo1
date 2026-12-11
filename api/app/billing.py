@@ -307,7 +307,7 @@ SUBSCRIPTION_PLANS: Dict[str, dict] = {
         "monthly_price_cents": 2000,
         "monthly_credit_cents": 2000,
         "currency": "usd",
-        "description": "Unlocks instant on-demand robot sessions + $20/mo in usage credits (top up anytime). Unsubscribed users can book individual pre-paid reservations.",
+        "description": "Includes gateway rendering for your map lobbies, instant on-demand robot sessions, and $20/mo in usage credits (top up anytime). Unsubscribed users can book individual pre-paid reservations.",
     },
 }
 
@@ -542,6 +542,7 @@ class StripeGateway:
         quote: dict,
         destination_account_id: Optional[str] = None,
         capture_method: str = "manual",
+        return_fragment: Optional[str] = None,
     ) -> dict:
         """Create a Stripe Platform Checkout Session with destination charge + optional manual capture.
 
@@ -609,6 +610,10 @@ class StripeGateway:
                 if fee_cents > 0:
                     pi_data["application_fee_amount"] = fee_cents
 
+            guest_return = None
+            if return_fragment:
+                site_root = self.dashboard_url.rsplit("/", 1)[0]
+                guest_return = f"{site_root}/booking.html#{return_fragment}"
             params: dict[str, Any] = {
                 "mode": "payment",
                 "customer_email": user_email if "@" in user_email else None,
@@ -620,8 +625,8 @@ class StripeGateway:
                     "bot_namespace": bot_namespace,
                     "capture_method": cap_method,
                 },
-                "success_url": f"{self.dashboard_url}#home?checkout=success&billing_session={billing_session_id}&lobby_id={lobby_id}",
-                "cancel_url": f"{self.dashboard_url}#home?checkout=cancel&billing_session={billing_session_id}&lobby_id={lobby_id}",
+                "success_url": guest_return or f"{self.dashboard_url}#home?checkout=success&billing_session={billing_session_id}&lobby_id={lobby_id}",
+                "cancel_url": guest_return or f"{self.dashboard_url}#home?checkout=cancel&billing_session={billing_session_id}&lobby_id={lobby_id}",
             }
             if params["customer_email"] is None:
                 params.pop("customer_email")
@@ -825,7 +830,7 @@ class StripeGateway:
                             "currency": cur,
                             "unit_amount": amt,
                             "product_data": {
-                                "name": f"Robot Arena Wallet Top-Up (${amt / 100:.2f})",
+                                "name": f"Robo1 Wallet Top-Up (${amt / 100:.2f})",
                                 "description": "Prepaid credits for reserving robots and virtual worlds",
                             },
                         },
@@ -895,7 +900,7 @@ class StripeGateway:
                         "unit_amount": price_cents,
                         "recurring": {"interval": "month"},
                         "product_data": {
-                            "name": f"Robot Arena {plan['name']} Plan",
+                            "name": f"Robo1 {plan['name']} Plan",
                             "description": plan.get("description") or f"${credit_cents / 100:.2f}/mo in credits",
                         },
                     },

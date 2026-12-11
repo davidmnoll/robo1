@@ -87,6 +87,9 @@ variable "cors_allow_origins" {
   type        = list(string)
   default     = [
     "https://davidmnoll.github.io",
+    "tauri://localhost",
+    "https://tauri.localhost",
+    "http://tauri.localhost",
     "http://localhost:4173",
     "http://localhost:5173"
   ]

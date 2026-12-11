@@ -1,0 +1,17 @@
+{
+  "identifier": "station-sensors",
+  "windows": [
+    "main",
+    "host-*"
+  ],
+  "permissions": [
+    "blec:allow-scan",
+    "blec:allow-stop-scan",
+    "blec:allow-connect",
+    "blec:allow-disconnect",
+    "blec:allow-check-permissions",
+    "blec:allow-list-services",
+    "blec:allow-subscribe",
+    "blec:allow-unsubscribe"
+  ]
+}

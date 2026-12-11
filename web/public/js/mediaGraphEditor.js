@@ -64,7 +64,7 @@ export class LobbyMediaGraphEditor {
           <button type="button" data-act="reset-template" class="ghost" style="padding:0.32rem 0.55rem;font-size:0.76rem;" title="Restore current default teleop stream template">Reset Template</button>
         </div>
         <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
-          <span style="font-size:0.72rem;padding:0.15rem 0.5rem;border-radius:999px;background:rgba(148,163,184,0.14);border:1px solid rgba(148,163,184,0.3);color:#cbd5e1;">🔒 Lobby-Private (unpublished)</span>
+          <span style="font-size:0.72rem;padding:0.15rem 0.5rem;border-radius:999px;background:rgba(148,163,184,0.14);border:1px solid rgba(148,163,184,0.3);color:#cbd5e1;">🔒 Station-Private (unpublished)</span>
           <button type="button" data-act="save" style="padding:0.35rem 0.85rem;font-size:0.8rem;">Save &amp; Apply Graph</button>
         </div>
       </div>
@@ -208,7 +208,7 @@ export class LobbyMediaGraphEditor {
   async load(lobbyId, { defaultTemplate = false } = {}) {
     this.lobbyId = lobbyId;
     this.pendingWire = null;
-    this.setStatus(defaultTemplate ? 'Restoring default teleop stream template...' : 'Loading lobby stream & UI graph...');
+    this.setStatus(defaultTemplate ? 'Restoring default teleop stream template...' : 'Loading station stream & UI graph...');
     try {
       const q = defaultTemplate ? '?default_template=true' : '';
       const resp = await this.authFetch(`${this.apiBase()}/lobbies/${lobbyId}/media-graph${q}`);

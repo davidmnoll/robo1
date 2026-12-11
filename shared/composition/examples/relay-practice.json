@@ -1,0 +1,169 @@
+{
+  "protocol": 1,
+  "entry": "RelayPractice@1",
+  "definitions": {
+    "RelayPractice@1": {
+      "implements": "RelayPractice@1",
+      "entry": "practice",
+      "distinct": [
+        [
+          "starter",
+          "finisher"
+        ]
+      ],
+      "steps": {
+        "practice": {
+          "call": "PlayRound@1",
+          "provider": "table_host",
+          "args": {
+            "table": "course",
+            "red": "starter",
+            "blue": "finisher"
+          },
+          "on": {
+            "finished": {
+              "bind": {
+                "first": "opening",
+                "second": "closing"
+              },
+              "return": "completed",
+              "values": {
+                "finish": "closing"
+              }
+            }
+          }
+        }
+      }
+    },
+    "PlayRound@1": {
+      "implements": "PlayRound@1",
+      "entry": "red_turn",
+      "distinct": [
+        [
+          "red",
+          "blue"
+        ]
+      ],
+      "steps": {
+        "red_turn": {
+          "call": "TakeTurn@1",
+          "provider_input": "red",
+          "args": {
+            "table": "table",
+            "player": "red"
+          },
+          "on": {
+            "played": {
+              "bind": {
+                "move": "first"
+              },
+              "next": "blue_turn"
+            }
+          }
+        },
+        "blue_turn": {
+          "call": "TakeTurn@1",
+          "provider_input": "blue",
+          "args": {
+            "table": "table",
+            "player": "blue"
+          },
+          "on": {
+            "played": {
+              "bind": {
+                "move": "second"
+              },
+              "return": "finished",
+              "values": {
+                "first": "first",
+                "second": "second"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "contracts": {
+    "RelayPractice@1": {
+      "inputs": [
+        [
+          "course",
+          "Table"
+        ],
+        [
+          "starter",
+          "Session"
+        ],
+        [
+          "finisher",
+          "Session"
+        ]
+      ],
+      "outcomes": {
+        "completed": [
+          [
+            "finish",
+            "Move",
+            "course",
+            "finisher"
+          ]
+        ]
+      }
+    },
+    "PlayRound@1": {
+      "inputs": [
+        [
+          "table",
+          "Table"
+        ],
+        [
+          "red",
+          "Session"
+        ],
+        [
+          "blue",
+          "Session"
+        ]
+      ],
+      "outcomes": {
+        "finished": [
+          [
+            "first",
+            "Move",
+            "table",
+            "red"
+          ],
+          [
+            "second",
+            "Move",
+            "table",
+            "blue"
+          ]
+        ]
+      }
+    },
+    "TakeTurn@1": {
+      "inputs": [
+        [
+          "table",
+          "Table"
+        ],
+        [
+          "player",
+          "Session"
+        ]
+      ],
+      "outcomes": {
+        "played": [
+          [
+            "move",
+            "Move",
+            "table",
+            "player"
+          ]
+        ]
+      }
+    }
+  }
+}

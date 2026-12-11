@@ -63,7 +63,7 @@ chmod 600 /etc/robot-gateway/secrets.env
 EOF_SCRIPT
 chmod +x /usr/local/bin/deploy_api.sh
 
-/usr/local/bin/deploy_api.sh ${api_image}
+${start_api}
 
 if [[ -n "$${ACME_EMAIL}" ]]; then
   cat >/etc/caddy/Caddyfile <<EOF_CADDY

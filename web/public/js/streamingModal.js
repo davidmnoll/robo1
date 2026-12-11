@@ -54,7 +54,7 @@ export function createStreamingController({
       }
     });
     if (!bots.length) {
-      sel.innerHTML = '<option value="">Open a lobby with a bot first</option>';
+      sel.innerHTML = '<option value="">Open a station with a bot first</option>';
       return;
     }
     bots.forEach((b) => {
@@ -180,7 +180,7 @@ export function createStreamingController({
     list.innerHTML = '';
     if (!streamingState.draftPipeInputs.length) {
       list.innerHTML =
-        '<p class="hint" style="margin:0;font-size:0.76rem;">No inputs added yet. Add 1–4 bot feeds below (can be from different lobbies).</p>';
+        '<p class="hint" style="margin:0;font-size:0.76rem;">No inputs added yet. Add 1–4 bot feeds below (can be from different stations).</p>';
       return;
     }
     streamingState.draftPipeInputs.forEach((inp, idx) => {
@@ -188,7 +188,7 @@ export function createStreamingController({
       row.style.cssText =
         'display:flex;justify-content:space-between;align-items:center;gap:0.5rem;padding:0.35rem 0.55rem;border-radius:6px;background:rgba(15,23,42,0.65);font-size:0.78rem;';
       const span = document.createElement('span');
-      span.textContent = `Slot #${idx + 1}: Lobby ${inp.source_lobby_id} • ${inp.source_bot_namespace} • Offer ${formatMoneyCents(inp.offered_rate_cents_per_min)}/min`;
+      span.textContent = `Slot #${idx + 1}: Station ${inp.source_lobby_id} • ${inp.source_bot_namespace} • Offer ${formatMoneyCents(inp.offered_rate_cents_per_min)}/min`;
       const rm = document.createElement('button');
       rm.type = 'button';
       rm.className = 'ghost';
@@ -473,7 +473,7 @@ export function createStreamingController({
         const ns = (document.getElementById('pipe-in-bot-ns')?.value || '').trim();
         const offerDollars = parseFloat(document.getElementById('pipe-in-offer-dollars')?.value || '0');
         if (!lid || !ns) {
-          if (pipeMsgEl) pipeMsgEl.textContent = 'Enter a source lobby ID and bot namespace.';
+          if (pipeMsgEl) pipeMsgEl.textContent = 'Enter a source station ID and bot namespace.';
           return;
         }
         if (streamingState.draftPipeInputs.length >= 4) {
@@ -525,7 +525,7 @@ export function createStreamingController({
             pipeMsgEl.textContent =
               data.pipe.status === 'active'
                 ? `Pipe ${data.pipe.output_namespace} auto-accepted & LIVE!`
-                : `Pipe ${data.pipe.output_namespace} created — awaiting source lobby inbox approval.`;
+                : `Pipe ${data.pipe.output_namespace} created — awaiting source station inbox approval.`;
           }
         } catch (err) {
           if (pipeMsgEl) pipeMsgEl.textContent = `Pipe failed: ${err.message}`;

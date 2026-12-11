@@ -1,0 +1,6 @@
+{
+  "productName": "Robo1 Dev",
+  "identifier": "com.robotgateway.virtual-lobby-dev",
+  "build": { "beforeBuildCommand": "npm run build:dev" },
+  "app": { "windows": [{ "title": "Robo1 Dev", "width": 1200, "height": 800 }] }
+}

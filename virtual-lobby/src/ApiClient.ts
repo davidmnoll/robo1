@@ -1,3 +1,4 @@
+import {openHost, confirmReplacement, registerHost, type Login} from './DesktopAccount';
 /**
  * API Client
  *
@@ -26,6 +27,7 @@ export interface ApiClientCallbacks {
   onElementAck?: (msgType: string, elementId: number) => void;
   onCapGoal?: (path: string, body: unknown, rawWire: string) => void;
   onCameraPose?: (namespace: string, pan: number, tilt: number) => void;
+  onRetire?: () => void;
   onDisconnect?: () => void;
 }
 
@@ -41,6 +43,7 @@ async function sha256Hex(str: string): Promise<string> {
 }
 
 export class ApiClient {
+
   private apiOrigin: string;
   private lobbyKey: string;
   private worldState: WorldState;
@@ -60,6 +63,7 @@ export class ApiClient {
     worldState: WorldState,
     apiBase: string = DEFAULT_API_BASE,
     callbacks: ApiClientCallbacks = {},
+    private account?: Login,
   ) {
     this.apiOrigin = normalizeApiOrigin(apiBase || DEFAULT_API_BASE);
     this.lobbyKey = lobbyKey;
@@ -69,8 +73,8 @@ export class ApiClient {
 
   async fetchIceServers(): Promise<RTCIceServer[]> {
     try {
-      const resp = await fetch(`${this.apiOrigin}/api/internal/ice-servers`, {
-        headers: { 'x-api-key': this.lobbyKey },
+      const resp = await fetch(this.apiOrigin+(this.account?"/api/ice-servers":"/api/internal/ice-servers"), {
+        headers: this.account?{Authorization:'Bearer '+this.account.token}:{ 'x-api-key': this.lobbyKey },
       });
       if (!resp.ok) return [];
       const data = await resp.json();
@@ -82,31 +86,29 @@ export class ApiClient {
 
   async connect(renderVideo = true): Promise<void> {
     return new Promise((resolve, reject) => {
-      const wsOrigin = this.apiOrigin.replace(/^http/, 'ws');
-      const url = `${wsOrigin}/api/internal/ws/lobbies?api_key=${encodeURIComponent(this.lobbyKey)}`;
-
-      console.log('[ApiClient] Connecting to:', wsOrigin);
-
-      this.ws = new WebSocket(url);
+      this.ws = openHost(this.lobbyKey,this.account);
       let settled = false;
 
-      this.ws.onopen = () => {
-        console.log('[ApiClient] Connected');
-        this.connected = true;
-        settled = true;
-
-        // Register as desktop virtual lobby host (attaches `world_host` role)
-        this.send({ type: 'register_virtual_host', render_video: renderVideo });
-
-        // Request full world state (elements + players)
-        this.send({ type: 'get_world_state' });
-
-        resolve();
-      };
+      const socket=this.ws;
+      const registration={type:'register_virtual_host',style:'raycast',dom_host:false,car_host:true,render_video:renderVideo};
+      socket.onopen=()=>registerHost(socket,registration);
 
       this.ws.onmessage = (event) => {
         try {
           const msg = JSON.parse(event.data);
+          if (msg.type==='studio_retire'){
+            this.callbacks.onRetire?.();
+            socket.close();
+            return;
+          }
+          if (!settled && msg.type==='studio_error' && confirmReplacement(socket,msg.replace_host,registration))return;
+          if (!settled && (msg.type === 'registered_virtual_host' || msg.type === 'registered_virtual_editor')){
+            this.connected=true;
+            this.send({ type:'get_world_state' });
+            settled=true;resolve();
+          } else if (!settled && msg.type==='studio_error'){
+            settled=true;reject(Error(msg.detail));this.ws?.close();return;
+          }
           this.handleMessage(msg);
         } catch (e) {
           console.error('[ApiClient] Failed to parse message:', e);
@@ -249,6 +251,11 @@ export class ApiClient {
     }
 
     switch (msgType) {
+      case 'car_attach':
+      case 'car_detach':
+      case 'table_event':
+        window.dispatchEvent(new CustomEvent('station-car-event',{detail:msg}));
+        break;
       case 'registered':
       case 'registered_virtual_editor':
       case 'registered_virtual_host':
@@ -337,7 +344,7 @@ export class ApiClient {
 
       case 'start_stream':
         if (typeof msg.robot === 'string') {
-          if (this.worldState.getPlayer(msg.robot)) this.callbacks.onStartStream?.(msg.robot);
+          if (this.connected && this.worldState.getPlayer(msg.robot)) this.callbacks.onStartStream?.(msg.robot);
           else this.pendingStreams.add(msg.robot);
         }
         break;

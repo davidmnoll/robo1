@@ -1,0 +1,24 @@
+{
+  "implements": "Inspect@1",
+  "entry": "navigate",
+  "steps": {
+    "navigate": {
+      "call": "Navigate@1", "provider": "rover", "args": {"target":"target"},
+      "on": {
+        "arrived": {"bind":{"arrival":"arrival"}, "next":"capture"},
+        "blocked": {"bind":{"obstacle":"obstacle"}, "return":"blocked", "values":{"obstacle":"obstacle"}}
+      }
+    },
+    "capture": {
+      "call":"Capture@1", "provider":"camera", "args":{"target":"target","arrival":"arrival"},
+      "on":{"captured":{"bind":{"photo":"photo"}, "next":"review"}}
+    },
+    "review": {
+      "call":"Review@1", "provider":"reviewer", "args":{"target":"target","photo":"photo"},
+      "on":{
+        "accepted":{"bind":{"approval":"approval"}, "return":"inspected", "values":{"photo":"photo","approval":"approval"}},
+        "retake":{"next":"capture"}
+      }
+    }
+  }
+}

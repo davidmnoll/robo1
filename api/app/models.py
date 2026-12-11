@@ -51,6 +51,7 @@ class Lobby(Base):
     is_deleted = Column(Boolean, nullable=False, default=False, server_default=text("false"))
     # Virtual-lobby game style ("remote" = external robots, "raycast", "dom"…)
     game_style = Column(String(32), nullable=False, default="remote", server_default=text("'remote'"))
+    robot_preset = Column(Boolean, nullable=False, default=False, server_default=text("false"))
     # Active event listeners registered with the game (e.g. ["spawn_player"]).
     game_listeners = Column(JSON, nullable=False, default=list, server_default=text("'[]'"))
 
@@ -59,6 +60,23 @@ class Lobby(Base):
     chat_messages = relationship("ChatMessage", back_populates="lobby", cascade="all, delete-orphan")
     virtual_elements = relationship("VirtualWorldElement", back_populates="lobby", cascade="all, delete-orphan")
     virtual_players = relationship("VirtualPlayer", back_populates="lobby", cascade="all, delete-orphan")
+
+
+class LobbyMembership(Base):
+    __tablename__ = "lobby_memberships"
+
+    lobby_id = Column(Integer, ForeignKey("lobbies.id"), primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    role = Column(String(16), nullable=False)
+
+
+class RestrictedLobbyService(Base):
+    __tablename__ = "restricted_lobby_services"
+
+    lobby_id = Column(Integer, ForeignKey("lobbies.id"), primary_key=True)
+    service_id = Column(String(255), primary_key=True)
+    audience = Column(JSON, nullable=False)
+    service = Column(JSON, nullable=False)
 
 
 class Bot(Base):
@@ -208,7 +226,9 @@ class BillingSession(Base):
     id = Column(Integer, primary_key=True, index=True)
     lobby_id = Column(Integer, ForeignKey("lobbies.id", ondelete="CASCADE"), nullable=False, index=True)
     bot_namespace = Column(String(255), nullable=False, index=True)
-    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
+    guest_key_hash = Column(String(64), nullable=True)
+    guest_checkout_url = Column(Text, nullable=True)
     user_email = Column(String(255), nullable=False, default="")
     status = Column(String(32), nullable=False, default="pending_payment", index=True)
     booking_type = Column(String(16), nullable=False, default="on_demand")  # on_demand | reserved
@@ -395,3 +415,168 @@ class LobbyMediaGraph(Base):
     graph_json = Column(JSON, nullable=False, default=dict)
     resolved_routes_json = Column(JSON, nullable=False, default=dict)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
+class LobbyInvite(Base):
+    __tablename__ = "lobby_invites"
+
+    lobby_id = Column(Integer, ForeignKey("lobbies.id"), primary_key=True)
+    code = Column(String(64), nullable=False, unique=True)
+    password_hash = Column(String(255), nullable=True)
+
+
+class Friendship(Base):
+    __tablename__ = "friendships"
+    low_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    high_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    requested_by = Column(Integer, ForeignKey("users.id"), nullable=False)
+    accepted = Column(Boolean, nullable=False, default=False)
+
+
+class CarPassenger(Base):
+    __tablename__ = "car_passengers"
+    user_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    driver_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+
+
+class CarLayout(Base):
+    __tablename__ = "car_layouts"
+    driver_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    separate_control = Column(String(16), nullable=True)
+    preparing_station = Column(Integer, ForeignKey("lobbies.id"), nullable=True)
+    device_seats = Column(JSON, nullable=False, default=list)
+
+
+class CarInvitation(Base):
+    __tablename__ = "car_invitations"
+    driver_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+
+
+class CarNavigation(Base):
+    __tablename__ = "car_navigation"
+    driver_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    browse = Column(String(512), nullable=False, default="")
+    station_id = Column(Integer, ForeignKey("lobbies.id"), nullable=True)
+    revision = Column(Integer, nullable=False, default=0)
+
+
+class CarProposal(Base):
+    __tablename__ = "car_station_proposals"
+    driver_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    ballot = Column(String(40), nullable=False)
+    station_id = Column(Integer, ForeignKey("lobbies.id"), nullable=False)
+    proposed_by = Column(Integer, ForeignKey("users.id"), nullable=False)
+    approvals = Column(JSON, nullable=False)
+
+
+class DeviceReport(Base):
+    __tablename__ = "car_device_reports"
+    user_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    device_id = Column(String(64), primary_key=True)
+    capabilities = Column(JSON, nullable=False)
+    updated_at = Column(DateTime, nullable=False, index=True)
+
+
+class StationEntryRule(Base):
+    __tablename__ = "station_entry_rules"
+    station_id = Column(Integer, ForeignKey("lobbies.id"), primary_key=True)
+    requirements = Column(JSON, nullable=False)
+
+class StationWorkflow(Base):
+    __tablename__ = "station_workflows"
+    station_id = Column(Integer, ForeignKey("lobbies.id"), primary_key=True)
+    publication = Column(JSON, nullable=False)
+
+
+class StationSeatPlan(Base):
+    __tablename__ = "station_seat_plans"
+    station_id = Column(Integer, ForeignKey("lobbies.id"), primary_key=True)
+    groups = Column(JSON, nullable=False, default=list)
+
+
+class CarSessionClaim(Base):
+    __tablename__ = "car_session_claims"
+    __table_args__ = (UniqueConstraint("driver_id","station_id","user_id","device_id"),)
+    driver_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    station_id = Column(Integer, ForeignKey("lobbies.id"), primary_key=True)
+    seat = Column(String(48), primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    device_id = Column(String(64), nullable=False)
+
+
+class StationOptions(Base):
+    __tablename__ = "station_options"
+    station_id = Column(Integer, ForeignKey("lobbies.id"), primary_key=True)
+    website = Column(JSON, nullable=True)
+    roles = Column(JSON, nullable=False, default=list)
+
+
+class StationVisit(Base):
+    __tablename__ = "station_visits"
+    driver_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    station_id = Column(Integer, ForeignKey("lobbies.id"), nullable=False)
+    visit_id = Column(String(64), nullable=False)
+    claims = Column(JSON, nullable=False, default=dict)
+
+
+class StationAuthorization(Base):
+    __tablename__ = "station_authorizations"
+    request_id = Column(String(64), primary_key=True)
+    station_id = Column(Integer, ForeignKey("lobbies.id"), nullable=False)
+    callback = Column(String(2048), nullable=False)
+    challenge = Column(String(43), nullable=False)
+    state = Column(String(512), nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    visit_id = Column(String(64), nullable=True)
+    code_hash = Column(String(64), nullable=True, unique=True)
+    token_hash = Column(String(64), nullable=True, unique=True)
+    expires = Column(DateTime, nullable=False,index=True)
+
+
+class RobotEquipment(Base):
+    __tablename__ = "robot_equipment"
+    station_id = Column(Integer, ForeignKey("lobbies.id"), primary_key=True)
+    rover = Column(String(255), nullable=False)
+    camera = Column(String(255), nullable=False)
+
+
+class StationBookingPage(Base):
+    __tablename__ = "station_booking_pages"
+
+    lobby_id = Column(Integer, ForeignKey("lobbies.id"), primary_key=True)
+    settings = Column(JSON, nullable=False)
+
+
+class NavigationMap(Base):
+    __tablename__ = "navigation_maps"
+    station_id = Column(Integer, ForeignKey("lobbies.id"), primary_key=True)
+    revision = Column(String(64), nullable=False)
+    layout = Column(JSON, nullable=False)
+
+
+class WalkingTask(Base):
+    __tablename__ = "walking_tasks"
+    id = Column(String(36), primary_key=True)
+    station_id = Column(Integer, ForeignKey("lobbies.id"), nullable=False, index=True)
+    owner_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    map_revision = Column(String(64), nullable=False)
+    layout = Column(JSON, nullable=False)
+    destination = Column(String(48), nullable=False)
+    on_disconnect = Column(String(12), nullable=False)
+    on_blocked = Column(String(12), nullable=False, default="pause")
+    epoch = Column(String(36))
+    attempt_started = Column(DateTime)
+    evidence = Column(JSON)
+    request_key = Column(String(80), nullable=False)
+    __table_args__ = (UniqueConstraint("station_id","owner_id","request_key"),)
+    state = Column(String(16), nullable=False, default="waiting")
+    reason = Column(String(40))
+    last_landmark = Column(String(48))
+    localized_at = Column(DateTime)
+    heading = Column(Float)
+    heading_at = Column(DateTime)
+    next_landmark = Column(String(48))
+    closed_links = Column(JSON, nullable=False, default=list)
+    connection = Column(String(40), index=True)
+    lease_until = Column(DateTime)

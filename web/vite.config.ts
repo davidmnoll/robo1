@@ -12,6 +12,7 @@ export default defineConfig({
   publicDir: false,
   build: {
     outDir,
+    rollupOptions: { input: { dashboard: resolve(rootDir, "index.html"), booking: resolve(rootDir, "booking.html") } },
     emptyOutDir: true,
   },
   server: {

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer"><meta name="robots" content="noindex">
+  <link rel="icon" href="./robo1.svg" type="image/svg+xml">
+  <title>Station reservations · Robo1</title>
+  <link rel="stylesheet" href="./css/app.css">
+  <style>
+    body { min-height:100dvh; padding:clamp(1rem,6vw,4rem) 1rem; box-sizing:border-box }
+    main { box-sizing:border-box; width:min(100%,42rem); margin:auto }
+    h1 { line-height:1.15; overflow-wrap:anywhere }
+    section,form { display:grid; gap:1rem }
+    [hidden] { display:none!important }
+    video { width:100%; max-height:55vh; background:#10151b; border-radius:8px }
+    .row { display:flex; gap:.75rem; flex-wrap:wrap }
+    .row label { flex:1 1 10rem }
+    #drive button { touch-action:none; user-select:none }
+    #busy { max-height:10rem; overflow:auto }
+  </style>
+</head>
+<body><main class="card">
+  <h1 id="title">Station reservation</h1>
+  <p id="message" role="status">Loading…</p>
+  <section id="station" hidden>
+    <p id="place"></p><p id="description" hidden></p>
+    <video id="preview" controls muted playsinline hidden></video>
+    <details id="calendar" hidden><summary>Reserved times</summary><ul id="busy"></ul></details>
+    <form id="reserve">
+      <div class="row">
+        <label>Start in your local time<input type="datetime-local" id="start" required></label>
+        <label>Minutes<input type="number" id="minutes" required min="1" max="240" value="15"></label>
+      </div>
+      <p id="price" aria-live="polite"></p><p id="approval" hidden>The station owner reviews reservations before payment is captured.</p>
+      <button id="book" disabled>Reserve</button>
+    </form>
+  </section>
+  <section id="session" hidden>
+    <p id="when"></p><p>Save this private link to return and operate during your reservation.</p>
+    <div class="row"><button id="copy" class="secondary">Copy session link</button>
+    <button id="pay" hidden>Continue to payment</button><button id="connect" hidden>Connect to station</button></div>
+    <video id="camera" autoplay playsinline muted hidden></video>
+    <div id="drive" class="row" hidden>
+      <button data-drive="left">Turn left</button><button data-drive="forward">Forward</button>
+      <button data-drive="reverse">Reverse</button><button data-drive="right">Turn right</button>
+    </div>
+  </section>
+</main><script type="module" src="./js/publicBooking.js"></script></body></html>

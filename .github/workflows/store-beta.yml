@@ -1,0 +1,157 @@
+name: Store beta bundles
+on:
+  workflow_dispatch:
+    inputs:
+      upload_testflight:
+        type: boolean
+        description: Upload the signed iPhone build to TestFlight
+        default: false
+  push:
+    branches: [dev, main]
+permissions:
+  contents: read
+env:
+  VITE_ROBO1_MOBILE: '1'
+  VITE_MOBILE_TESTER_IDS: ${{ vars.MOBILE_TESTER_PROD_IDS }}
+  VITE_PROD_API_URL: https://www.robo1.app
+  VITE_PROD_WEB_URL: https://www.robo1.app/
+jobs:
+  dev_changes:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    outputs:
+      mobile: ${{ steps.paths.outputs.mobile }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: paths
+        uses: dorny/paths-filter@v3
+        with:
+          base: ${{ github.ref }}
+          filters: |
+            mobile:
+              - 'virtual-lobby/**'
+              - 'web/public/**'
+              - '.github/workflows/store-beta.yml'
+  build:
+    needs: dev_changes
+    if: >-
+      ${{ !cancelled() && (needs.dev_changes.result == 'skipped' || needs.dev_changes.outputs.mobile == 'true') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: android
+            os: ubuntu-latest
+            target: aarch64-linux-android
+          - platform: ios
+            os: xcode-27
+            target: aarch64-apple-ios
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: virtual-lobby
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+          components: ${{ matrix.platform == 'ios' && 'llvm-tools' || '' }}
+      - name: Identify Apple toolchain for native dependency cache
+        if: matrix.platform == 'ios'
+        id: xcode
+        run: echo "build=$(xcodebuild -version | awk '/Build version/{print $3}')" >> "$GITHUB_OUTPUT"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ steps.xcode.outputs.build }}
+          workspaces: virtual-lobby/src-tauri
+      - uses: actions/setup-java@v4
+        if: matrix.platform == 'android'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - if: matrix.platform == 'android'
+        run: echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+      - run: npm ci
+      - run: |
+          if [[ -z "$APPLE_DEVELOPMENT_TEAM" ]]; then unset APPLE_DEVELOPMENT_TEAM; fi
+          python3 scripts/mobile-init.py ${{ matrix.platform }}
+        env:
+          APPLE_DEVELOPMENT_TEAM: ${{ matrix.platform == 'ios' && secrets.APPLE_TEAM_ID || '' }}
+      - if: matrix.platform == 'android'
+        run: |
+          config=$(printf '{"bundle":{"android":{"versionCode":%d}}}' "$((1000 + GITHUB_RUN_NUMBER))")
+          npm run tauri -- android build --ci --aab --target aarch64 --config "$config"
+          bundle=$(find src-tauri/gen/android -name '*.aab' -print -quit)
+          cp "$bundle" Robo1.aab
+          unzip -p Robo1.aab base/manifest/AndroidManifest.xml > "$RUNNER_TEMP/android-manifest.pb"
+          python3 -c 'import pathlib, sys; assert b"\x0dapp.robo1.app" in pathlib.Path(sys.argv[1]).read_bytes()' "$RUNNER_TEMP/android-manifest.pb"
+      - name: Sign Google Play bundle
+        if: matrix.platform == 'android'
+        env:
+          STORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [[ -z "$STORE$ALIAS$PASSWORD" ]]; then
+            mv Robo1.aab Robo1-unsigned.aab
+            echo "Unsigned AAB. Configure Android upload signing to send it to Play." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          : "${STORE:?missing keystore}" "${ALIAS:?missing alias}" "${PASSWORD:?missing password}"
+          umask 077
+          trap 'rm -f "$RUNNER_TEMP/upload.keystore"' EXIT
+          printf '%s' "$STORE" | base64 -d > "$RUNNER_TEMP/upload.keystore"
+          jarsigner -keystore "$RUNNER_TEMP/upload.keystore" -storepass:env PASSWORD -keypass:env PASSWORD Robo1.aab "$ALIAS"
+          jarsigner -verify Robo1.aab | grep -F 'jar verified'
+      - if: matrix.platform == 'ios'
+        env:
+          VITE_DEVICE_NODE_DISABLED: '1'
+          APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          P8_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+          UPLOAD: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || inputs.upload_testflight }}
+        run: |
+          if [[ -z "$APPLE_DEVELOPMENT_TEAM" ]]; then unset APPLE_DEVELOPMENT_TEAM; fi
+          signing=(--no-sign --archive-only)
+          if [[ -n "$APPLE_API_KEY$APPLE_API_ISSUER$P8_BASE64" || "$UPLOAD" == "true" ]]; then
+            : "${APPLE_DEVELOPMENT_TEAM:?missing team}" "${APPLE_API_KEY:?missing key ID}" "${APPLE_API_ISSUER:?missing issuer}" "${P8_BASE64:?missing API key}"
+            umask 077
+            mkdir -p "$HOME/private_keys"
+            export APPLE_API_KEY_PATH="$HOME/private_keys/AuthKey_${APPLE_API_KEY}.p8"
+            trap 'rm -f "$APPLE_API_KEY_PATH"' EXIT
+            printf '%s' "$P8_BASE64" | base64 -D > "$APPLE_API_KEY_PATH"
+            signing=(--export-method app-store-connect)
+          else
+            unset APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_PATH
+          fi
+          npm run tauri -- ios build --ci "${signing[@]}" --target aarch64 --build-number "$GITHUB_RUN_NUMBER"
+          archive=$(find src-tauri/gen/apple -name '*.xcarchive' -print -quit)
+          app=$(find "$archive/Products/Applications" -maxdepth 1 -name '*.app' -print -quit)
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = app.robo1.app
+          test "$(plutil -extract CFBundleDisplayName raw "$app/Info.plist")" = Robo1
+          test "$(plutil -extract CFBundleSupportedPlatforms.0 raw "$app/Info.plist")" = iPhoneOS
+          minimum=$(plutil -extract MinimumOSVersion raw "$app/Info.plist")
+          sdk=$(plutil -extract DTSDKName raw "$app/Info.plist")
+          echo "Archived with $sdk for iOS $minimum and later"
+          [[ "$sdk" =~ ^iphoneos([0-9]+) && ${BASH_REMATCH[1]} -ge 27 ]]
+          [[ "${minimum%%.*}" -ge 15 ]]
+          ditto -c -k --keepParent "$archive" Robo1.xcarchive.zip
+          if [[ -n "$P8_BASE64" ]]; then
+            ipa=$(find src-tauri/gen/apple -name '*.ipa' -print -quit)
+            cp "$ipa" Robo1.ipa
+            if [[ "$UPLOAD" == "true" ]]; then
+              xcrun altool --upload-app --type ios --file Robo1.ipa --apiKey "$APPLE_API_KEY" --apiIssuer "$APPLE_API_ISSUER"
+            fi
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: store-beta-${{ matrix.platform }}
+          if-no-files-found: error
+          path: |
+            virtual-lobby/Robo1*.aab
+            virtual-lobby/Robo1.ipa
+            virtual-lobby/Robo1.xcarchive.zip

@@ -1,0 +1,131 @@
+{
+  "protocol": 1,
+  "entry": "Drive@2",
+  "definitions": {
+    "Drive@2": {
+      "implements": "Drive@2",
+      "entry": "claim",
+      "distinct": [],
+      "steps": {
+        "claim": {
+          "provider": "gateway",
+          "call": "ClaimControls@2",
+          "args": {
+            "rover": "rover",
+            "driver_session": "driver_session",
+            "camera_session": "camera_session"
+          },
+          "on": {
+            "held": {
+              "bind": {
+                "driver": "driver",
+                "camera": "camera"
+              },
+              "return": "held",
+              "values": {
+                "driver": "driver",
+                "camera": "camera"
+              }
+            },
+            "busy": {
+              "return": "busy",
+              "values": {}
+            }
+          }
+        }
+      }
+    }
+  },
+  "contracts": {
+    "Drive@2": {
+      "inputs": [
+        [
+          "rover",
+          "Rover"
+        ],
+        [
+          "driver_session",
+          "Session"
+        ],
+        [
+          "camera_session",
+          "Session"
+        ]
+      ],
+      "outcomes": {
+        "held": [
+          [
+            "driver",
+            "MotionGrant",
+            "rover",
+            "driver_session"
+          ],
+          [
+            "camera",
+            "CameraGrant",
+            "rover",
+            "camera_session"
+          ]
+        ],
+        "busy": []
+      }
+    },
+    "ClaimControls@2": {
+      "inputs": [
+        [
+          "rover",
+          "Rover"
+        ],
+        [
+          "driver_session",
+          "Session"
+        ],
+        [
+          "camera_session",
+          "Session"
+        ]
+      ],
+      "outcomes": {
+        "held": [
+          [
+            "driver",
+            "MotionGrant",
+            "rover",
+            "driver_session"
+          ],
+          [
+            "camera",
+            "CameraGrant",
+            "rover",
+            "camera_session"
+          ]
+        ],
+        "busy": []
+      }
+    }
+  },
+  "controls": {
+    "driver": {
+      "capability": "driver",
+      "commands": [
+        "joy",
+        "aim_point",
+        "aim_hold",
+        "aim_cancel",
+        "cmd_vel"
+      ],
+      "session_input": "driver_session"
+    },
+    "camera": {
+      "capability": "camera_control",
+      "commands": [
+        "camera_ptz",
+        "camera_optical_zoom"
+      ],
+      "session_input": "camera_session"
+    }
+  },
+  "session_defaults": {
+    "camera_session": "driver_session"
+  }
+}

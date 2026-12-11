@@ -19,6 +19,10 @@ env:
   ENVIRONMENT: dev
   DEV_FRONTEND_BUCKET: robo1-489405-dev-frontend
 
+concurrency:
+  group: deploy-robo1-dev
+  cancel-in-progress: false
+
 permissions:
   contents: read
   id-token: write
@@ -167,6 +171,16 @@ jobs:
           TF_VAR_ci_service_account_email: ${{ steps.ci_sa.outputs.email }}
           TF_VAR_db_deletion_protection: "false"
 
+      - name: Check dev VM lifecycle
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          set -euo pipefail
+          terraform show -json tfplan | jq -er '
+            [.resource_changes[] | select(.address == "google_compute_instance.api_vm") | .change.actions]
+            | if length != 1 or (.[0] | index("delete")) != null
+              then error("Dev deployment cannot delete or replace the gateway VM")
+              else "Dev VM plan: " + (.[0] | join(", ")) end'
+
       - name: Terraform Apply
         working-directory: ${{ env.TF_WORKING_DIR }}
         run: terraform apply -input=false -auto-approve tfplan
@@ -230,41 +244,35 @@ jobs:
             [ -n "${TWITCH_CLIENT_SECRET:-}" ] && printf 'TWITCH_CLIENT_SECRET=%s\n' "${TWITCH_CLIENT_SECRET}"
             [ -n "${TWITCH_CLIENT_ID:-}" ] && printf 'TWITCH_REDIRECT_URI=%s\n' "${TWITCH_CB}"
           } > "${SECRETS_FILE}"
-          # Retry loop to handle IAM propagation delays
-          for i in $(seq 1 5); do
+          # A fresh VM installs Docker and starts its initial API container before writing the Caddyfile.
+          for i in $(seq 1 15); do
             if gcloud compute ssh "${API_VM_NAME}" \
                 --project="${PROJECT_ID}" \
                 --zone="${API_VM_ZONE}" \
                 --tunnel-through-iap --ssh-key-expire-after=20m \
                 --ssh-flag="-T" \
-                --command="sudo install -m 600 /dev/stdin /etc/robot-gateway/secrets.env && sudo docker pull ${IMAGE} && (sudo docker rm -f robot-gateway 2>/dev/null || true) && sudo docker run -d --name robot-gateway --network host --restart=always --memory=2560m --memory-swap=2560m --env-file /etc/robot-gateway/env --env-file /etc/robot-gateway/secrets.env ${IMAGE}" < "${SECRETS_FILE}"; then
+                --command="sudo test -s /etc/caddy/Caddyfile && sudo test -s /etc/robot-gateway/env && sudo install -m 600 /dev/stdin /etc/robot-gateway/secrets.env && sudo docker pull ${IMAGE} && (sudo docker rm -f robot-gateway 2>/dev/null || true) && sudo docker run -d --name robot-gateway --network host --restart=always --memory=2560m --memory-swap=2560m --env-file /etc/robot-gateway/env --env-file /etc/robot-gateway/secrets.env ${IMAGE}" < "${SECRETS_FILE}"; then
               echo "Deploy succeeded on attempt ${i}"
               exit 0
             fi
-            echo "Attempt ${i}/5 failed, waiting 30s..."
+            echo "Attempt ${i}/15 failed, waiting 30s..."
             sleep 30
           done
-          echo "Deploy failed after 5 attempts" >&2
+          echo "Deploy failed after 15 attempts" >&2
           exit 1
 
-      - name: Verify API health
+      - name: Verify deployed API and record its boot image
         env:
-          API_URL: ${{ steps.tf_outputs.outputs.api_url }}
+          API_VM_NAME: ${{ steps.tf_outputs.outputs.api_vm_name }}
+          API_VM_ZONE: ${{ steps.tf_outputs.outputs.api_vm_zone }}
+          IMAGE: ${{ steps.ensure_image.outputs.api_image }}
         run: |
           set -euo pipefail
-          HEALTH_URL="${API_URL%/}/api/health/ready"
-          echo "Waiting for API at ${HEALTH_URL}..."
-          for i in $(seq 1 30); do
-            STATUS=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 "${HEALTH_URL}" 2>/dev/null || true)
-            if [ "${STATUS}" = "200" ]; then
-              echo "API is healthy (attempt ${i})"
-              exit 0
-            fi
-            echo "Attempt ${i}/30: status=${STATUS}, retrying in 5s..."
-            sleep 5
-          done
-          echo "API failed to become healthy after 150s" >&2
-          exit 1
+          gcloud compute ssh "${API_VM_NAME}" --project="${PROJECT_ID}" --zone="${API_VM_ZONE}" \
+            --tunnel-through-iap --ssh-key-expire-after=20m --ssh-flag="-T" \
+            --command="set -eu
+              curl -fsS --retry 30 --retry-all-errors --retry-delay 5 --max-time 5 -o /dev/null http://127.0.0.1:8080/api/health/ready
+              sudo bash -s -- '${IMAGE}'" < terraform/retain-dev-images.sh
 
   deploy_frontend:
     runs-on: ubuntu-latest
@@ -303,6 +311,12 @@ jobs:
 
       - name: Publish dashboard to dev.robo1.app
         run: bash scripts/site/deploy.sh dev.robo1.app
+
+      - name: Verify public dev HTTPS
+        run: curl -fsS --retry 30 --retry-all-errors --retry-delay 5 --max-time 5 -o /dev/null https://dev.robo1.app/api/health/ready
+
+      - name: Test dev TLS recovery in an isolated Caddy container
+        run: bash scripts/site/dev-tls.sh drill
 
       - name: Upload to GCS bucket
         run: |

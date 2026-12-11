@@ -332,7 +332,7 @@ async def post_discord_go_live(
     fields.append({"name": "Links", "value": " • ".join(links), "inline": False})
 
     embed_payload = {
-        "username": "Robot Arena Live",
+        "username": "Robo1 Live",
         "embeds": [
             {
                 "title": title or f"🔴 LIVE: {bot_name} in {lobby_name}",

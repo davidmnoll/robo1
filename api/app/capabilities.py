@@ -697,6 +697,7 @@ def _resolve_req_path(parent_path: str, req: str) -> str:
 
 
 _LOBBY_PATH_RE = re.compile(r"^lobby:(\d+)(?:/|$)")
+_SERVICE_SETTINGS_PATH = re.compile(r"^lobby:\d+/(?:services/|service/publish$)")
 _LOBBY_SERVICE_RE = re.compile(r"^lobby:(\d+)/services/([^/]+)$")
 _ROLE_SUB_RE = re.compile(r"^lobby:(\d+)/role/([^/]+)/([^/]+)/(.+)$")
 _ROLE_AUDIO_RE = re.compile(r"^lobby:(\d+)/role/([^/]+)/([^/]+)/audio/(produce|consume)$")
@@ -1114,7 +1115,7 @@ def _is_durable_path(path: str) -> bool:
     """Ephemeral connection-scoped witnesses and live endpoints are not persisted."""
     if f"/{SPEAKER_VOTE}s/" in path:
         return False
-    if "/members/" in path or path.endswith("/ready"):
+    if "/members/" in path or path.endswith(("/ready", "/video/feed")):
         return False
     if "/audio/produce" in path or "/audio/consume" in path or "/audio/routes/" in path:
         return False
@@ -1424,6 +1425,8 @@ class Broker:
         """Enforce role-based grants (and target Manifest.grants) before admitting a goal."""
         if writer == "server":
             return True, "server"
+        if _SERVICE_SETTINGS_PATH.match(path):
+            return False, "Service settings require the authenticated lobby editor"
 
         attachments = self._conn_attachments.get(writer, [])
         if not attachments:
@@ -1457,6 +1460,8 @@ class Broker:
         """Enforce role-based exports (and ancestor composite Manifest.exports) before admitting a proof."""
         if writer == "server":
             return True, "server"
+        if _SERVICE_SETTINGS_PATH.match(path):
+            return False, "Service settings require the authenticated lobby editor"
         if writer.startswith("bot:") and path.startswith(f"{writer}/"):
             return True, "bridge_owner"
 
@@ -1993,7 +1998,7 @@ class Broker:
                 return True
         return False
 
-    def admit_goal(self, writer: str, wire: str) -> Tuple[bool, str]:
+    def admit_goal(self, writer: str, wire: str, *, pending=None) -> Tuple[bool, str]:
         """Single unified entry point for admitting ANY capability goal from ANY transport.
 
         Returns (admitted, reason).
@@ -2055,6 +2060,12 @@ class Broker:
                 self._handle_service_goal(lid, rest, writer, body, goal_hash)
                 return True, "ok"
 
+        def track_provider(coro):
+            task = asyncio.ensure_future(coro)
+            if pending is not None:
+                pending.add(task)
+                task.add_done_callback(pending.discard)
+
         # 5. Hop 1 external bridge / desktop host (if robot-scoped and bridged)
         if path.startswith("bot:"):
             robot = path[len("bot:"):].split("/", 1)[0]
@@ -2062,13 +2073,13 @@ class Broker:
                 self._send(self._hop1[robot], wire)
                 return True, "forwarded_hop1"
             if robot in self._local_providers:
-                asyncio.ensure_future(self._local_providers[robot](path, writer, body, goal_hash))
+                track_provider(self._local_providers[robot](path, writer, body, goal_hash))
                 return True, "local_provider"
 
         # 6. Registered glob pattern providers (spawn_player, world/element/*, players/*, etc.)
         for pattern, handler in self._providers:
             if fnmatch.fnmatch(path, pattern):
-                asyncio.ensure_future(handler(path, writer, body, goal_hash))
+                track_provider(handler(path, writer, body, goal_hash))
                 return True, f"provider:{pattern}"
 
         logger.info("cap: no provider online for %s; goal dropped", path)

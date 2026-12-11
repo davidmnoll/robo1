@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/vite.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Virtual Lobby</title>
+    <title>Robo1</title>
     <style>
       :root {
         font-family: Inter, system-ui, Avenir, Helvetica, Arial, sans-serif;
@@ -190,23 +190,44 @@
         flex: 1;
         font-size: 0.875rem;
       }
+    #table-preview { display:block; }
+      .hosting-table #table-preview { display:flex; gap:.7rem;flex-wrap:wrap;align-content:flex-start;background:#173328;color:#fff4dc;padding:2rem;flex:1;overflow:auto; }
+      .hosting-table .main-content > :is(.toolbar,.canvas-container) {display:none}
+      #table-preview h2,#table-preview .tile-header {width:100%}
+      #table-preview .tile-dice,#table-preview .tile-scores {background:#284a3c;padding:.7rem;border-radius:.4rem}
+
+      .sidebar input:not([type=checkbox]),.sidebar select,.sidebar button {max-width:100%;width:100%;margin:.2rem 0;padding:.48rem;color:inherit;background:#213147;border:1px solid #53657b;border-radius:5px}
+      .sidebar label {display:block;font-size:.86rem}
+      [hidden]{display:none!important}
+      body:not([data-mode="raycast"]) .main-content > :is(.toolbar,.canvas-container,.status-bar),body:not([data-mode="raycast"]) .map-tool {display:none}
+      #studio-panel {padding:1rem;overflow:auto} #studio-panel pre {white-space:pre-wrap;overflow-wrap:anywhere}
+      #vnc-preview {max-width:100%;height:45vh} #screen-preview {max-width:100%;max-height:45vh}
+
+      .embedded-host .sidebar-header,.embedded-host .sidebar-content > .tool-section:first-child,
+      .embedded-host:not([data-mode="raycast"]) .sidebar {display:none}
+      .embedded-host #app {height:calc(100vh - 42px)}
+      #host-window-bar:not([hidden]) {height:42px;display:flex;align-items:center;justify-content:flex-end;gap:1rem;padding:0 1rem;background:#172234;color:white}
     </style>
   </head>
-  <body>
+  <body data-mode="raycast">
+    <header id="host-window-bar" hidden><span id="host-window-status" role="status"></span> <button id="end-host" type="button">Stop hosting</button></header>
     <div id="app">
       <div class="sidebar">
         <div class="sidebar-header">
-          <h1>Virtual Lobby</h1>
+          <h1>Robo1</h1>
+          <label id="environment-field" hidden>Environment<select id="environment"><option value="dev">Development</option><option value="local">Local</option><option value="prod">Production</option></select></label>
+          <label>Host activity<select id="lobby-type"><option value="raycast">Map Studio</option><option value="dom">Yahtzee</option><option value="ros">ROS 2</option><option value="screen">Screen or window sharing</option></select></label>
         </div>
         <div class="sidebar-content">
           <div class="tool-section">
-            <h3>Connection</h3>
-            <input type="text" id="api-url" placeholder="API URL (http://localhost:8080)" style="width:100%;margin-bottom:0.5rem;padding:0.4rem;background:#0f172a;border:1px solid #334155;border-radius:4px;color:#f8fafc;font-size:0.8rem;">
-            <input type="password" id="lobby-key" autocomplete="off" placeholder="Lobby Key" style="width:100%;margin-bottom:0.5rem;padding:0.4rem;background:#0f172a;border:1px solid #334155;border-radius:4px;color:#f8fafc;font-size:0.8rem;">
-            <label style="display:block;margin-bottom:.5rem"><input id="render-on-desktop" type="checkbox"> Stream desktop 3D view</label>
+            <form id="signin"><input id="username" aria-label="Username" placeholder="Username" autocomplete="username" required><input type="password" id="password" aria-label="Password" placeholder="Password" autocomplete="current-password" required><button>Sign in</button></form>
+            <div id="account" hidden><select id="lobbies" aria-label="Station"></select><button id="signout">Sign out</button></div>
+            <details id="manual"><summary>Use a station key</summary><input id="lobby-key" type="password" placeholder="Station key" autocomplete="off"></details>
+            <input id="api-url" type="hidden">
+            <p id="account-status" role="status"></p>
             <button id="connect-btn" class="tool-btn" style="width:100%;">Connect</button>
           </div>
-          <div class="tool-section">
+          <div class="tool-section map-tool">
             <h3>Tools</h3>
             <div class="tool-buttons">
               <button class="tool-btn active" data-tool="select">Select</button>
@@ -215,7 +236,7 @@
               <button class="tool-btn" data-tool="note">Note</button>
             </div>
           </div>
-          <div class="tool-section">
+          <div class="tool-section map-tool">
             <h3>Virtual Players</h3>
             <div id="players-list" class="players-list">
               <div class="player-item" style="color:#64748b;font-style:italic;">
@@ -226,6 +247,34 @@
         </div>
       </div>
       <div class="main-content">
+        <section id="studio-panel" hidden>
+          <section id="table-host" hidden><button id="publish-round">Publish two-seat workflow</button><p id="table-status">Connect a Yahtzee station to host a game.</p><button id="table-skip" hidden></button><button id="table-reset" hidden>New game</button><div id="table-preview"></div></section>
+          <section id="ros-panel" hidden>
+            <label>rosbridge URL <input id="ros-url" value="ws://127.0.0.1:9090"></label> <button id="ros-connect">Connect to ROS</button>
+            <label>Domain <input id="ros-domain" type="number" min="0" max="101" value="0" style="width:4em"></label> <button id="ros-local">Start local ROS 2</button> <button id="ros-stop" hidden>Stop local ROS 2</button>
+            <section id="device-controls" hidden>
+              <label>Device topic <input id="device-topic" value="/robo1/device"></label>
+              <button id="device-toggle" type="button">Start device node</button>
+              <details id="device-bluetooth" hidden><summary>Bluetooth sensor</summary>
+                <button id="ble-scan" type="button">Scan</button>
+                <select id="ble-device" aria-label="Bluetooth device"></select>
+                <button id="ble-connect" type="button">Connect</button>
+                <select id="ble-characteristic" aria-label="Notification characteristic"></select>
+                <button id="ble-listen" type="button">Read notifications</button>
+                <p id="ble-status" role="status"></p>
+              </details>
+            </section>
+            <p role="status" id="ros-status"></p><select id="ros-topic" aria-label="ROS topic"></select> <button id="ros-refresh">Refresh topics</button> <label><input id="ros-share" type="checkbox"> Share selected topic with station</label><pre id="ros-sample"></pre>
+          </section>
+          <section id="screen-panel" hidden>
+            <button id="pick-screen">Share a screen or window</button>
+            <details><summary>Share with remote control</summary>
+              <label>VNC source <input id="vnc-url" value="vnc://127.0.0.1:5900"></label>
+              <label>Username <input id="vnc-user" autocomplete="off"></label><label>Password <input id="vnc-password" type="password" autocomplete="off"></label>
+              <button id="start-vnc">Connect VNC source</button><p>Use a window-scoped VNC server to limit control to one window.</p>
+            </details>
+            <button id="stop-screen" hidden>Stop sharing</button><p id="screen-status" role="status"></p><div id="screen-peers"></div><video id="screen-preview" autoplay muted playsinline></video><div id="vnc-preview" hidden></div>
+          </section></section>
         <div class="toolbar">
           <span>Zoom:</span>
           <input type="range" id="zoom-slider" min="0.5" max="3" step="0.1" value="1">

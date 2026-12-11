@@ -18,6 +18,7 @@ import rclpy
 import websocket
 from aiortc import RTCConfiguration, RTCDataChannel, RTCIceServer, RTCPeerConnection, RTCSessionDescription, VideoStreamTrack, AudioStreamTrack
 from av import VideoFrame, AudioFrame
+from std_srvs.srv import Trigger
 from sensor_msgs.msg import Joy
 from rclpy.node import Node
 from rclpy.publisher import Publisher
@@ -234,6 +235,12 @@ class RobotBridgeNode(Node):
         self.ws_lock = threading.Lock()
         self.ws_app: websocket.WebSocketApp | None = None
 
+        self.feed_topic = os.getenv("LOBBY_FEED_TOPIC", "").strip()
+        self.camera_topics = []
+        self.feed_available = False
+        self.feed_peer = self.feed_subscription = self.feed_session = None
+        self.feed_lock = asyncio.Lock()
+
         # Discovered robots and their ROS resources
         self.discovered_robots: Set[str] = set()
         self.streaming_robots: Set[str] = set()
@@ -256,6 +263,9 @@ class RobotBridgeNode(Node):
         self._slam_map_channels: Dict[str, RTCDataChannel] = {}
 
         # SFU: one track and one PC per robot (forwarder -> server)
+        self.lens_clients = {}
+        self.lens_requests = {}
+        self.ready_lenses = set()
         self._video_tracks: Dict[str, RosVideoTrack] = {}
         self._audio_tracks: Dict[str, RosAudioTrack] = {}
         self._peer_connections: Dict[str, RTCPeerConnection] = {}
@@ -269,6 +279,7 @@ class RobotBridgeNode(Node):
         # Capability channel state (goal/proof envelopes; shared/capability.proto).
         # The bridge is the provider of the audio capabilities: it applies
         # goals to _audio_state and emits proofs of the applied values.
+        self.aim_publishers = {}
         self._cap_channels: Dict[str, RTCDataChannel] = {}
         self._cap_heads: Dict[str, str] = {}  # path -> our proof-chain head
         self._audio_state: Dict[str, dict] = {}  # robot -> {gain, muted, speaker_enabled}
@@ -322,8 +333,53 @@ class RobotBridgeNode(Node):
             if m:
                 found.add(m.group(1))
 
+        cameras = sorted(name for name, types in topic_names_and_types
+                         if "sensor_msgs/msg/Image" in types and self.count_publishers(name))
+        if cameras != self.camera_topics:
+            self.camera_topics = cameras
+            self._send_ws_message({"type": "station_cameras", "topics": cameras})
+        if self.feed_topic:
+            available = any(name == self.feed_topic and "sensor_msgs/msg/Image" in types
+                            for name, types in topic_names_and_types) and self.count_publishers(self.feed_topic) > 0
+            if available != self.feed_available:
+                self.feed_available = available
+                self._send_ws_message({"type":"station_feed", "available":available})
+
         new_robots = found - self.discovered_robots
         gone_robots = self.discovered_robots - found
+
+        services = {name for name, types in self.get_service_names_and_types()
+                    if "std_srvs/srv/Trigger" in types}
+        lenses = {ns for ns in found if all(f"/{ns}/optical_zoom/{action}" in services
+                                            for action in ("in", "out"))}
+        for ns in self.lens_clients.keys() - lenses:
+            for client in self.lens_clients.pop(ns).values():
+                self.destroy_client(client)
+            self.lens_requests.pop(ns, None)
+        for ns in lenses - self.lens_clients.keys():
+            self.lens_clients[ns] = {
+                step: self.create_client(Trigger, f"/{ns}/optical_zoom/{action}")
+                for step, action in ((1, "in"), (-1, "out"))
+            }
+        # ROS graph names can outlive the server while our clients exist.
+        ready = {ns for ns, clients in self.lens_clients.items()
+                 if all(client.service_is_ready() for client in clients.values())}
+        changed = self.ready_lenses ^ ready
+        self.ready_lenses = ready
+        for ns in changed:
+            self._send_cap_declarations(ns)
+
+        for robot in found:
+            # The Webots controller subscribes only when registered depth and pose are available.
+            topic = f"/{robot}/aim_control"
+            if robot not in self.aim_publishers and self.count_subscribers(topic):
+                self.aim_publishers[robot] = self.create_publisher(String, topic, 10)
+                self._send_cap_declarations(robot)
+        for robot in set(self.aim_publishers):
+            if robot not in found or not self.count_subscribers(f"/{robot}/aim_control"):
+                self.destroy_publisher(self.aim_publishers.pop(robot))
+                self._cap_send(robot, "navigation/aim_point", {"value": {"active": False, "ready": False}})
+                self._cap_send(robot, "navigation/waypoint", {"tombstone": True})
 
         for robot in new_robots:
             self.get_logger().info(f"Discovered robot: {robot}")
@@ -543,6 +599,9 @@ class RobotBridgeNode(Node):
         track = self._video_tracks.get(robot_id)
         if not track:
             return
+        self._push_image(track, robot_id, msg)
+
+    def _push_image(self, track, robot_id, msg, zoom=1.0):
         raw = bytes(msg.data)
         encoding = msg.encoding or "bgra8"
 
@@ -561,7 +620,14 @@ class RobotBridgeNode(Node):
         except ValueError as e:
             self.get_logger().warning(f"Frame conversion error for {robot_id}: {e}")
             return
+        if zoom > 1:
+            width = max(1, round(msg.width / zoom))
+            height = max(1, round(msg.height / zoom))
+            left, top = (msg.width - width) // 2, (msg.height - height) // 2
+            array = np.ascontiguousarray(array[top:top + height, left:left + width])
         frame = VideoFrame.from_ndarray(array, format="bgra")
+        if zoom > 1:
+            frame = frame.reformat(width=msg.width, height=msg.height)
         track.push_frame(frame)
 
     # ── ICE server config ────────────────────────────────────────────
@@ -878,8 +944,30 @@ class RobotBridgeNode(Node):
             "audio/muted": state["muted"],
             "audio/speaker/enabled": state["speaker_enabled"],
         }
+        self._cap_send(robot, "camera/zoom", {"tombstone": True})
+        if robot in self.ready_lenses:
+            self._cap_send(robot, "camera/optical_zoom", {
+                "manifest": {"mode": "PERSISTENT", "key": "CONST", "readOnly": True,
+                             "schema": {"type": "BOOL"}, "description": "Lens zoom"},
+                "value": True,
+            })
+        else:
+            self._cap_send(robot, "camera/optical_zoom", {"tombstone": True})
         for suffix, manifest in self._CAP_MANIFESTS.items():
             self._cap_send(robot, suffix, {"manifest": manifest, "value": values[suffix]})
+
+        if robot in self.aim_publishers:
+            deps = ("camera/stream", "motion/drive", "perception/scene_depth", "perception/object_detection")
+            status = {"mode": "PERSISTENT", "key": "CONST", "schema": {"type":"BOOL"}, "readOnly": True}
+            for suffix in deps:
+                self._cap_send(robot, suffix, {"manifest":status, "value":True})
+            self._cap_send(robot, "navigation/aim_point", {"manifest":{
+                **status, "requires":[f"bot:{robot}/{suffix}" for suffix in deps]
+            }, "value":{"ready": True, "active": True}})
+            self._cap_send(robot, "navigation/waypoint", {"manifest":{
+                "mode":"PERSISTENT", "key":"CONST", "readOnly":True,
+                "requires":[f"bot:{robot}/navigation/aim_point"],
+            }, "value":{"ready":True, "inputs":["camera"]}})
 
     def _handle_cap_message(self, robot: str, message: str) -> None:
         try:
@@ -948,6 +1036,17 @@ class RobotBridgeNode(Node):
                         f"axes[3]={axes[3] if len(axes) > 3 else 0:.2f}"
                     )
 
+            elif msg_type == "camera_optical_zoom":
+                step = data.get("step")
+                if type(step) is int and step in (-1, 1) and robot_id in self.streaming_robots:
+                    client = self.lens_clients.get(robot_id, {}).get(step)
+                    pending = self.lens_requests.get(robot_id)
+                    if client and client.service_is_ready() and (pending is None or pending.done()):
+                        self.lens_requests[robot_id] = client.call_async(Trigger.Request())
+            elif msg_type in ("aim_point", "aim_hold", "aim_cancel"):
+                publisher = self.aim_publishers.get(robot_id)
+                if publisher:
+                    publisher.publish(String(data=message))
             elif msg_type == "camera_ptz":
                 publisher = self.ptz_publishers.get(robot_id)
                 if not publisher:
@@ -1045,7 +1144,7 @@ class RobotBridgeNode(Node):
         websocket.enableTrace(False)
         while True:
             url = self._build_command_ws_url()
-            self.get_logger().info(f"Connecting to command websocket at {url}")
+            self.get_logger().info(f"Connecting to command websocket at {url.partition('?')[0]}")
             ws_app = websocket.WebSocketApp(
                 url,
                 on_open=self._ws_on_open,
@@ -1064,8 +1163,48 @@ class RobotBridgeNode(Node):
                     self.ws_app = None
             time.sleep(2.0)
 
+    async def _stop_feed(self):
+        if self.feed_subscription is not None:
+            self.destroy_subscription(self.feed_subscription)
+        peer = self.feed_peer
+        self.feed_peer = self.feed_subscription = self.feed_session = None
+        if peer:
+            await peer.close()
+
+    async def _feed_signal(self, message):
+        async with self.feed_lock:
+            session = message.get("session")
+            if message["type"] == "station_feed_stop":
+                if not session or session == self.feed_session:
+                    await self._stop_feed()
+                return
+            if not self.feed_available:
+                return
+            await self._stop_feed()
+            try:
+                if not self._ice_servers_fetched:
+                    await asyncio.to_thread(self._fetch_ice_servers)
+                self.feed_session = session
+                pc = self.feed_peer = RTCPeerConnection(RTCConfiguration(iceServers=list(self._ice_servers)))
+                await pc.setRemoteDescription(RTCSessionDescription(type="offer", sdp=message["sdp"]))
+                track = RosVideoTrack("station feed")
+                self.feed_subscription = self.create_subscription(
+                    Image, self.feed_topic, lambda msg: self._push_image(track, "station feed", msg),
+                    QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
+                transceiver = pc.getTransceivers()[0]
+                transceiver.direction = "sendonly"
+                transceiver.sender.replaceTrack(track)
+                await pc.setLocalDescription(await pc.createAnswer())
+                self._send_ws_message({"type":"station_feed_answer", "session":session, "sdp":pc.localDescription.sdp})
+            except Exception as exc:
+                self.get_logger().warning(f"Station feed negotiation failed: {exc}")
+                await self._stop_feed()
+
     def _ws_on_open(self, ws: websocket.WebSocketApp) -> None:
         self.get_logger().info("Command websocket connected")
+        self._send_ws_message({"type": "station_cameras", "topics": self.camera_topics})
+        if self.feed_available:
+            self._send_ws_message({"type":"station_feed", "available":True})
         robots = sorted(self.discovered_robots)
         if robots:
             self._send_ws_message({"type": "register_robots", "robots": robots})
@@ -1080,7 +1219,15 @@ class RobotBridgeNode(Node):
 
         msg_type = payload.get("type")
 
-        if msg_type == "command":
+        if msg_type == "station_feed_select":
+            topic = payload.get("camera")
+            if isinstance(topic, str) and topic != self.feed_topic:
+                self.feed_topic = topic
+                self.feed_available = False
+                self._send_ws_message({"type":"station_feed", "available":False})
+        elif msg_type in ("station_feed_offer", "station_feed_stop"):
+            asyncio.run_coroutine_threadsafe(self._feed_signal(payload), self._aio_loop)
+        elif msg_type == "command":
             robot = payload.get("robot")
             cmd = payload.get("command") or {}
             linear_x = float(cmd.get("linear_x", 0.0))
@@ -1109,6 +1256,7 @@ class RobotBridgeNode(Node):
             self._handle_webrtc_answer(payload)
 
     def _ws_on_close(self, ws: websocket.WebSocketApp, close_status_code, close_msg) -> None:
+        asyncio.run_coroutine_threadsafe(self._feed_signal({"type":"station_feed_stop"}), self._aio_loop)
         self.get_logger().warning(f"Command websocket closed: {close_status_code} {close_msg}")
 
     def _ws_on_error(self, ws: websocket.WebSocketApp, error: Exception) -> None:
