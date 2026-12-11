@@ -40,11 +40,11 @@ export function skipSeat(g:Game, id:string) {
 }
 
 // Only this desktop reducer rolls dice, accepts turns, and changes scores.
-export function act(g: Game, id: string, name: string, action: string, roll=()=>1+Math.floor(Math.random()*6)): boolean {
+export function act(g: Game, id: string, name: string, action: string, roll=()=>1+Math.floor(Math.random()*6), sharedStart=false): boolean {
   const seat = g.seats.find(s=>s.id===id);
   if (action==='sit' && g.phase==='seating' && !seat) {
     g.seats.push({id,name,scores:{},bonus:0});
-  } else if (action==='start' && g.phase==='seating' && seat && g.seats[0]===seat) {
+  } else if (action==='start' && g.phase==='seating' && seat && (sharedStart || g.seats[0]===seat)) {
     g.phase='playing';
   } else if (g.phase==='playing' && seat && seat===g.seats[g.turn]) {
     if (action==='roll' && g.rolls<3) {
@@ -63,13 +63,13 @@ export function act(g: Game, id: string, name: string, action: string, roll=()=>
   return true;
 }
 
-export function render(g: Game, id: string): Tile[] {
+export function render(g: Game, id: string, sharedStart=false): Tile[] {
   const tiles: Tile[] = [{id:'title',text:'Yahtzee',kind:'heading',group:'header'}];
   const seat=g.seats.find(s=>s.id===id), turn=g.seats[g.turn];
   const myTurn=g.phase==='playing' && seat===turn;
   const button=(id:string,text:string,group:string,disabled=false,pressed?:boolean)=>tiles.push({id,text,group,kind:'button',disabled,pressed});
   let status='Ready to play.';
-  if (g.phase==='seating' && seat) status='Waiting for the first player to start.';
+  if (g.phase==='seating' && seat && !sharedStart) status='Waiting for the first player to start.';
   if (g.phase==='playing') status=(myTurn?'Your turn':turn.name+'’s turn')+' · '+(3-g.rolls)+' rolls left';
   if (g.phase==='finished') {
     const finishers=g.seats.filter(s=>!s.skipped);
@@ -79,7 +79,7 @@ export function render(g: Game, id: string): Tile[] {
   tiles.push({id:'status',text:status,kind:'text',group:'header'});
   if (g.phase==='seating') {
     if (!seat) button('sit','Join game','actions',false);
-    if (seat && seat===turn) button('start','Start game','actions');
+    if (seat && (sharedStart || seat===turn)) button('start','Start game','actions');
   } else if (g.phase==='playing') {
     g.dice.forEach((n,i)=>button('hold-'+i,g.rolls?String(n):'–','dice',!myTurn || !g.rolls || g.rolls===3,g.held[i]));
     button('roll',g.rolls?'Roll again':'Roll dice','actions',!myTurn || g.rolls===3);

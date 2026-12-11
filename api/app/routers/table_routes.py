@@ -70,7 +70,13 @@ async def station_car(db, uid, lid):
     for g in groups:
         if g.get("default_input") and not g["occupant"]:
             bindings[g["workflow_input"]] = bindings[g["default_input"]]
-    return {"workflow_sessions":bindings, "id": f"user-{driver}", "visit": visit.visit_id if visit and visit.station_id == lid else None, "members":members}
+    handlers = {}
+    for group in groups:
+        field = group.get("workflow_input")
+        if field in bindings:
+            for operation in group.get("handlers", ()):
+                handlers.setdefault(operation, {})[field] = bindings[field]
+    return {"workflow_handlers":handlers, "workflow_sessions":bindings, "id": f"user-{driver}", "visit": visit.visit_id if visit and visit.station_id == lid else None, "members":members}
 
 
 async def table_player(db, car, uid, lid, device_id):

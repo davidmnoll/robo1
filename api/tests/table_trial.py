@@ -17,6 +17,8 @@ import websockets
 
 
 async def exercise(root):
+    if "--friends" in sys.argv and "--dev" in sys.argv:
+        raise ValueError("The friends trial uses two isolated local fixture accounts")
     async with AsyncExitStack() as stack:
         if "--dev" in sys.argv:
             base = "https://dev.robo1.app/api"
@@ -33,6 +35,8 @@ async def exercise(root):
             async with gw.AsyncSessionLocal.begin() as db:
                 owner = gw.User(email="table-trial", password_hash=gw.hash_password("trial-password"))
                 db.add(owner)
+                if "--friends" in sys.argv:
+                    db.add(gw.User(email="trial-rider",password_hash=owner.password_hash))
 
             listener = socket.socket()
             listener.bind(("127.0.0.1", 0))
@@ -122,10 +126,10 @@ async def play(root, stack, base, credentials):
     wsbase = base.replace("http", "ws", 1)
     token = None
 
-    async def request(method, path, body=None):
+    async def request(method, path, body=None, *, bearer=None):
         headers = {"Content-Type": "application/json"}
-        if token:
-            headers["Authorization"] = "Bearer " + token
+        if bearer or token:
+            headers["Authorization"] = "Bearer " + (bearer or token)
         req = Request(base + path, method=method, data=json.dumps(body).encode() if body is not None else None, headers=headers)
 
         def read():
@@ -143,6 +147,15 @@ async def play(root, stack, base, credentials):
     stack.push_async_callback(request, "DELETE", f"/lobbies/{sid}")
     await exercise_host_handoff(stack, request, wsbase, token, sid)
     station_path = f"/stations/{sid}"
+    friends = "--friends" in sys.argv
+    rider_token = token
+    if friends:
+        login = await request("POST","/auth/login",{"email":"trial-rider","password":"trial-password"})
+        rider_token = login["access_token"]
+        await request("POST","/friends",{"username":"trial-rider"})
+        await request("POST","/friends",{"username":credentials["email"]},bearer=rider_token)
+        await request("POST","/car/invite/"+str(login["user"]["id"]))
+        await request("POST","/car/join/"+str(uid),bearer=rider_token)
     custom = "--custom" in sys.argv
     artifact = (json.loads((Path(__file__).resolve().parents[2] / "shared/composition/examples/relay-practice.json").read_text())
                 if custom else {"entry":"PlayTable@1"})
@@ -157,6 +170,8 @@ async def play(root, stack, base, credentials):
         artifact["contracts"][name] = artifact["contracts"].pop(old)
         inputs = artifact["contracts"][artifact["entry"]]["inputs"]
         inputs[1], inputs[2] = inputs[2], inputs[1]
+    if custom and friends:
+        artifact["interchangeable_sessions"] = ["starter","finisher"]
     publication = await request("PUT", station_path+"/workflow", artifact)
     assert await request("PUT", station_path+"/workflow", publication) == publication
     assert await request("GET", station_path+"/workflow") == publication
@@ -171,17 +186,22 @@ async def play(root, stack, base, credentials):
         stations = (await request("GET", "/lobbies"))["items"]
         return next(s["car_access"] for s in stations if s["id"] == sid)
     assert (await picker())["open_groups"] == seats
-    await request("POST", f"/car/prepare/{sid}", {})
-    assert bindings((await request("GET", "/car"))["layout"]["groups"]) == expected
+    if not friends:
+        await request("POST", f"/car/prepare/{sid}", {})
+        assert bindings((await request("GET", "/car"))["layout"]["groups"]) == expected
     devices = []
     connections = []
-    for name in seats:
+    device_tokens = {}
+    for name, bearer in zip(seats,(token,rider_token)):
         session = await stack.enter_async_context(websockets.connect(wsbase + "/car/session"))
-        await session.send(json.dumps({"type": "authenticate", "token": token}))
+        await session.send(json.dumps({"type": "authenticate", "token": bearer}))
         device = json.loads(await session.recv())["id"]
         devices.append(device)
+        device_tokens[device] = bearer
         connections.append((session,device))
-        await request("PUT", "/car/devices", {"device_id": device, "capabilities": []})
+        await request("PUT", "/car/devices", {"device_id": device, "capabilities": [], "handlers":["TakeTurn@1"]}, bearer=bearer)
+        if friends:
+            continue
         await request("PUT", f"/car/seats/{sid}", {"device_id": device, "seat": name, "acknowledge": True})
         assert (await picker())["open_groups"] == (seats[1:] if name==seats[0] else [])
     assert (await picker())["allowed"]
@@ -193,7 +213,7 @@ async def play(root, stack, base, credentials):
             await asyncio.sleep(25)
             for conn, device in connections:
                 await conn.send("ping")
-                await request("PUT", "/car/devices", {"device_id":device,"capabilities":[]})
+                await request("PUT", "/car/devices", {"device_id":device,"capabilities":[]}, bearer=device_tokens[device])
     heartbeat = asyncio.create_task(maintain_claims())
     async def stop_heartbeat():
         heartbeat.cancel()
@@ -201,6 +221,11 @@ async def play(root, stack, base, credentials):
             await heartbeat
     stack.push_async_callback(stop_heartbeat)
     await request("PUT", "/car/navigation", {"driver_id": uid, "station_id": sid})
+
+    if friends:
+        proposal = (await request("GET","/car"))["proposal"]
+        await request("PUT","/car/navigation",{"driver_id":uid,"station_id":sid,"ballot":proposal["ballot"]},bearer=rider_token)
+        assert (await request("GET","/car"))["station"] == sid
 
     async def start_host(replace=False):
         proc = await asyncio.create_subprocess_exec(
@@ -230,7 +255,7 @@ async def play(root, stack, base, credentials):
         channel.on("open", lambda: channel.send('{"type":"sync"}'))
         await pc.setLocalDescription(await pc.createOffer())
         answer = await request("POST", f"/lobbies/{sid}/table/offer",
-                               {"device_id": device, "sdp": pc.localDescription.sdp})
+                               {"device_id": device, "sdp": pc.localDescription.sdp}, bearer=device_tokens.get(device))
         await pc.setRemoteDescription(RTCSessionDescription(**answer))
 
         async def frame(kind, after=-1):
@@ -255,7 +280,11 @@ async def play(root, stack, base, credentials):
     await blue_frame("snapshot")
     blue("sit",revision)
     revision = (await red_frame("patch",revision))["revision"]
-    for action in ("start", "roll", "score-12"):
+    # Starting a published table is shared; only the bound starter may roll.
+    blue("start", revision)
+    revision = (await red_frame("patch",revision))["revision"]
+    blue("roll", revision)
+    for action in ("roll", "score-12"):
         red(action, revision)
         revision = (await red_frame("patch", revision))["revision"]
     await blue_pc.close()

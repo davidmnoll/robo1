@@ -57,6 +57,7 @@
 - [x] Publish finite remote workflow bundles from the station editor, validate and pin their definitions, and negotiate a compatible host. Verified RelayPractice through the public dev editor, two authenticated seats, restart and cancellation.
 - [x] Derive combined, split and distinct session assignments from published workflow inputs. Verify the car editor and live rover grants with two same-account Chrome sessions, remote host input bindings, and the strict two-player game.
 - [x] Bind desktop table turns to the named sessions in the published child invocation. Verify reversed input order, two same-account riders, host restart, exactly one completed round, and cancellation against the dev gateway.
+- [x] Bind multiplayer capability handlers to named session inputs through nested calls. Automatically seat two friends on unanimous arrival at a published Yahtzee station, preserve explicit assignments, and verify session-specific turns and reconnect.
 - [ ] Migrate and retire each remaining entry point using the [migration inventory](docs/capability-migration.md).
 
 ## Car layouts and station sessions

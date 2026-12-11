@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 
 from fastapi import HTTPException
-from app.workflow_publication import Preset, pin, validate_publication
+from app.workflow_publication import Preset, pin, session_handlers, validate_publication
 from app.driver_seat import DRIVE
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -64,6 +64,19 @@ def resolve_groups(configured, publication):
         names.add(label.casefold())
         groups.append({"name":label, "capabilities":[], "distinct_session":False,
                        "workflow_input":field, "default_input":primary})
+    handlers = session_handlers(publication)
+    automatic = publication.get("interchangeable_sessions", [])
+    if publication.get("digest") == PUBLICATION["digest"]:
+        automatic = session_inputs(publication)
+    eligible = [g for g in groups if g.get("workflow_input") in automatic]
+    same_requirements = len({frozenset(g["capabilities"]) for g in eligible}) == 1
+    auto_enabled = same_requirements and (not configured or "interchangeable_sessions" in publication)
+    for group in groups:
+        field = group.get("workflow_input")
+        if handlers.get(field):
+            group["handlers"] = sorted(handlers[field])
+        if field in automatic and auto_enabled:
+            group["automatic"] = True
     return groups
 
 

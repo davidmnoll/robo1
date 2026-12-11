@@ -180,6 +180,44 @@ class ReleaseChecks(unittest.IsolatedAsyncioTestCase):
             self.assertFalse((await station_access(db,[uid],[self.lobby]))[sid]["allowed"])
             self.assertIsNone(await station_car(db,uid,sid))
 
+    async def test_session_handlers_gate_arrival_and_remain_bound_to_the_voting_car(self):
+        from app.models import CarPassenger, CarSessionClaim
+        from app.routers.car_routes import car_router, DeviceInput, Navigation, live_sessions, station_access
+        from app.routers.table_routes import TableRooms, station_car, table_player
+        from app.table_workflow import publish
+        routes = {r.path:r.endpoint for r in car_router(gw).routes}
+        driver, friend = self.owner.id, self.other.id
+        sid = self.lobby.id
+        self.enterContext(patch.dict(live_sessions,{(driver,"main"):True,(friend,"other"):True}))
+        async with self.sessions() as db:
+            station = await db.get(gw.Lobby,sid)
+            station.game_style = "remote"
+            db.add(CarPassenger(driver_id=driver,user_id=friend))
+            await publish(db,station,TableRooms())
+            async def report(user, device, handlers):
+                await routes["/api/car/devices"](DeviceInput(device_id=device,capabilities=[],handlers=handlers),user,db)
+            async def allowed():
+                return (await station_access(db,[driver,friend],[station]))[sid]["allowed"]
+            await report(self.owner,"main",["TakeTurn@1"])
+            await report(self.other,"other",[])
+            self.assertFalse(await allowed())
+            await report(self.other,"other",["TakeTurn@1"])
+            self.assertTrue(await allowed())
+            navigate = routes["/api/car/navigation"]
+            vote = Navigation(driver_id=driver,station_id=sid)
+            await navigate(vote,self.owner,db)
+            self.assertIsNone(await db.get(CarSessionClaim,(driver,sid,"Red")))
+            await navigate(vote,self.other,db)
+            car = await station_car(db,driver,sid)
+            self.assertEqual(car["workflow_handlers"], {"TakeTurn@1":car["workflow_sessions"]})
+            self.assertNotEqual(car["workflow_sessions"]["red"],car["workflow_sessions"]["blue"])
+            live_sessions[driver,"phone"] = True
+            await report(self.owner,"phone",["TakeTurn@1"])
+            self.assertIsNone(await table_player(db,car,driver,sid,"phone"))
+            await report(self.other,"other",[])
+            self.assertIsNone(await station_car(db,driver,sid))
+            self.assertFalse(await allowed())
+
     async def test_optional_host_binding_follows_claim_and_release(self):
         from app.driver_seat import DRIVE
         from app.routers.car_routes import car_router, DeviceInput, Navigation, SessionChoice, live_sessions

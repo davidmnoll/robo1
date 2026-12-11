@@ -1,6 +1,7 @@
 """Validate and pin a protocol-v1 remote station workflow before it becomes discoverable."""
 import hashlib
 import json
+from functools import cache
 from graphlib import TopologicalSorter
 from itertools import combinations
 from typing import Annotated, Literal
@@ -51,6 +52,7 @@ class WorkflowBundle(Schema):
     entry: Version
     definitions: Annotated[dict[Version, Graph], Field(min_length=1, max_length=32)]
     contracts: Annotated[dict[Version, Signature], Field(min_length=1, max_length=64)]
+    interchangeable_sessions: Annotated[list[Name], Field(min_length=2, max_length=16)] | None = None
     session_defaults: Annotated[dict[Name, Name], Field(max_length=16)] | None = None
     digest: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")] | None = None
 
@@ -62,6 +64,28 @@ class Preset(Schema):
 def pin(bundle):
     encoded = json.dumps(bundle, sort_keys=True, separators=(",", ":")).encode()
     return {**bundle, "digest": hashlib.sha256(encoded).hexdigest()}
+
+
+def session_handlers(publication):
+    """Lift provider_input requirements through each composite's named arguments."""
+    graphs = publication["definitions"]
+
+    @cache
+    def requirements(name):
+        inputs = {field for field, kind, *_ in publication["contracts"][name]["inputs"] if kind == "Session"}
+        result = {field:set() for field in inputs}
+        for step in graphs[name]["steps"].values():
+            provider = step.get("provider_input")
+            if provider in inputs:
+                result[provider].add(step["call"])
+            if step["call"] in graphs:
+                for child, operations in requirements(step["call"]).items():
+                    source = step["args"][child]
+                    if source in inputs:
+                        result[source].update(operations)
+        return result
+
+    return requirements(publication["entry"])
 
 
 def validate_publication(upload, known_contracts, known_definitions):
@@ -129,6 +153,12 @@ def validate_publication(upload, known_contracts, known_definitions):
             raise ValueError("Primary session inputs must declare pairwise distinct seats")
         if any(defaults.get(a, a) == defaults.get(b, b) for a, b in graphs[entry]["distinct"]):
             raise ValueError("Distinct inputs cannot default to the same session")
+        shared = body.get("interchangeable_sessions", [])
+        if shared:
+            handlers = session_handlers(body)
+            if (len(set(shared)) != len(shared) or not set(shared) <= roots or not handlers[shared[0]]
+                    or any(handlers[field] != handlers[shared[0]] for field in shared)):
+                raise ValueError("Interchangeable seats need distinct primary inputs with matching session handlers")
         # A nested composite may independently require two different sessions.
         for graph in graphs.values():
             guarantees = {frozenset(pair) for pair in graph["distinct"]}

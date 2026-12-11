@@ -3,7 +3,7 @@ import {act, categories, newGame, render, skipSeat, type Tile, type Game} from '
 import {beginRound, roundSeatInputs, expectedSession, recordMove, invokeRound, finishParent, type Publication, type ParentRun, type Round} from './TableRound.ts';
 
 type Rider = {player:string; name:string; session?:string; workflow_input?:string};
-type Car = {id:string; visit?:string; members:Rider[]; workflow_sessions?:Record<string,string>};
+type Car = {id:string; visit?:string; members:Rider[]; workflow_handlers?:Record<string,Record<string,string>>; workflow_sessions?:Record<string,string>};
 type View = {player:string; car:string; previous:Tile[]; revision:number};
 type Saved = {version:2; parent?:ParentRun; round?:Round; game:Game; order:string[]; results:Record<string,Game>};
 const reconnectMs=30_000;
@@ -27,6 +27,7 @@ function publishedRiders(publication:Publication,car:Car){
       rider=members[fields.findIndex(([name])=>name===input)];
     }
     if(!rider || ordered.includes(rider))return;
+    if(car.workflow_handlers && car.workflow_handlers['TakeTurn@1']?.[input]!==rider.session)return;
     ordered.push(rider);
   }
   return ordered;
@@ -199,7 +200,7 @@ export class TableHost {
     }
     // The published input order determines the first turn, even when the second rider seats the car.
     const firstRider=this.publication && action==='sit' && !this.game.seats.length ? car.members[0] : undefined;
-    if(!act(this.game,firstRider?.player ?? player,firstRider?.name ?? String(msg.name),action))return;
+    if(!act(this.game,firstRider?.player ?? player,firstRider?.name ?? String(msg.name),action,undefined,!!this.publication))return;
     if(round && !round.result && session && action.startsWith('score-')){
       round=recordMove(round,session,car.id+'/'+this.game.revision,this.publication);
       if(parent && this.publication && round.result)parent=finishParent(this.publication,parent,round);
@@ -228,7 +229,7 @@ export class TableHost {
     let next:Tile[];
     if(result || view.car===this.order[0]){
       const game=result ?? this.game;
-      next=render(game,view.player);
+      next=render(game,view.player,!!this.publication);
       if(!result && this.parent?.status==='cancelled'){
         next=next.filter(tile=>tile.kind!=='button');
         next.find(tile=>tile.id==='status')!.text='Round stopped. Waiting for a new game.';

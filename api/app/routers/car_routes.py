@@ -1,6 +1,7 @@
 """Social cars coordinate station selection without delegating account permissions."""
 from app.models import StationWorkflow, StationSeatPlan, CarSessionClaim, CarLayout, StationOptions, StationVisit
 from app.table_workflow import excess_session_seats, resolve_groups, station_groups, station_group_map
+from app.workflow_publication import Version
 from app.driver_seat import DRIVE
 from app.station_options import new_visit, role_state
 import asyncio
@@ -31,6 +32,8 @@ class FriendRequest(BaseModel):
 class DeviceInput(BaseModel):
     device_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")
     capabilities: list[Literal["camera", "microphone", "gamepad"]] = Field(max_length=3)
+    # Earlier dashboard versions already implement the table turn handler.
+    handlers: list[Version] = Field(default_factory=lambda:["TakeTurn@1"], max_length=32)
 
 
 class RoleChoice(BaseModel):
@@ -117,24 +120,53 @@ def car_groups(plan, station, layout):
                     "distinct_session":False, "capabilities":[binding["capability"]]}]
 
 
-async def group_state(db, driver, ids, sid, groups, device_id=None, *, host_sessions=False):
+def supports_seat(group, capabilities):
+    needed = (set(group["capabilities"]) & DEVICE) | set(group.get("handlers", ()))
+    return needed <= capabilities
+
+
+async def group_state(db, driver, ids, sid, groups, device_id=None, *, host_sessions=False, preview=False, assign=False):
     recent = await db.scalars(select(DeviceReport).where(DeviceReport.user_id.in_(ids),
                               DeviceReport.updated_at > datetime.utcnow()-REPORT_LIFETIME))
     devices = {(r.user_id,r.device_id):set(r.capabilities) for r in recent}
     claims = {r.seat:r for r in await db.scalars(select(CarSessionClaim).where(
         CarSessionClaim.driver_id==driver, CarSessionClaim.station_id==sid, CarSessionClaim.user_id.in_(ids)))}
+    # Pick one device per distinct person only when the whole remaining group fits.
+    # More than one live device for the same rider requires an explicit seat choice.
+    candidates = {}
+    if preview or assign:
+        used = {claim.user_id for claim in claims.values()}
+        open_seats = [g for g in groups if g.get("automatic") and g["name"] not in claims]
+        riders = [uid for uid in ids if uid not in used]
+        if open_seats and len(riders) == len(open_seats):
+            for group, uid in zip(open_seats, riders):
+                choices = [device for (user,device), caps in devices.items() if user == uid
+                           and (user,device) in live_sessions and supports_seat(group, caps)]
+                if len(choices) != 1:
+                    candidates.clear()
+                    break
+                candidates[group["name"]] = CarSessionClaim(driver_id=driver, station_id=sid,
+                    seat=group["name"], user_id=uid, device_id=choices[0])
+            if assign:
+                db.add_all(candidates.values())
+            claims.update(candidates)
     result = []
     for group in groups:
-        required = set(group["capabilities"]) & DEVICE
         claim = claims.get(group["name"])
-        occupant = None
-        if claim and (claim.user_id,claim.device_id) in live_sessions and (claim.user_id,claim.device_id) in devices and required <= devices[claim.user_id,claim.device_id]:
-            occupant = claim.user_id
+        key = (claim.user_id, claim.device_id) if claim else None
+        occupant = claim.user_id if key in live_sessions and key in devices and supports_seat(group, devices[key]) else None
         result.append({**group, "occupant":occupant, "mine":bool(occupant and claim.device_id==device_id),
-                       "available":not required or any(required<=caps for caps in devices.values())})
+                       "available":not (set(group["capabilities"]) & DEVICE or group.get("handlers")) or any(supports_seat(group,caps) for caps in devices.values())})
         if host_sessions and occupant:
             # A host can identify a session without receiving the credential used to claim it.
             result[-1]["session"] = sha256(f"{sid}/{driver}/{claim.device_id}".encode()).hexdigest()
+    by_input = {g["workflow_input"]:g for g in result if "workflow_input" in g}
+    for group in result:
+        if group.get("default_input") and group.get("handlers") and not group["occupant"]:
+            primary = by_input.get(group["default_input"])
+            if primary and primary["occupant"]:
+                claim = claims[primary["name"]]
+                group["available"] = supports_seat(group, devices[claim.user_id,claim.device_id])
     return result
 
 
@@ -151,6 +183,7 @@ async def station_access(db, ids, stations):
                       .where(StationOptions.station_id.in_(station_ids)))).all())
     plans = await station_group_map(db, station_ids)
     layout = await db.get(CarLayout, ids[0])
+    visit = await db.get(StationVisit, ids[0])
     devices = set()
     if any(rules.values()) or plans:
         reports = await db.scalars(select(DeviceReport.capabilities).where(DeviceReport.user_id.in_(ids),
@@ -170,7 +203,7 @@ async def station_access(db, ids, stations):
             result[station.id] = {"allowed":False, "open_groups":[], "missing_devices":[],
                                   "reason":"An editor needs to update this station’s session seats."}
             continue
-        groups = await group_state(db, ids[0], ids, station.id, plan) if plan and not private else []
+        groups = await group_state(db, ids[0], ids, station.id, plan, preview=not visit or visit.station_id!=station.id) if plan and not private else []
         unmet = [g["name"] for g in groups if (not g["occupant"] if g["distinct_session"] else not g["available"])]
         result[station.id] = {"allowed": not (private or missing or unmet or short>0 or station.is_deleted),
                               "open_groups":unmet,
@@ -220,7 +253,7 @@ async def describe_layout(db, driver, ids, station_id, device_id=None):
     reports = (await db.scalars(select(DeviceReport).where(
         DeviceReport.user_id.in_(ids), DeviceReport.updated_at > datetime.utcnow()-REPORT_LIFETIME
     ).order_by(DeviceReport.updated_at.desc(), DeviceReport.device_id))).all()
-    devices = {cap for report in reports for cap in report.capabilities}
+    devices = {cap for report in reports for cap in report.capabilities if cap in DEVICE}
     groups = []
     needed = set()
     if station and not station.is_deleted:
@@ -342,7 +375,7 @@ def car_router(gw):
                 await db.delete(claim)
         else:
             report = await db.get(DeviceReport,(user.id,body.device_id))
-            if (user.id,body.device_id) not in live_sessions or not report or report.updated_at <= datetime.utcnow()-REPORT_LIFETIME or not (set(group["capabilities"]) & DEVICE)<=set(report.capabilities):
+            if (user.id,body.device_id) not in live_sessions or not report or report.updated_at <= datetime.utcnow()-REPORT_LIFETIME or not supports_seat(group,set(report.capabilities)):
                 raise HTTPException(409,"Connect a session with the required capabilities")
             if group.get("split_control") and visit and gw.holds_other_drive_control(
                     visit.visit_id, user.id, body.device_id, group["split_control"]):
@@ -508,6 +541,11 @@ def car_router(gw):
                 row=CarNavigation(driver_id=driver,revision=0);db.add(row)
             await db.execute(delete(StationVisit).where(StationVisit.driver_id==driver))
             await db.execute(delete(CarSessionClaim).where(CarSessionClaim.driver_id==driver, CarSessionClaim.station_id!=station.id))
+            groups = await station_groups(db,station.id)
+            if any(g.get("automatic") for g in groups):
+                assigned = await group_state(db,driver,ids,station.id,groups,assign=True)
+                if any(g["distinct_session"] and not g["occupant"] for g in assigned):
+                    raise HTTPException(409,"A player disconnected. Choose the station again.")
             db.add(new_visit(driver,station.id))
             layout = await db.get(CarLayout, driver)
             if layout and layout.preparing_station != station.id:
@@ -522,7 +560,7 @@ def car_router(gw):
     @router.put("/car/devices")
     async def devices(body:DeviceInput,user=Depends(gw.get_current_user),db=Depends(gw.get_session)):
         insert = pg_insert if db.bind.dialect.name == "postgresql" else sqlite_insert
-        values = {"capabilities":sorted(set(body.capabilities)), "updated_at":datetime.utcnow()}
+        values = {"capabilities":sorted({*body.capabilities, *body.handlers}), "updated_at":datetime.utcnow()}
         stmt = insert(DeviceReport).values(user_id=user.id, device_id=body.device_id, **values)
         await db.execute(stmt.on_conflict_do_update(index_elements=["user_id","device_id"],set_=values))
         await db.execute(delete(DeviceReport).where(DeviceReport.updated_at < datetime.utcnow()-REPORT_LIFETIME))
@@ -585,7 +623,7 @@ def car_router(gw):
             required = sum("workflow_input" in group and group["distinct_session"] for group in current)
             if required and sum(group["distinct_session"] for group in groups) != required:
                 raise HTTPException(422, f"The published workflow requires {required} separate session seats.")
-            effective = [{k:v for k,v in group.items() if k != "workflow_input"} for group in current if not group.get("default_input")]
+            effective = [{k:v for k,v in group.items() if k in ("name","distinct_session","capabilities")} for group in current if not group.get("default_input")]
             if effective != groups:
                 await db.merge(StationSeatPlan(station_id=sid,groups=groups))
                 workflow = await db.get(StationWorkflow, sid)

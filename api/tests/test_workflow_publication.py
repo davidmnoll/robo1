@@ -29,6 +29,19 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(session_inputs(result), ["starter","finisher"])
         self.assertEqual(resolve_publication(WorkflowBundle.model_validate(result)), result)
 
+    def test_nested_multiplayer_handlers_belong_to_specific_inputs(self):
+        graphs, contracts = self.bundle["definitions"], self.bundle["contracts"]
+        child = graphs["MixedRound@1"] = graphs.pop("PlayRound@1")
+        child["implements"] = self.step["call"] = "MixedRound@1"
+        contracts["MixedRound@1"] = contracts.pop("PlayRound@1")
+        child["steps"]["blue_turn"]["call"] = "ReviewMove@1"
+        contracts["ReviewMove@1"] = contracts["TakeTurn@1"]
+        groups = resolve_groups([], self.resolve())
+        self.assertEqual({g["workflow_input"]:g["handlers"] for g in groups},
+                         {"starter":["TakeTurn@1"], "finisher":["ReviewMove@1"]})
+        self.bundle["interchangeable_sessions"] = ["starter","finisher"]
+        self.assert_rejected()
+
     def test_shared_session_with_explicit_split(self):
         self.parent["distinct"] = []
         self.bundle["session_defaults"] = {"finisher":"starter"}

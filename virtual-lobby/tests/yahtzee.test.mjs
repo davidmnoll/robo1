@@ -130,16 +130,18 @@ test('published table binds named seats and rejects contradictory or duplicate a
     {player:'B',name:'Blue',session:'b',workflow_input:'finisher'},
     {player:'A',name:'Red',session:'a',workflow_input:'starter'}];
   const car={id:'car',visit:'visit',members};
-  function deliver(assignments,event='sync',action){
+  function deliver(assignments,event='sync',action,handlers){
     host.event({peer:'second',player:'B',name:'Blue',event,action,revision:saved?.game.revision,
-      car:{...car,workflow_sessions:assignments}});
+      car:{...car,workflow_sessions:assignments,workflow_handlers:handlers}});
   }
   for(const invalid of [{starter:'b',finisher:'a'},{starter:'a',finisher:'a'},{starter:'a'}]){
     deliver(invalid);
     assert.equal(saved,undefined);
   }
   const valid={starter:'a',finisher:'b'};
-  deliver(valid);
+  deliver(valid,'sync',undefined,{'TakeTurn@1':{starter:'b',finisher:'a'}});
+  assert.equal(saved,undefined);
+  deliver(valid,'sync',undefined,{'TakeTurn@1':valid});
   deliver(valid,'action','sit');
   assert.deepEqual(saved.game.seats.map(s=>s.id),['A','B']);
 });

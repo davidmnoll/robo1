@@ -83,3 +83,11 @@ A bundle supplies `protocol`, `entry`, `definitions` and `contracts`. Include ev
 [RelayPractice@1](examples/relay-practice.json) accepts a course and two sessions, Starter and Finisher. It invokes the existing two-turn round and returns the Finisher's move as evidence. The gateway derives the seats from the uploaded definition. The desktop Yahtzee host supports single-round compositions with compatible input bindings and its exact child definition. Other protocols can use their own board host. Hosts must advertise the digest they can execute before receiving any rider actions.
 
 Run the full two-session example with `PYTHONPATH=api api/.venv/bin/python api/tests/table_trial.py --custom`.
+
+### Multiplayer session providers
+
+A step with `"provider_input":"red"` invokes the operation on the session bound to `red`. Its named arguments independently specify the participants and resources the operation acts on. For example, `TakeTurn@1(table, player=red)` returns move evidence indexed by that table and player. A parent can bind its own `starter` input to the child's `red`. The gateway follows those bindings through nested definitions to discover which operations each incoming session must handle. Session values produced during execution are resolved at their workflow step.
+
+Clients report versioned `handlers` with their ordinary car device report. A report describes what that session can handle. The accepted car visit and current workflow step determine who can act. The gateway supplies hosts with `car.workflow_handlers[operation][input]`, containing the assigned session identifier, and rechecks the sender on incoming actions.
+
+For a custom workflow, add `"interchangeable_sessions":["starter","finisher"]` to the published bundle when either participant can do either job. Those primary inputs must require the same versioned handlers. With matching seat requirements, one eligible session per rider, and enough riders to fill the open seats exactly, unanimous station selection assigns the seats. Explicit claims take precedence. The built-in two-player table offers this by default for its generated seats. Different roles, extra devices, and additional sessions from the same account can use the car editor.
