@@ -258,6 +258,20 @@ jobs:
             [ -n "${TWITCH_CLIENT_SECRET:-}" ] && printf 'TWITCH_CLIENT_SECRET=%s\n' "${TWITCH_CLIENT_SECRET}"
             [ -n "${TWITCH_CLIENT_ID:-}" ] && printf 'TWITCH_REDIRECT_URI=%s\n' "${TWITCH_CB}"
           } > "${SECRETS_FILE}"
+          # Stage a private file over SCP. Never replace runtime configuration with an empty SSH stdin.
+          chmod 600 "${SECRETS_FILE}"
+          remote_stage=$(gcloud compute ssh "${API_VM_NAME}" --project="${PROJECT_ID}" --zone="${API_VM_ZONE}" \
+            --tunnel-through-iap --ssh-key-expire-after=20m --ssh-flag="-T" --command='umask 077; mktemp /tmp/robo1-deploy.XXXXXXXXXX')
+          [[ "$remote_stage" =~ ^/tmp/robo1-deploy\.[a-zA-Z0-9]+$ ]]
+          cleanup() {
+            rm -f "${SECRETS_FILE}"
+            gcloud compute ssh "${API_VM_NAME}" --project="${PROJECT_ID}" --zone="${API_VM_ZONE}" \
+              --tunnel-through-iap --ssh-key-expire-after=20m --ssh-flag="-T" --command="rm -f '$remote_stage'" || true
+          }
+          trap cleanup EXIT
+          gcloud compute scp "${SECRETS_FILE}" "${API_VM_NAME}:$remote_stage" --project="${PROJECT_ID}" \
+            --zone="${API_VM_ZONE}" --tunnel-through-iap --quiet
+          digest=$(sha256sum "${SECRETS_FILE}" | cut -d' ' -f1)
           # Retry loop to handle IAM propagation delays
           for i in $(seq 1 5); do
             if gcloud compute ssh "${API_VM_NAME}" \
@@ -265,7 +279,7 @@ jobs:
                 --zone="${API_VM_ZONE}" \
                 --tunnel-through-iap --ssh-key-expire-after=20m \
                 --ssh-flag="-T" \
-                --command="sudo install -m 600 /dev/stdin /etc/robot-gateway/secrets.env && sudo docker pull ${IMAGE} && (sudo docker rm -f robot-gateway 2>/dev/null || true) && sudo docker run -d --name robot-gateway --network host --restart=always --memory=2560m --memory-swap=2560m --env-file /etc/robot-gateway/env --env-file /etc/robot-gateway/secrets.env ${IMAGE}" < "${SECRETS_FILE}"; then
+                --command="test -s '$remote_stage' && echo '$digest  $remote_stage' | sha256sum --check --status && sudo docker pull ${IMAGE} && sudo install -m 600 '$remote_stage' /etc/robot-gateway/secrets.env.next && sudo mv /etc/robot-gateway/secrets.env.next /etc/robot-gateway/secrets.env && (sudo docker rm -f robot-gateway 2>/dev/null || true) && sudo docker run -d --name robot-gateway --network host --restart=always --memory=2560m --memory-swap=2560m --env-file /etc/robot-gateway/env --env-file /etc/robot-gateway/secrets.env ${IMAGE}"; then
               echo "Deploy succeeded on attempt ${i}"
               exit 0
             fi
