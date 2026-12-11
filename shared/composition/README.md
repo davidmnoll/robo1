@@ -94,7 +94,7 @@ For a custom workflow, add `"interchangeable_sessions":["starter","finisher"]` t
 
 ### Proposed public sessions and task API
 
-A durable task session groups authorized participants and their tasks under one stable ID. Each participant can attach a phone, desktop client or agent through an authenticated connection. Station visits, media subscriptions and control grants have their own lifetimes. Closing the phone clears the live guidance grant. The task can continue waiting for a participant to return.
+A durable task session groups authorized participants and their tasks under one stable ID. Each participant can attach a phone, desktop client or agent through an authenticated connection. Station visits, media subscriptions and control grants have their own lifetimes. Losing the assigned phone pauses an active walking task and clears its live guidance grant. The task ID and goal remain available to authorized clients.
 
 The first proposed Python and TypeScript clients would wrap the same HTTP operations:
 
@@ -107,5 +107,11 @@ The first proposed Python and TypeScript clients would wrap the same HTTP operat
 | Provide evidence | Authenticate the bound provider and validate its invocation ID, outcome, typed fields and resource indices. Duplicate evidence has no additional effect. |
 
 For a first test, the task asks a phone holder to show a named object. The holder may accept, decline, or disconnect. The requester confirms the object is visible to complete the task. A video frame arriving or a joystick cue being delivered is insufficient evidence. Persist task state and the confirmation with their authors. Recording camera contents would require a separate explicit operation and retention policy.
+
+For an assigned walking goal, the API server owns the guidance loop. The caller submits a destination and completion condition. After the holder accepts, the server resolves a fresh display grant for that phone, evaluates the latest localized observations, and sends a short-lived walking or camera cue. The phone displays the suggestion and reports observations or a human response. The server decides the next cue and verifies arrival against the goal. Each cue carries the task, participant binding, grant epoch, sequence and expiry. The phone drops expired or superseded cues. Old cues are never replayed to a reconnecting phone.
+
+When the server detects loss of the assigned phone connection or its heartbeat lease expires, persist an active-to-paused transition with reason `participant_disconnected`, invalidate the cue grant, and fence pending dispatches from that execution epoch. The phone independently clears its last cue on disconnect or expiry. Paused tasks issue no new cues. A client polling the API sees the paused state, reason and last confirmed progress. Losing a status viewer has no effect on execution. Late disconnect events from a replaced connection cannot pause its successor, and a disconnect cannot reopen a terminal task.
+
+Loss of localization and manual takeover also pause the task, with distinct reasons. Reconnecting only makes the participant available. An explicit resume after fresh consent, reauthorization and a new pose creates a new execution epoch and replans for the original destination. An authorized caller can cancel while paused. The same durable task ID spans these transitions.
 
 Evaluate Temporal behind this API with one workflow ID per task and ordinary database records for session membership. Test waiting overnight, worker restart, duplicate submission, cancellation while offline, and provider replacement. Keep effects idempotent at the provider. Keep WebRTC frames and high-frequency joystick samples off workflow history. Compare recovery and operational cost with the existing checkpoint implementation before choosing the production backend.
