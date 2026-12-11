@@ -75,9 +75,10 @@
           </div>
         </div>
         <form id="auth-form">
-          <h2>Sign in</h2>
+          <h2 id="auth-heading">Sign in</h2>
           <input id="auth-email" type="text" aria-label="Username or email" placeholder="Username or email" autocomplete="username" required>
           <input id="auth-password" type="password" aria-label="Password" placeholder="Password" autocomplete="current-password" required>
+          <input id="auth-confirm" type="password" aria-label="Confirm password" placeholder="Confirm password" autocomplete="new-password" hidden disabled>
           <label class="remember-choice"><input type="checkbox" id="remember-me" checked> Remember me</label>
           <button type="submit" id="login-btn">Sign In</button>
           <button type="button" id="register-btn" class="secondary">Sign Up</button>
@@ -7957,6 +7958,22 @@
           return (rawText && rawText.trim()) || fallback;
         }
 
+        const authConfirm = document.getElementById('auth-confirm');
+        let registering = false;
+        function setRegistrationMode(enabled) {
+          registering = enabled;
+          document.getElementById('auth-heading').textContent = enabled ? 'Create an account' : 'Sign in';
+          loginBtn.textContent = enabled ? 'Create account' : 'Sign In';
+          registerBtn.textContent = enabled ? 'Back to sign in' : 'Sign Up';
+          authPasswordInput.autocomplete = enabled ? 'new-password' : 'current-password';
+          authPasswordInput.minLength = enabled ? 6 : 1;
+          authEmailInput.minLength = enabled ? 3 : 1;
+          authConfirm.hidden = authConfirm.disabled = !enabled;
+          authConfirm.required = enabled;
+          authConfirm.value = '';
+          authMessage.textContent = '';
+        }
+
         async function handleAuth(path) {
           const email = authEmailInput.value.trim();
           const password = authPasswordInput.value;
@@ -7964,7 +7981,13 @@
             authMessage.textContent = 'Enter a username and password.';
             return;
           }
-          authMessage.textContent = 'Working...';
+          if (path === 'register' && password !== authConfirm.value) {
+            authMessage.textContent = 'Passwords do not match. Enter the confirmation again.';
+            authConfirm.focus();
+            return;
+          }
+          loginBtn.disabled = registerBtn.disabled = true;
+          authMessage.textContent = path === 'register' ? 'Creating account…' : 'Signing in…';
           try {
             const resp = await fetch(`${apiBase()}/auth/${path}`, {
               method: 'POST',
@@ -7981,10 +8004,13 @@
             }
             const data = await resp.json();
             setAuth(data.access_token, data.user.email, rememberMeCheckbox.checked);
-            authMessage.textContent = path === 'login' ? 'Welcome back!' : 'Account created.';
+            authPasswordInput.value = '';
+            setRegistrationMode(false);
           } catch (err) {
             console.error(err);
             authMessage.textContent = 'Could not reach the server. Check your connection and try again.';
+          } finally {
+            loginBtn.disabled = registerBtn.disabled = false;
           }
         }
 
@@ -8007,11 +8033,11 @@
 
         authForm.addEventListener('submit', (e) => {
           e.preventDefault();
-          handleAuth('login');
+          if (!loginBtn.disabled) handleAuth(registering ? 'register' : 'login');
         });
 
         reauthForm.addEventListener('submit', handleReauth);
-        registerBtn.addEventListener('click', () => handleAuth('register'));
+        registerBtn.addEventListener('click', () => setRegistrationMode(!registering));
         logoutBtn.addEventListener('click', () => {
           setAuth('', '');
           setMenuOpen(false);
