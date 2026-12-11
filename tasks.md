@@ -52,6 +52,7 @@
 - [x] Derive table seats from the pinned publication for the station picker, car editor, gateway and host. Verify custom names and existing claims survive publication and two Chrome sessions can fill a new station without manual seat configuration.
 - [x] Deploy dev API images on the existing VM and check public readiness after dashboard installation. Verified Terraform planned no VM change, the running and boot images matched, and the Google certificate serial survived the release.
 - [x] Preserve and restore the dev Caddy certificate and ACME account across VM replacement. Verified a trusted HTTPS handshake from an isolated Caddy instance using the Secret Manager backup.
+- [x] Run the Drive preset through the shared workflow interpreter. Verified atomic motion and camera grants, immediate camera handoff, simulator REST velocity, input expiry and reconnect on the deployed dev image. Verified the controls in two Chrome sessions.
 - [ ] Migrate and retire each remaining entry point using the [migration inventory](docs/capability-migration.md).
 
 ## Car layouts and station sessions
