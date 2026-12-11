@@ -1518,13 +1518,15 @@
           // Merge auth headers
           options.headers = { ...authHeaders(), ...options.headers };
           const resp = await fetch(url, options);
-          if (resp.status === 401) {
+          if (resp.status === 401 && state.authToken &&
+              options.headers.Authorization === 'Bearer ' + state.authToken) {
             showReauthOverlay();
           }
           return resp;
         }
 
         function showReauthOverlay() {
+          if (!reauthOverlay.hidden) return;
           reauthEmailInput.value = state.userEmail || '';
           reauthPasswordInput.value = '';
           reauthMessage.textContent = '';
@@ -1538,6 +1540,7 @@
 
         function hideReauthOverlay() {
           reauthOverlay.hidden = true;
+          reauthPasswordInput.value = '';
         }
 
         async function handleReauth(event) {
@@ -1557,7 +1560,8 @@
               throw new Error(err.detail || 'Login failed');
             }
             const data = await resp.json();
-            setAuth(data.access_token, data.user.email, true);
+            const remember = !!localStorage.getItem(authKey('arenaToken'));
+            setAuth(data.access_token, data.user.email, remember);
             hideReauthOverlay();
             reauthMessage.textContent = '';
             // Refresh lobbies after reauth
