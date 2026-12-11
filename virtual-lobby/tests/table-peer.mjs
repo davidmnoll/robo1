@@ -1,0 +1,20 @@
+// Headless driver for the desktop host entry point used by the loopback WebRTC trial.
+import {TableHost} from '../src/games/TableHost.ts';
+
+const url = process.argv[2];
+const socket = new WebSocket(url);
+let host;
+socket.onopen = () => socket.send(JSON.stringify({lobby:1, token:process.env.TABLE_TRIAL_TOKEN}));
+socket.onmessage = ({data}) => {
+  const msg=JSON.parse(data);
+  if(msg.type==='studio_ready'){
+    host=new TableHost('trial', frame=>socket.send(JSON.stringify(frame)), ()=>{});
+    console.log('ready');
+  }else if(msg.type==='table_event'){
+    host.event(msg);
+  }else if(msg.type==='studio_error'){
+    throw Error(msg.detail);
+  }
+};
+socket.addEventListener('open',()=>socket.send(JSON.stringify({type:'register_studio',presentation:'board'})));
+socket.onclose=()=>{host?.dispose();process.exit(0);};

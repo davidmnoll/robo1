@@ -2,6 +2,7 @@
 from app.models import StationSeatPlan, CarSessionClaim, CarLayout, StationOptions, StationVisit
 from app.station_options import new_visit, role_state
 import asyncio
+from hashlib import sha256
 import time
 import secrets
 from datetime import datetime, timedelta
@@ -94,7 +95,7 @@ async def host_rides_here(db, station, ids):
     return bool(member and member.role=="editor")
 
 
-async def group_state(db, driver, ids, sid, groups, device_id=None):
+async def group_state(db, driver, ids, sid, groups, device_id=None, *, host_sessions=False):
     recent = await db.scalars(select(DeviceReport).where(DeviceReport.user_id.in_(ids),
                               DeviceReport.updated_at > datetime.utcnow()-REPORT_LIFETIME))
     devices = {(r.user_id,r.device_id):set(r.capabilities) for r in recent}
@@ -109,6 +110,9 @@ async def group_state(db, driver, ids, sid, groups, device_id=None):
             occupant = claim.user_id
         result.append({**group, "occupant":occupant, "mine":bool(occupant and claim.device_id==device_id),
                        "available":not required or any(required<=caps for caps in devices.values())})
+        if host_sessions and occupant:
+            # A host can identify a session without receiving the credential used to claim it.
+            result[-1]["session"] = sha256(f"{sid}/{driver}/{claim.device_id}".encode()).hexdigest()
     return result
 
 

@@ -1,13 +1,16 @@
-import {act, newGame, render, skipSeat, type Tile, type Game} from './Yahtzee.ts';
+import {act, categories, newGame, render, skipSeat, type Tile, type Game} from './Yahtzee.ts';
 
-type Rider = {player:string; name:string};
+import {beginRound, expectedSession, recordMove, type Round} from './TableRound.ts';
+
+type Rider = {player:string; name:string; session?:string};
 type Car = {id:string; visit?:string; members:Rider[]};
 type View = {player:string; car:string; previous:Tile[]; revision:number};
-type Saved = {version:2; game:Game; order:string[]; results:Record<string,Game>};
+type Saved = {version:2; round?:Round; game:Game; order:string[]; results:Record<string,Game>};
 const reconnectMs=30_000;
 
 export class TableHost {
   private game=newGame();
+  private round?:Round;
   // The first car owns the table. Every other car keeps its arrival position.
   private order:string[]=[];
   private results=new Map<string,Game>();
@@ -24,7 +27,7 @@ export class TableHost {
         const saved=JSON.parse(raw);
         if(saved.version===2){
           const state=saved as Saved;
-          this.game=state.game;this.order=state.order;this.results=new Map(Object.entries(state.results));
+          this.round=state.round;this.game=state.game;this.order=state.order;this.results=new Map(Object.entries(state.results));
         }else if(saved.version===1 && saved.game.seats.length){
           // Earlier scorecards had one seat per car. Keep the original intact.
           localStorage.setItem(storageKey+':legacy',raw);
@@ -58,7 +61,7 @@ export class TableHost {
   }
   private freshGame(){
     const revision=this.game.revision+1;
-    this.game=newGame();this.game.revision=revision;
+    this.round=undefined;this.game=newGame();this.game.revision=revision;
   }
   private advanceFinished(){
     if(this.game.phase!=='finished' || this.order.length<2)return;
@@ -71,7 +74,7 @@ export class TableHost {
   }
   skipAbsent(id:string){
     if([...this.views.values()].some(v=>v.car===this.order[0] && v.player===id))return;
-    if(skipSeat(this.game,id)){this.advanceFinished();this.changed();}
+    if(skipSeat(this.game,id)){this.round=undefined;this.advanceFinished();this.changed();}
   }
   event(msg:Record<string,unknown>){
     const peer=String(msg.peer),player=String(msg.player);
@@ -114,14 +117,38 @@ export class TableHost {
     if(car.id!==this.order[0])return;
     if(msg.revision!==this.game.revision){this.push(peer,view,true);return;}
     if(msg.action==='again' && this.game.phase==='finished'){this.reset();return;}
-    if(!act(this.game,player,String(msg.name),String(msg.action)))return;
+    const action=String(msg.action);
+    let round=this.round;
+    let session:string|undefined;
+    if(this.game.phase==='playing' && this.game.seats.length===2){
+      const current=this.game.turn;
+      if(this.game.seats[current].id!==player)return;
+      const sessions=this.game.seats.map(s=>car.members.find(m=>m.player===s.id)?.session);
+      session=sessions[current];
+      if(round && !round.result && (!sessions.includes(round.env.red.id) || !sessions.includes(round.env.blue.id))){
+        // A replacement may take over the seat but cannot supply evidence for its predecessor.
+        if(!sessions.every(Boolean))return;
+        round=undefined;
+      }
+      const bothPlaying=this.game.seats.every(s=>!s.skipped && Object.keys(s.scores).length<categories.length);
+      const other=sessions[1-current];
+      if((!round || round.result) && bothPlaying && session && other){
+        round=beginRound(car.id,session,other);
+      }
+      if(round && !round.result && expectedSession(round)!==session)return;
+    }
+    if(!act(this.game,player,String(msg.name),action))return;
+    if(round && !round.result && session && action.startsWith('score-')){
+      round=recordMove(round,session,car.id+'/'+this.game.revision);
+    }
+    this.round=round;
     if(msg.action==='sit'){
       for(const rider of car.members)act(this.game,rider.player,rider.name,'sit');
     }
     this.advanceFinished();this.changed();
   }
   private changed(){
-    const state:Saved={version:2,game:this.game,order:this.order,results:Object.fromEntries(this.results)};
+    const state:Saved={version:2,round:this.round,game:this.game,order:this.order,results:Object.fromEntries(this.results)};
     localStorage.setItem(this.storageKey,JSON.stringify(state));
     for(const [peer,view] of this.views)this.push(peer,view,view.revision===-1);
     this.updateStatus();

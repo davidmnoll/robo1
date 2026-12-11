@@ -81,3 +81,35 @@ test('one car plays individual turns while other cars wait in order',async t=>{
   event('c',solo('c'),'sit');event('c',solo('c'),'start');event('c',solo('c'),'roll');
   assert.equal(JSON.parse(saved.get('table')).game.rolls,1);
 });
+
+test('a version 2 scorecard resumes mid-turn with signed-in session bindings',async t=>{
+  const {TableHost}=await import('../src/games/TableHost.ts');
+  const game=newGame();
+  const members=['Red','Blue'].map(name=>({name,player:'seat-'+name,session:'session-'+name}));
+  for(const rider of members)act(game,rider.player,rider.name,'sit');
+  act(game,'seat-Red','Red','start');
+  act(game,'seat-Red','Red','roll',()=>5);
+  act(game,'seat-Red','Red','hold-2');
+  let raw=JSON.stringify({version:2,game,order:['visit'],results:{}});
+  const original=Object.getOwnPropertyDescriptor(globalThis,'localStorage');
+  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{
+    getItem:()=>raw,setItem:(_,s)=>{raw=s;}
+  }});
+  t.after(()=>{if(original)Object.defineProperty(globalThis,'localStorage',original);else delete globalThis.localStorage;});
+  const host=new TableHost('scorecard',()=>{},()=>{});
+  t.after(()=>host.dispose());
+  const event=(rider,action)=>host.event({...rider,peer:rider.name,car:{id:'car',visit:'visit',members},
+    event:action?'action':'sync',action,revision:JSON.parse(raw).game.revision});
+  for(const rider of members)event(rider);
+  assert.deepEqual(JSON.parse(raw).game,game);
+  event(members[1],'score-12');
+  assert.deepEqual(JSON.parse(raw).game,game);
+  event(members[0],'score-12');
+  event(members[1],'roll');
+  event(members[1],'score-12');
+  const {round,game:saved}=JSON.parse(raw);
+  assert.equal(saved.seats[0].scores.Chance,25);
+  assert.deepEqual(round.result.first.indices,['visit','session-Red']);
+  assert.deepEqual(round.result.second.indices,['visit','session-Blue']);
+  assert.notEqual(round.result.first.id,round.result.second.id);
+});

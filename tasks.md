@@ -47,7 +47,8 @@
 
 - [x] Specify the dependent product and sum fragment, invocation lifecycle, session binding and migration gates. Exercise offline inspection and two-session table definitions against the same reference interpreter, including use of a composed provider as a child.
 - [x] Run inspection through the dev broker with a recording provider, durable checkpoints, provider deduplication, restart reconciliation and cancellation acknowledgement.
-- [ ] Run the game composition on the desktop host and verify two live sessions, reconnect and saved-game compatibility. Migrate and retire each remaining entry point using the [migration inventory](docs/capability-migration.md).
+- [x] Run the game composition on the desktop host and verify two live sessions, reconnect and saved-game compatibility.
+- [ ] Migrate and retire each remaining entry point using the [migration inventory](docs/capability-migration.md).
 
 ## Car layouts and station sessions
 

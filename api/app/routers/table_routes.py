@@ -48,12 +48,12 @@ async def station_car(db, uid, lid):
     names = dict((await db.execute(select(User.id, User.email).where(User.id.in_(ids)))).all())
     visit = await db.get(StationVisit, driver)
     plan = await db.get(StationSeatPlan,lid)
-    groups = await group_state(db,driver,ids,lid,plan.groups) if plan else []
+    groups = await group_state(db,driver,ids,lid,plan.groups,host_sessions=True) if plan else []
     players = [g for g in groups if g["distinct_session"]]
     if any(not g["occupant"] for g in players) or any(not g["available"] for g in groups):
         return None
     if players:
-        members = [{"player":"seat-"+g["name"], "name":names[g["occupant"]]+" · "+g["name"], "role":g["name"]} for g in players]
+        members = [{"player":"seat-"+g["name"], "name":names[g["occupant"]]+" · "+g["name"], "role":g["name"], "session":g["session"]} for g in players]
     else:
         members = [{"player":f"user-{i}", "name":names[i], **({"role":assigned[i]} if i in assigned else {})} for i in ids]
     return {"id": f"user-{driver}", "visit": visit.visit_id if visit and visit.station_id == lid else None, "members":members}
