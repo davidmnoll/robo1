@@ -78,13 +78,13 @@ async def station_group_map(db, ids):
 
 
 async def publish(db, station, rooms):
-    async with rooms.registration:
+    async with rooms.registration(station.id):
         row = await db.get(StationWorkflow, station.id)
         if row:
             return row.publication
         if station.robot_preset:
             raise HTTPException(409, "This robot station uses the Drive workflow.")
-        if station.game_style != "remote" or station.id in rooms.hosts or any(p.lid == station.id for p in rooms.peers.values()):
+        if station.game_style != "remote" or station.id in rooms.leases or any(p.lid == station.id for p in rooms.peers.values()):
             raise HTTPException(409, "Stop hosting this remote station before publishing.")
         plan = await db.get(StationSeatPlan, station.id)
         resolved = resolve_groups(plan.groups if plan else [], PUBLICATION)

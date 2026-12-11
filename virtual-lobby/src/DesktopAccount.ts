@@ -21,10 +21,35 @@ export function login():Login|undefined {
 }
 export function openHost(key:string, account?:Login) {
   const ws=new WebSocket(origin.replace(/^http/,'ws')+'/api/internal/ws/lobbies?'+
-    (account?'desktop=1':'api_key='+encodeURIComponent(key)));
+    (account?'desktop=1':'studio=1&api_key='+encodeURIComponent(key)));
   if(account)ws.addEventListener('open',()=>ws.send(JSON.stringify(account)),{once:true});
   return ws;
 }
+export function registerHost(ws:WebSocket, registration:Record<string,unknown>, replace?:string) {
+  ws.send(JSON.stringify({...registration, host_protocol:1, replace_host:replace}));
+}
+
+export function confirmReplacement(ws:WebSocket, replace:unknown, registration:Record<string,unknown>) {
+  if(typeof replace!=='string')return false;
+  const dialog=document.createElement('dialog'), message=document.createElement('p');
+  message.textContent='Another window is hosting this station. Taking over stops that host. Saved games stay on the computer that hosted them.';
+  const cancel=document.createElement('button'), take=document.createElement('button');
+  cancel.textContent='Cancel';take.textContent='Take over hosting';
+  const dismiss=()=>dialog.remove();
+  ws.addEventListener('close',dismiss,{once:true});
+  cancel.onclick=()=>dialog.close();
+  dialog.onclose=()=>{
+    dismiss();
+    ws.removeEventListener('close',dismiss);
+    if(ws.readyState!==WebSocket.OPEN)return;
+    if(dialog.returnValue==='replace')registerHost(ws,registration,replace);
+    else ws.close();
+  };
+  take.onclick=()=>dialog.close('replace');
+  dialog.append(message,cancel,take);document.body.append(dialog);dialog.showModal();
+  return true;
+}
+
 export function setupAccount(changeMode:()=>void) {
   const list=by<HTMLSelectElement>('lobbies'), key=by<HTMLInputElement>('lobby-key');
   by('environment-field').hidden=!developer;

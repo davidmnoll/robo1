@@ -1998,7 +1998,7 @@ class Broker:
                 return True
         return False
 
-    def admit_goal(self, writer: str, wire: str) -> Tuple[bool, str]:
+    def admit_goal(self, writer: str, wire: str, *, pending=None) -> Tuple[bool, str]:
         """Single unified entry point for admitting ANY capability goal from ANY transport.
 
         Returns (admitted, reason).
@@ -2060,6 +2060,12 @@ class Broker:
                 self._handle_service_goal(lid, rest, writer, body, goal_hash)
                 return True, "ok"
 
+        def track_provider(coro):
+            task = asyncio.ensure_future(coro)
+            if pending is not None:
+                pending.add(task)
+                task.add_done_callback(pending.discard)
+
         # 5. Hop 1 external bridge / desktop host (if robot-scoped and bridged)
         if path.startswith("bot:"):
             robot = path[len("bot:"):].split("/", 1)[0]
@@ -2067,13 +2073,13 @@ class Broker:
                 self._send(self._hop1[robot], wire)
                 return True, "forwarded_hop1"
             if robot in self._local_providers:
-                asyncio.ensure_future(self._local_providers[robot](path, writer, body, goal_hash))
+                track_provider(self._local_providers[robot](path, writer, body, goal_hash))
                 return True, "local_provider"
 
         # 6. Registered glob pattern providers (spawn_player, world/element/*, players/*, etc.)
         for pattern, handler in self._providers:
             if fnmatch.fnmatch(path, pattern):
-                asyncio.ensure_future(handler(path, writer, body, goal_hash))
+                track_provider(handler(path, writer, body, goal_hash))
                 return True, f"provider:{pattern}"
 
         logger.info("cap: no provider online for %s; goal dropped", path)

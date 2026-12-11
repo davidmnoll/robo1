@@ -12,6 +12,7 @@
  */
 
 /// <reference types="vite/client" />
+import {confirmReplacement, registerHost} from './DesktopAccount';
 import {invoke,isTauri} from './NativeRuntime';
 import {by, origin, setupAccount, login, openHost, keyStore, mode} from './DesktopAccount';
 import {setupScreen} from './ScreenStudio';
@@ -371,6 +372,11 @@ function stopHosting(){
   by('table-skip').hidden=true;by('table-reset').hidden=true;by('table-status').textContent='Connect a Yahtzee station to host a game.';
   by('table-preview').replaceChildren();by('account-status').textContent='';updateConnectionUI(false);
 }
+function retireHosting(){
+  stopHosting();
+  ros.disconnect();
+  by('host-window-status').textContent=by('account-status').textContent='Hosting moved to another window.';
+}
 function changeMode(){
   stopHosting();ros.disconnect();document.body.dataset.mode=mode();
   by('studio-panel').hidden=mode()==='raycast';by('table-host').hidden=mode()!=='dom';
@@ -400,10 +406,13 @@ async function connectStudio(key:string,account:ReturnType<typeof login>){
   const supported=mode()==='dom'?await supportedWorkflow():'';
   const ws=openHost(key,account);studioSocket=ws;
   return new Promise<void>((resolve,reject)=>{
-    ws.onopen=()=>ws.send(JSON.stringify({type:'register_studio',presentation:mode()==='screen'?'screen':'board',workflows:supported?[supported]:[]}));
+    const registration={type:'register_studio',presentation:mode()==='screen'?'screen':'board',workflows:supported?[supported]:[]};
+    ws.onopen=()=>registerHost(ws,registration);
     ws.onmessage=event=>{
       if(studioSocket!==ws)return;
       const msg=JSON.parse(event.data);
+      if(msg.type==='studio_retire'){retireHosting();return;}
+      if(msg.type==='studio_error' && confirmReplacement(ws,msg.replace_host,registration))return;
       if(msg.type==='studio_error'){reject(Error(msg.detail));ws.close();return;}
       if(msg.type==='studio_ready'){
         if(mode()==='dom'){
@@ -488,14 +497,18 @@ async function toggleHost(session?:ReturnType<typeof login>) {
         }
       },
       onCameraPose: (ns, pan, tilt) => scene?.setCameraAngles(ns, pan, tilt),
+      onRetire: retireHosting,
       onDisconnect: () => {
         stopAllStreams();
         updateConnectionUI(false);
       },
     },account);
 
-    await apiClient.connect(true);
-    cachedIceServers = await apiClient.fetchIceServers();
+    const client=apiClient;
+    await client.connect(true);
+    const servers=await client.fetchIceServers();
+    if(apiClient!==client || !client.isConnected())return;
+    cachedIceServers=servers;
 
     if(!account)localStorage.setItem(keyStore(),lobbyKey);
     updateConnectionUI(true);

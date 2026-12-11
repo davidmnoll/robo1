@@ -7,6 +7,7 @@ import time
 from collections import deque
 from types import SimpleNamespace
 from typing import Literal
+from weakref import WeakValueDictionary
 
 from aiortc import RTCPeerConnection, RTCSessionDescription
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
@@ -77,11 +78,15 @@ async def table_player(db, car, uid, lid, device_id):
 
 class TableRooms:
     def __init__(self):
-        self.registration = asyncio.Lock()
+        self._locks = WeakValueDictionary()
+        self.leases = {}
         self.hosts = {}
         self.presentations = {}
         self.peers = {}
         self.mixers = {}
+
+    def registration(self, lid):
+        return self._locks.setdefault(lid, asyncio.Lock())
 
     def send(self, peer, message):
         if peer.channel and peer.channel.readyState == "open":
@@ -107,16 +112,46 @@ class TableRooms:
                                                 for p in self.peers.values()):
                     await host.send_json({"type":"car_detach", "car":peer.car})
             except (RuntimeError, OSError):
-                self.detach(peer.lid, host)
+                # The socket handler releases the lease after its resources have drained.
+                return
 
-    async def attach(self, lid, ws, presentation="board", account=None):
-        if lid in self.hosts and self.hosts[lid] is not ws:
-            return False
+    async def attach(self, lid, ws, presentation, account, registration):
+        # Caller holds the station lock across compatibility checks and retirement.
+        lease = self.leases.get(lid)
+        expected = registration.get("replace_host")
+        if expected is not None and (not lease or expected != lease.id or account is None):
+            return {"detail": "The active host changed. Connect again."}
+        if lease:
+            if not expected:
+                conflict = {"detail": "Another desktop is hosting this station."}
+                if account is not None and lease.cooperative and self.hosts.get(lid) is lease.socket and not lease.retiring:
+                    conflict["replace_host"] = lease.id
+                return conflict
+            if not lease.cooperative or lease.retiring:
+                return {"detail": "Stop the previous host window before connecting."}
+            lease.retiring = True
+            self.detach(lid, lease.socket)
+            try:
+                await lease.socket.send_json({"type": "studio_retire"})
+                await asyncio.wait_for(lease.closed.wait(), timeout=10)
+            except (RuntimeError, OSError, asyncio.TimeoutError):
+                return {"detail": "Waiting for the previous host to stop. Connect again."}
+        self.leases[lid] = SimpleNamespace(id=secrets.token_urlsafe(24), socket=ws, closed=asyncio.Event(),
+                                           retiring=False, cooperative=registration.get("host_protocol") == 1)
+        return None
+
+    def activate(self, lid, ws, presentation, account):
         self.hosts[lid] = ws
         if account is not None:
             desktop_host_users[lid] = account
         self.presentations[lid] = presentation
-        return True
+
+    def finish(self, lid, ws):
+        lease = self.leases.get(lid)
+        if lease and lease.socket is ws:
+            self.detach(lid, ws)
+            del self.leases[lid]
+            lease.closed.set()
 
     def detach(self, lid, ws):
         if self.hosts.get(lid) is ws:

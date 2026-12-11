@@ -57,6 +57,67 @@ async def exercise(root):
         await play(root, stack, base, credentials)
 
 
+async def exercise_host_handoff(stack, request, wsbase, token, sid):
+    second = (await request("POST", "/lobbies", {"name":"Concurrent host trial","game_style":"remote"}))["id"]
+    stack.push_async_callback(request, "DELETE", f"/lobbies/{second}")
+    async def connect(lid):
+        ws = await stack.enter_async_context(websockets.connect(wsbase + "/internal/ws/lobbies?desktop=1"))
+        await ws.send(json.dumps({"lobby": lid, "token": token}))
+        return ws
+
+    async def send(ws, **payload):
+        await ws.send(json.dumps(payload))
+
+    async def receive(ws, *types):
+        async with asyncio.timeout(12):
+            while True:
+                event = json.loads(await ws.recv())
+                if event["type"] in types:
+                    return event
+
+    map_host = dict(type="register_virtual_host", car_host=True, render_video=True, host_protocol=1)
+    screen = dict(type="register_studio", presentation="screen", host_protocol=1)
+    old = await connect(sid)
+    await send(old, **map_host)
+    await receive(old, "registered_virtual_host")
+    await send(old, type="add_element", element_type="wall", x=17)
+    await receive(old, "ack")
+    candidate = await connect(sid)
+    await send(candidate, **screen)
+    ticket = (await receive(candidate, "studio_error"))["replace_host"]
+    await send(candidate, **screen, replace_host=ticket)
+    await receive(old, "studio_retire")
+    await send(old, type="add_element", element_type="wall", x=23)
+    # The old window has received retirement but hasn't released its resources.
+    # A different station can still start while the candidate waits.
+    independent = await connect(second)
+    await send(independent, **screen)
+    await receive(independent, "studio_ready")
+    try:
+        await asyncio.wait_for(receive(candidate, "studio_ready"), .15)
+        raise AssertionError("Replacement became ready before its predecessor stopped")
+    except asyncio.TimeoutError:
+        pass
+    await old.close()
+    await receive(candidate, "studio_ready")
+    third = await connect(sid)
+    await send(third, **map_host, replace_host=ticket)
+    assert "changed" in (await receive(third, "studio_error"))["detail"]
+    await send(third, **map_host)
+    fresh = (await receive(third, "studio_error"))["replace_host"]
+    assert fresh != ticket
+    await send(third, **map_host, replace_host=fresh)
+    await receive(candidate, "studio_retire")
+    await candidate.close()
+    await receive(third, "registered_virtual_host")
+    await send(third, type="get_world_state")
+    elements = (await receive(third, "world_state"))["elements"]
+    assert [element["x"] for element in elements] == [17]
+    await third.close()
+    await independent.close()
+    print("Map/screen handoff fenced stale map edits and replacement tickets; concurrent station kept hosting.")
+
+
 async def play(root, stack, base, credentials):
     wsbase = base.replace("http", "ws", 1)
     token = None
@@ -80,6 +141,7 @@ async def play(root, stack, base, credentials):
         raise RuntimeError("Use a dedicated idle solo trial account")
     sid = (await request("POST", "/lobbies", {"name":"Published table trial","game_style":"remote"}))["id"]
     stack.push_async_callback(request, "DELETE", f"/lobbies/{sid}")
+    await exercise_host_handoff(stack, request, wsbase, token, sid)
     station_path = f"/stations/{sid}"
     publication = await request("PUT", station_path+"/workflow", {"entry":"PlayTable@1"})
     assert await request("GET", station_path+"/workflow") == publication
@@ -119,12 +181,13 @@ async def play(root, stack, base, credentials):
     stack.push_async_callback(stop_heartbeat)
     await request("PUT", "/car/navigation", {"driver_id": uid, "station_id": sid})
 
-    async def start_host():
+    async def start_host(replace=False):
         proc = await asyncio.create_subprocess_exec(
             "node", "--localstorage-file=" + str(root / "host.store"),
             str(Path(__file__).resolve().parents[2] / "virtual-lobby/tests/table-peer.mjs"),
             wsbase + "/internal/ws/lobbies?desktop=1",
-            env={**os.environ, "TABLE_TRIAL_TOKEN": token, "TABLE_TRIAL_STATION":str(sid)}, stdout=asyncio.subprocess.PIPE)
+            env={**os.environ, "TABLE_TRIAL_TOKEN": token, "TABLE_TRIAL_STATION":str(sid),
+                 "TABLE_TRIAL_REPLACE":str(int(replace))}, stdout=asyncio.subprocess.PIPE)
 
         async def stop():
             if proc.returncode is None:
@@ -175,7 +238,6 @@ async def play(root, stack, base, credentials):
         red(action, revision)
         revision = (await red_frame("patch", revision))["revision"]
     await blue_pc.close()
-    await stop_host()
     async with websockets.connect(wsbase+"/internal/ws/lobbies?desktop=1") as old:
         await old.send(json.dumps({"lobby":sid,"token":token}))
         await old.send(json.dumps({"type":"register_studio","presentation":"board","workflows":["older"]}))
@@ -185,7 +247,7 @@ async def play(root, stack, base, credentials):
                 assert "does not support" in event["detail"]
                 break
             assert event["type"] != "studio_ready"
-    stop_host = await start_host()
+    stop_host = await start_host(replace=True)
     snap = await red_frame("snapshot", revision-1)
     assert "Blue’s turn" in next(n["text"] for n in snap["nodes"] if n["id"] == "status")
     # A different transport reclaims the same authenticated car session and seat.

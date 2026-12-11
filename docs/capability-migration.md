@@ -24,6 +24,10 @@ On a server-simulated robot station, send a planar Twist to `POST /api/robots/{n
 
 Run `PYTHONPATH=api api/.venv/bin/python api/tests/drive_workflow_trial.py` to exercise the HTTP and WebRTC entry points with two peers and an isolated station database.
 
+## Desktop host replacement
+
+A signed-in station editor can select **Take over hosting** when another updated desktop window holds the station. The gateway binds that confirmation to the current host connection, stops delivering rider actions to it, and waits for the connection, its map streams, and its pending gateway mutations to finish before admitting the replacement. Other stations continue to host independently. A host running an older build must disconnect first. Yahtzee saves remain on the hosting computer.
+
 ## Rollout order
 
 1. **Contract review.** Run the shared fixtures and compare them with the existing broker, drive, seat and Yahtzee suites. Agree on identities, outcomes, cancellation and reconciliation before adding network handlers.

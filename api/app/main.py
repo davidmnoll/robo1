@@ -7925,11 +7925,23 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
         except Exception:
             pass
 
-    async with command_ws_lock:
-        bridge_websockets.add(websocket)
-        lobby_bridge_websockets[lobby_id].add(websocket)
-    connected_lobby_ids.add(lobby_id)
-    await broadcast_lobby_connection(lobby_id, True)
+    desktop_client = account_id is not None or websocket.query_params.get("studio") == "1"
+    online = False
+
+    async def mark_online():
+        nonlocal online
+        if online:
+            return
+        async with command_ws_lock:
+            bridge_websockets.add(websocket)
+            lobby_bridge_websockets[lobby_id].add(websocket)
+        online = True
+        connected_lobby_ids.add(lobby_id)
+        await broadcast_lobby_connection(lobby_id, True)
+
+    if not desktop_client:
+        await mark_online()
+
     async def monitor_editor():
         while True:
             await asyncio.sleep(5)
@@ -7940,10 +7952,23 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                     await websocket.close(code=1008)
                     return
     monitor = asyncio.create_task(monitor_editor()) if account_id is not None else None
+    desktop_mode = None
+    desktop_streams = {}
+    pending_host_goals = set()
     try:
         while True:
             message = await websocket.receive_json()
             msg_type = message.get("type")
+            registration = msg_type in ("register_studio", "register_virtual_host")
+            if desktop_mode:
+                if desktop_mode != "editor" and table_rooms.hosts.get(lobby_id) is not websocket:
+                    continue
+                if registration:
+                    continue
+                if desktop_mode in ("board", "screen") and msg_type != "table_update":
+                    continue
+            elif desktop_client and not registration:
+                continue
             if account_id is not None:
                 allowed = ({"register_virtual_host", "get_world_state", "cap", "webrtc_offer", "player_state", "register_virtual_players", "add_element", "update_element", "remove_element"}
                            | {"register_studio", "table_update"})
@@ -8036,23 +8061,24 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                 logger.info("Bridge %s:%s registered robots: %s", peer[0], peer[1], robots)
             elif msg_type == "register_studio":
                 presentation = message.get("presentation", "board")
-                async with table_rooms.registration:
+                async with table_rooms.registration(lobby_id):
                     async with AsyncSessionLocal() as session:
                         lobby = await session.get(Lobby, lobby_id)
                         published = await session.get(StationWorkflow, lobby_id)
                     if presentation not in ("board", "screen") or not lobby or lobby.is_deleted or lobby.game_style != "remote":
-                        error = "Choose a remote lobby for desktop hosting."
+                        error = {"detail": "Choose a remote lobby for desktop hosting."}
                     elif published and not workflow_compatible(published.publication, presentation, message.get("workflows")):
-                        error = "This host does not support the published table workflow. Update the desktop app."
-                    elif not await table_rooms.attach(lobby_id, websocket, presentation, account_id):
-                        error = "Another desktop is already hosting this lobby."
+                        error = {"detail": "This host does not support the published table workflow. Update the desktop app."}
                     else:
-                        error = None
+                        error = await table_rooms.attach(lobby_id, websocket, presentation, account_id, message)
                 if error:
-                    await websocket.send_json({"type": "studio_error", "detail": error})
+                    await websocket.send_json({"type": "studio_error", **error})
                 else:
+                    desktop_mode = presentation
+                    await mark_online()
                     await websocket.send_json({"type": "studio_ready", "lobby_id": lobby_id,
                                                "workflow": published.publication if published else None})
+                    table_rooms.activate(lobby_id, websocket, presentation, account_id)
                     for participant in list(table_rooms.peers.values()):
                         if participant.lid == lobby_id and participant.channel:
                             await table_rooms.host_event(participant, "sync")
@@ -8075,17 +8101,19 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                         await websocket.send_json({"type":"studio_error","detail":"Choose a remote lobby for desktop hosting."})
                         continue
                 render_video = message.get("render_video", True) is not False
-                if render_video and message.get("car_host"):
-                    async with table_rooms.registration:
+                if render_video:
+                    async with table_rooms.registration(lobby_id):
                         async with AsyncSessionLocal() as session:
                             published = await session.get(StationWorkflow, lobby_id)
-                        attached = not published and await table_rooms.attach(lobby_id, websocket, "map", account_id)
-                    if not attached:
-                        await websocket.send_json({"type":"studio_error", "detail":"Another desktop is hosting this station."})
+                        error = ({"detail": "This station requires its published table workflow."} if published else
+                                 await table_rooms.attach(lobby_id, websocket, "map", account_id, message))
+                    if error:
+                        await websocket.send_json({"type":"studio_error", **error})
                         continue
-                    for participant in list(table_rooms.peers.values()):
-                        if participant.lid == lobby_id and participant.channel:
-                            await table_rooms.host_event(participant, "sync")
+                    desktop_mode = "map"
+                else:
+                    desktop_mode = "editor"
+                await mark_online()
                 async with command_ws_lock:
                     if not render_video:
                         world_editor_sockets.add(websocket)
@@ -8139,6 +8167,11 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                     if render_video and active_robot_streams.get(vp.namespace):
                         await websocket.send_json({"type": "start_stream", "robot": vp.namespace})
                 await websocket.send_json({"type":"registered_virtual_host" if render_video else "registered_virtual_editor", "lobby_id":lobby_id})
+                if render_video:
+                    table_rooms.activate(lobby_id, websocket, "map", account_id)
+                    for participant in list(table_rooms.peers.values()):
+                        if participant.lid == lobby_id and participant.channel:
+                            await table_rooms.host_event(participant, "sync")
                 logger.info("Desktop virtual host connected for lobby %s", lobby_id)
             elif msg_type == "attach_role":
                 # Generic role attachment (supports multi-agent obligation fulfillment, e.g. binaural_bot)
@@ -8174,7 +8207,7 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                             host_conn_id, wire, goal_sink=_send_host_cap
                         )
                     else:
-                        admitted, reason = capability_broker.admit_goal(host_conn_id, wire)
+                        admitted, reason = capability_broker.admit_goal(host_conn_id, wire, pending=pending_host_goals)
                     if not admitted:
                         await websocket.send_json({"type": "error", "error": f"cap rejected: {reason}"})
             elif msg_type == "subscribe":
@@ -8217,7 +8250,9 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                 await websocket.send_json(ack_payload)
             elif msg_type == "webrtc_offer":
                 # Forwarder is sending us its Hop 1 offer
-                await handle_forwarder_offer(websocket, message, lobby_id)
+                if desktop_mode != "editor":
+                    await handle_forwarder_offer(websocket, message, lobby_id,
+                                                 desktop_streams if desktop_mode == "map" else None)
             # Virtual World message handlers
             elif msg_type == "register_virtual_players":
                 # Tauri host registering virtual players (auto-create like robots)
@@ -8307,20 +8342,27 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
             await feed.close()
         if monitor:
             monitor.cancel()
+        table_rooms.detach(lobby_id, websocket)
+        if pending_host_goals:
+            await asyncio.gather(*pending_host_goals, return_exceptions=True)
         capability_broker.unsubscribe_prefix(f"{host_conn_id}:")
         capability_broker.detach_conn(host_conn_id)
-        table_rooms.detach(lobby_id, websocket)
+        for namespace, stream in desktop_streams.items():
+            if robot_forwarder_pcs.get(namespace) is stream:
+                _send_reconnect_to_browsers(namespace, "desktop_host_disconnected")
+                await stream.close()
         was_editor = websocket in world_editor_sockets
         await unregister_robot_ws(websocket)
         async with command_ws_lock:
             still_connected = bool(lobby_bridge_websockets.get(lobby_id))
-        if not still_connected:
+        if online and not still_connected:
             connected_lobby_ids.discard(lobby_id)
             await broadcast_lobby_connection(lobby_id, False)
             # Live handoff back to API-server raycast if browsers are currently
             # streaming virtual players in this lobby.
-        if not was_editor and not (lobby_bridge_websockets.get(lobby_id, set()) - world_editor_sockets):
+        if online and not was_editor and not (lobby_bridge_websockets.get(lobby_id, set()) - world_editor_sockets):
             await _handoff_virtual_players_to_server(lobby_id)
+        table_rooms.finish(lobby_id, websocket)
 
 
 def _send_reconnect_to_browsers(robot_id: str, reason: str) -> None:
@@ -8817,7 +8859,7 @@ def clear_forwarder_tracks(robot: str) -> None:
             del tracks[key]
 
 
-async def handle_forwarder_offer(ws: WebSocket, message: dict, lobby_id: int) -> None:
+async def handle_forwarder_offer(ws: WebSocket, message: dict, lobby_id: int, owned_streams=None) -> None:
     """Hop 1: accept the forwarder's WebRTC offer, store the incoming track.
 
     Bidirectional: receives video + robot audio, sends browser audio.
@@ -8861,6 +8903,8 @@ async def handle_forwarder_offer(ws: WebSocket, message: dict, lobby_id: int) ->
 
     pc = RTCPeerConnection()
     robot_forwarder_pcs[robot] = pc
+    if owned_streams is not None:
+        owned_streams[robot] = pc
     asyncio.create_task(broadcast_lobby_status(robot, True))
     asyncio.create_task(notify_robot_connected(robot))
 
