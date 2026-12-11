@@ -1,0 +1,61 @@
+# Capability composition protocol v1 proposal
+
+**Status:** executable contract for review. The Python model exercises deterministic decisions offline. Production clients and providers still speak the existing protocol. The fixtures below are the acceptance criteria for introducing a production executor.
+
+A station publishes a versioned capability signature. A primitive supplies a handler for it. A composition supplies a graph with an entry step for the same signature. Callers bind a provider, submit typed inputs, and observe evidence for one declared outcome. Publishing a composition confers no authority over its dependencies. [Current wire envelope](../capability.proto) · [Migration inventory](../../docs/capability-migration.md)
+
+## Value dependencies
+
+The executable fragment supports finite, named nominal types indexed by earlier resource identities. There is no arbitrary expression evaluation. For example, the following result binds a photo for the chosen target, then an approval for that particular photo.
+
+```text
+Inspect : Π(target : Target).
+    inspected(Σ(photo : Photo(target)). Approval(photo))
+  | blocked(Obstacle(target))
+```
+
+The product describes a family of operations indexed by an input. An outcome tag selects a branch. The sum packages a witness and the fields that depend on it. Arrival, capture, and review are effects performed by calling providers. Their evidence is what allows execution to continue.
+
+### Serialized definitions
+
+* The key in the contract catalog names the operation and its immutable version. Inputs and each outcome payload are ordered lists of fields. A field is `[name, nominalType, ...indexNames]`. An index refers to a previously bound field or input. A runtime value carries its type, resource ID, and ordered index IDs. Production providers must use canonical, scoped identities and authenticate the evidence. A typed string alone conveys no authority.
+* A definition names the contract it `implements`, its `entry`, and its `steps`. Each step has a `call`, either a named provider slot or a session-valued `provider_input`, and an argument mapping from callee fields to in-scope variables.
+* An `on` branch binds the selected outcome fields to local names and either continues with `next` or returns a tagged result. The checker validates argument and result indices on every reachable branch and demands an arm for every declared outcome. Binding a fresh photo invalidates earlier values that depended on the old photo.
+* A loop re-enters a named step with a fresh invocation identity. Retake is an explicit review outcome. An interrupted call never implicitly loops. Production publication must also specify a run expiry and an effect budget for loops.
+* `distinct` contains pairs of session inputs that must differ. The station binds these from authenticated, live attachments. Two sessions on one account can satisfy the constraint. Refresh or a new connection may reclaim an existing seat only under that seat's reconnect policy. The account, car visit, session, and invocation have separate identities.
+
+[Contract catalog](contracts.json) · [Inspection definition](inspection.json) · [Table definition](table.json)
+
+## Execution and wire integration
+
+1. The publisher checks the complete definition and pins its content plus referenced contract versions. The production registry must also pin referenced composite definitions, reject recursive call cycles, and negotiate protocol support with providers. A run has one authoritative executor identified by station, visit, run ID and executor epoch. Remote stations execute on their host. API-hosted stations execute on the gateway.
+2. Before dispatch, resolve a live provider and verify the current session grant, station and visit scope, applicable limits and available budget. The production executor persists the step intent and a stable invocation ID before sending. The same invocation ID is the provider's deduplication key. A composite used as a child inherits the parent deadline, authority limits and cancellation scope.
+3. Use the existing `CapMessage` goal/proof envelope. A proposed invocation goal on a registered operation path carries definition version, run and invocation IDs, and typed arguments in the body. Store these in the existing constraint payload at integration time. The provider proves progress or a terminal outcome with typed fields and provenance linking to the admitted goal. The adapter derives provider identity from its authenticated connection. The executor checks that identity, run, pending invocation, outcome and indices before advancing. An acknowledgement of receipt can update progress. Arrival requires separate evidence. The existing per-writer `prev` chain continues to order evidence on its path.
+4. Persist accepted evidence, new bindings and the next program position atomically. Duplicate and late deliveries leave state unchanged. On restart, restore the pinned version and query the provider about the pending invocation. If the provider cannot determine whether a physical action occurred, mark the run as needing reconciliation and stop automatic progress. The reference model demonstrates restoring a waiting checkpoint without dispatching a second call. Durable storage, fencing and provider journals are production migration work.
+5. Cancellation makes subsequent successful outcomes ineligible to advance the run. Send a cancellation for the active invocation, persist the stopping state and require matching stop evidence. If confirmation is unavailable, expose “stop unconfirmed” and keep the run blocked. Local E-stop, manual override and the motor watchdog apply even if the executor is offline. A fresh grant and explicit action are required to resume after takeover.
+
+For example, an inspection capture can use the following proposed goal body. The enclosing path selects the camera provider. The broker supplies the writer identity, visit grant and hash of the received wire bytes.
+
+```json
+{"op":"invoke","contract":"Capture@1","run":"inspection-7","invocation":"inspection-7/2","args":{"target":{"type":"Target","id":"meter-7","indices":[]},"arrival":{"type":"Arrival","id":"a1","indices":["meter-7"]}}}
+```
+
+The corresponding proof body can carry the terminal evidence below. The executor accepts it only from the bound camera, for the pending authorized invocation. Both the goal and outcome payloads ride inside the existing path/verb/body/prev envelope.
+
+```json
+{"value":{"contract":"Capture@1","run":"inspection-7","invocation":"inspection-7/2","outcome":"captured","fields":{"photo":{"type":"Photo","id":"p1","indices":["meter-7"]}}},"provenance":{"goal":"<hash of admitted goal>","writer":"<authenticated caller>"}}
+```
+
+The first wire integration should use the broker's existing LINEAR/FRESH goal admission and evidence machinery. Resource indices belong in typed evidence. Raw video, audio and low-latency joystick updates stay on negotiated streams. Opening, binding, authorizing and closing those streams are capability operations. Parallel join, race, and distributed cancellation need additional conformance cases before publication supports them.
+
+## Try the fixtures
+
+From the repository root, run:
+
+```sh
+python3 -m unittest discover -s shared/composition -v
+```
+
+The inspection runs against recording providers and checks blocked navigation, retake, stale evidence, dependent resource identity, reconnect, and takeover. The table plays one turn per distinct session and checks the expected writer, grant and turn after reconnect. Account authentication and real game rules have separate existing regression suites. No hardware, simulator, database or credentials are needed for the reference command.
+
+An authoring UI should edit the same serialized definition used here. Connecting **Arrived** to **Capture** offers the bound target and arrival as inputs. Selecting **Retake** connects back to capture. A station visitor sees **Inspect meter**, progress, the requested review, and **Stop**. Assigning both drive and camera to one session remains the ordinary rover preset.

@@ -1,0 +1,32 @@
+{
+  "Navigate@1": {
+    "inputs": [["target", "Target"]],
+    "outcomes": {
+      "arrived": [["arrival", "Arrival", "target"]],
+      "blocked": [["obstacle", "Obstacle", "target"]]
+    }
+  },
+  "Capture@1": {
+    "inputs": [["target", "Target"], ["arrival", "Arrival", "target"]],
+    "outcomes": {"captured": [["photo", "Photo", "target"]]}
+  },
+  "Review@1": {
+    "inputs": [["target", "Target"], ["photo", "Photo", "target"]],
+    "outcomes": {"accepted": [["approval", "Approval", "photo"]], "retake": []}
+  },
+  "TakeTurn@1": {
+    "inputs": [["table", "Table"], ["player", "Session"]],
+    "outcomes": {"played": [["move", "Move", "table", "player"]]}
+  },
+  "Inspect@1": {
+    "inputs": [["target", "Target"]],
+    "outcomes": {
+      "inspected": [["photo", "Photo", "target"], ["approval", "Approval", "photo"]],
+      "blocked": [["obstacle", "Obstacle", "target"]]
+    }
+  },
+  "PlayRound@1": {
+    "inputs": [["table", "Table"], ["red", "Session"], ["blue", "Session"]],
+    "outcomes": {"finished": [["first", "Move", "table", "red"], ["second", "Move", "table", "blue"]]}
+  }
+}
