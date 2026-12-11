@@ -317,6 +317,9 @@ jobs:
       - name: Verify public dev HTTPS
         run: curl -fsS --retry 30 --retry-all-errors --retry-delay 5 --max-time 5 -o /dev/null https://dev.robo1.app/api/health/ready
 
+      - name: Test dev TLS recovery in an isolated Caddy container
+        run: bash scripts/site/dev-tls.sh drill
+
       - name: Upload to GCS bucket
         run: |
           set -euo pipefail

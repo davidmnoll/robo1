@@ -16,7 +16,8 @@ install -m 644 "$2/index.html" "$root/index.html.next"
 mv -f "$root/index.html.next" "$root/index.html"
 # Reuse the API site's ACME contact so Caddy can register with its fallback issuer.
 tls_contact=$(awk '$1 == "tls" && NF == 2 && $2 ~ /@/ { print "tls " $2; exit }' /etc/caddy/Caddyfile)
-if [[ "$domain" == dev.robo1.app && -s /var/lib/caddy/dev-public-ca.caddy ]]; then
+if [[ "$domain" == dev.robo1.app ]]; then
+  printf '%s\n' 'tls {' '    ca https://dv.acme-v02.api.pki.goog/directory' '}' >/var/lib/caddy/dev-public-ca.caddy
   tls_contact='import /data/dev-public-ca.caddy'
 fi
 cat >/var/lib/caddy/robo1-dashboard.caddy <<CADDY
@@ -57,6 +58,28 @@ ExecStart=/usr/local/bin/robo1-load-site
 [Install]
 WantedBy=multi-user.target
 UNIT
+if [[ "$domain" == dev.robo1.app ]]; then
+  cat >/etc/systemd/system/robo1-dev-tls-backup.service <<'SERVICE'
+[Unit]
+Description=Back up renewed dev TLS material
+After=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/robo1-dev-caddy-state backup
+SERVICE
+  cat >/etc/systemd/system/robo1-dev-tls-backup.timer <<'TIMER'
+[Unit]
+Description=Check dev TLS backup every six hours
+[Timer]
+OnCalendar=*-*-* 00,06,12,18:00:00
+Persistent=true
+[Install]
+WantedBy=timers.target
+TIMER
+fi
 systemctl daemon-reload
+if [[ "$domain" == dev.robo1.app ]]; then
+  systemctl enable --now robo1-dev-tls-backup.timer
+fi
 systemctl enable robo1-dashboard.service
 systemctl start robo1-dashboard.service

@@ -7,6 +7,9 @@ case "$1" in
   *) exit 2 ;;
 esac
 test -s web/dist/index.html
+if [[ "$1" == dev.robo1.app ]]; then
+  bash scripts/site/dev-tls.sh prepare
+fi
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 cp scripts/site/install.sh "$stage/"
