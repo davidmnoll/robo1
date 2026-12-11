@@ -1,5 +1,9 @@
 """Generate the Tauri mobile project and apply reproducible platform settings."""
+import json
 import os
+import shutil
+import tempfile
+import xml.etree.ElementTree as ET
 import plistlib
 import subprocess
 import sys
@@ -11,6 +15,13 @@ if platform not in ("ios", "android"):
     sys.exit("Use ios or android.")
 subprocess.run(["npm","run","tauri","--",platform,"init","--ci"],cwd=root,check=True)
 gen = root / "src-tauri/gen"
+name = json.loads((root / "src-tauri/tauri.conf.json").read_text())["productName"]
+with tempfile.TemporaryDirectory() as icons:
+    subprocess.run(["npm", "run", "tauri", "--", "icon", "../web/public/robo1.svg",
+                    "--ios-color", "#9ce8cc", "--output", icons], cwd=root, check=True)
+    target = (gen / "apple/Assets.xcassets/AppIcon.appiconset" if platform == "ios"
+              else gen / "android/app/src/main/res")
+    shutil.copytree(Path(icons) / platform, target, dirs_exist_ok=True)
 if platform == "ios":
     project = gen/"apple/project.yml"
     source = project.read_text()
@@ -23,6 +34,7 @@ if platform == "ios":
     info, = (gen/"apple").glob("*_iOS/Info.plist")
     props = plistlib.loads(info.read_bytes())
     props.update(plistlib.loads((root/"src-tauri/Info.ios.plist").read_bytes()))
+    props["CFBundleDisplayName"] = name
     info.write_bytes(plistlib.dumps(props))
     path, = (gen/"apple").glob("*/*.entitlements")
     with path.open("rb") as f:
@@ -34,6 +46,11 @@ if platform == "ios":
     path.write_bytes(plistlib.dumps(props))
 else:
     src = gen/"android/app/src/main"
+    labels = src / "res/values/strings.xml"
+    strings = ET.parse(labels)
+    for key in ("app_name", "main_activity_title"):
+        strings.find(f"./string[@name='{key}']").text = name
+    strings.write(labels, encoding="utf-8")
     path = src/"AndroidManifest.xml"
     manifest = path.read_text()
     permission = '<uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />'

@@ -830,7 +830,7 @@ class StripeGateway:
                             "currency": cur,
                             "unit_amount": amt,
                             "product_data": {
-                                "name": f"Robot Arena Wallet Top-Up (${amt / 100:.2f})",
+                                "name": f"Robo1 Wallet Top-Up (${amt / 100:.2f})",
                                 "description": "Prepaid credits for reserving robots and virtual worlds",
                             },
                         },
@@ -900,7 +900,7 @@ class StripeGateway:
                         "unit_amount": price_cents,
                         "recurring": {"interval": "month"},
                         "product_data": {
-                            "name": f"Robot Arena {plan['name']} Plan",
+                            "name": f"Robo1 {plan['name']} Plan",
                             "description": plan.get("description") or f"${credit_cents / 100:.2f}/mo in credits",
                         },
                     },

@@ -667,4 +667,4 @@ window.addEventListener('resize', () => {
 editor.resize();
 void startHostWindow().catch(error=>{by('account-status').textContent=String(error);}).finally(updateRenderer);
 
-console.log('Virtual Station initialized');
+console.log('Robo1 initialized');

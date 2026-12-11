@@ -65,8 +65,8 @@ jobs:
           config=$(printf '{"bundle":{"android":{"versionCode":%d}}}' "$((1000 + GITHUB_RUN_NUMBER))")
           npm run tauri -- android build --ci --aab --target aarch64 --config "$config"
           bundle=$(find src-tauri/gen/android -name '*.aab' -print -quit)
-          cp "$bundle" Virtual-Station.aab
-          unzip -p Virtual-Station.aab base/manifest/AndroidManifest.xml > "$RUNNER_TEMP/android-manifest.pb"
+          cp "$bundle" Robo1.aab
+          unzip -p Robo1.aab base/manifest/AndroidManifest.xml > "$RUNNER_TEMP/android-manifest.pb"
           python3 -c 'import pathlib, sys; assert b"\x0dapp.robo1.app" in pathlib.Path(sys.argv[1]).read_bytes()' "$RUNNER_TEMP/android-manifest.pb"
       - name: Sign Google Play bundle
         if: matrix.platform == 'android'
@@ -76,7 +76,7 @@ jobs:
           PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           if [[ -z "$STORE$ALIAS$PASSWORD" ]]; then
-            mv Virtual-Station.aab Virtual-Station-unsigned.aab
+            mv Robo1.aab Robo1-unsigned.aab
             echo "Unsigned AAB. Configure Android upload signing to send it to Play." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
@@ -84,8 +84,8 @@ jobs:
           umask 077
           trap 'rm -f "$RUNNER_TEMP/upload.keystore"' EXIT
           printf '%s' "$STORE" | base64 -d > "$RUNNER_TEMP/upload.keystore"
-          jarsigner -keystore "$RUNNER_TEMP/upload.keystore" -storepass:env PASSWORD -keypass:env PASSWORD Virtual-Station.aab "$ALIAS"
-          jarsigner -verify Virtual-Station.aab | grep -F 'jar verified'
+          jarsigner -keystore "$RUNNER_TEMP/upload.keystore" -storepass:env PASSWORD -keypass:env PASSWORD Robo1.aab "$ALIAS"
+          jarsigner -verify Robo1.aab | grep -F 'jar verified'
       - if: matrix.platform == 'ios'
         env:
           VITE_DEVICE_NODE_DISABLED: '1'
@@ -112,18 +112,19 @@ jobs:
           archive=$(find src-tauri/gen/apple -name '*.xcarchive' -print -quit)
           app=$(find "$archive/Products/Applications" -maxdepth 1 -name '*.app' -print -quit)
           test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = app.robo1.app
+          test "$(plutil -extract CFBundleDisplayName raw "$app/Info.plist")" = Robo1
           test "$(plutil -extract CFBundleSupportedPlatforms.0 raw "$app/Info.plist")" = iPhoneOS
           minimum=$(plutil -extract MinimumOSVersion raw "$app/Info.plist")
           sdk=$(plutil -extract DTSDKName raw "$app/Info.plist")
           echo "Archived with $sdk for iOS $minimum and later"
           [[ "$sdk" =~ ^iphoneos([0-9]+) && ${BASH_REMATCH[1]} -ge 27 ]]
           [[ "${minimum%%.*}" -ge 15 ]]
-          ditto -c -k --keepParent "$archive" Virtual-Station.xcarchive.zip
+          ditto -c -k --keepParent "$archive" Robo1.xcarchive.zip
           if [[ -n "$P8_BASE64" ]]; then
             ipa=$(find src-tauri/gen/apple -name '*.ipa' -print -quit)
-            cp "$ipa" Virtual-Station.ipa
+            cp "$ipa" Robo1.ipa
             if [[ "$UPLOAD" == "true" ]]; then
-              xcrun altool --upload-app --type ios --file Virtual-Station.ipa --apiKey "$APPLE_API_KEY" --apiIssuer "$APPLE_API_ISSUER"
+              xcrun altool --upload-app --type ios --file Robo1.ipa --apiKey "$APPLE_API_KEY" --apiIssuer "$APPLE_API_ISSUER"
             fi
           fi
       - uses: actions/upload-artifact@v4
@@ -131,6 +132,6 @@ jobs:
           name: store-beta-${{ matrix.platform }}
           if-no-files-found: error
           path: |
-            virtual-lobby/Virtual-Station*.aab
-            virtual-lobby/Virtual-Station.ipa
-            virtual-lobby/Virtual-Station.xcarchive.zip
+            virtual-lobby/Robo1*.aab
+            virtual-lobby/Robo1.ipa
+            virtual-lobby/Robo1.xcarchive.zip

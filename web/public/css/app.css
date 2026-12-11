@@ -1040,7 +1040,7 @@ header.hero h1 { margin: 0; }
   width: 1.7rem;
   height: 1.7rem;
   border-radius: .45rem;
-  background: linear-gradient(120deg, transparent 36%, #172c2a 37% 47%, transparent 48% 54%, #172c2a 55% 65%, transparent 66%), var(--accent);
+  background: url("../robo1.svg") center / contain no-repeat;
 }
 .card {
   background: #172128;

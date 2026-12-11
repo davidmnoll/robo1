@@ -2119,7 +2119,7 @@ class StunProtocol(asyncio.DatagramProtocol):
         self.transport.sendto(resp, addr)
 
 
-app = FastAPI(title="Robot Gateway API", version="0.1.0")
+app = FastAPI(title="Robo1 API", version="0.1.0")
 cors_allow_origins = [*settings.cors_allow_origins, "tauri://localhost", "https://tauri.localhost", "http://tauri.localhost"]
 allow_credentials = True
 if "*" in cors_allow_origins:

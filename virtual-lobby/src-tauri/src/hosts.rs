@@ -57,7 +57,7 @@ pub async fn open_host(
         );
     }
     let result = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("host/index.html".into()))
-        .title(format!("{name} — Station host"))
+        .title(format!("{name} — Robo1"))
         .inner_size(1120., 760.)
         .build();
     if let Err(e) = result {

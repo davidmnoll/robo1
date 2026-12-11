@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Virtual Station",
+  "productName": "Robo1",
   "version": "0.1.0",
   "identifier": "com.robotgateway.virtual-lobby",
   "build": {
@@ -15,7 +15,7 @@
         "fullscreen": false,
         "height": 800,
         "resizable": true,
-        "title": "Virtual Station",
+        "title": "Robo1",
         "width": 1200
       }
     ],
@@ -35,8 +35,8 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "longDescription": "A virtual 3D sandbox where browser users can spawn and control virtual players",
-    "shortDescription": "Virtual Station",
+    "longDescription": "Join a car, visit stations, and host games and robots from your device.",
+    "shortDescription": "Robo1",
     "targets": "all",
     "linux": {
       "deb": {
