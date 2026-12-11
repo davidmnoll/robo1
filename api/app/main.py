@@ -1841,6 +1841,7 @@ class ControlAggregator:
         self._task: asyncio.Task | None = None
         self._send_count = 0
         self._remote_input_active = False
+        self.driver_seat = RobotControls(robot_id, self.stop_driver)
         logger.info("ControlAggregator created for %s", robot_id)
 
     def start(self) -> None:
@@ -1911,6 +1912,12 @@ class ControlAggregator:
             self._user_commands[user_key] = (_time.monotonic(), cmd)
         except json.JSONDecodeError:
             logger.warning("ControlAggregator: invalid JSON from %s", user_key)
+
+    def stop_driver(self, session):
+        self.remove_user(session)
+        self.push_command(session, '{"type":"aim_cancel"}')
+        self._remote_input_active = True
+        self._send_averaged_command()
 
     def remove_user(self, user_key: str) -> None:
         """Remove a user's commands when they disconnect."""
@@ -2131,6 +2138,7 @@ class TwistCommand(BaseModel):
 
 
 class WebRTCOffer(BaseModel):
+    device_id: str | None = Field(None,max_length=64)
     sdp: str
     type: str
     client_id: str | None = None  # Unique per browser/device, allows same user on multiple devices
@@ -2198,11 +2206,13 @@ SERVER_MAP = "server_raycast"
 
 
 from urllib.parse import urlsplit
+from app.driver_seat import RobotControls
 from app.station_options import Website, save_website, role_state
-from app.models import StationOptions, StationBookingPage
+from app.models import RobotEquipment, StationOptions, StationBookingPage
 
 
 class LobbyCreate(BaseModel):
+    robot_preset: bool = False
     website: Optional[Website] = None
     name: Optional[constr(min_length=1, strip_whitespace=True)] = None
     description: Optional[str] = None
@@ -2277,6 +2287,7 @@ class LobbyOut(BaseModel):
     is_virtual: bool
     game_style: str
     game_listeners: list[str]
+    robot_preset: bool = False
     car_access: Optional[dict] = None
     is_deleted: bool
     is_owner: bool
@@ -2305,6 +2316,7 @@ class BotOut(BaseModel):
 
 
 class LobbyDetailOut(LobbyOut):
+    rover: Optional[str] = None
     booking_page: Optional[dict] = None
     website: Optional[Website] = None
     studio_presentation: Optional[str] = None
@@ -2787,6 +2799,8 @@ async def create_lobby(
     is_virtual = style == SERVER_MAP
     # Seed the hardcoded spawn_player listener for virtual games when allowed.
     listeners = ["spawn_player"] if (is_virtual and payload.allow_spawn_players) else []
+    if payload.robot_preset and style != "remote":
+        raise HTTPException(422, "A robot station requires a remote host")
     lobby = Lobby(
         name=name,
         ros_host="internal",
@@ -2798,6 +2812,7 @@ async def create_lobby(
         is_virtual=is_virtual,
         game_style=style,
         game_listeners=listeners,
+        robot_preset=payload.robot_preset,
     )
     session.add(lobby)
     await session.flush()
@@ -2932,6 +2947,8 @@ async def get_lobby_detail(
     detail = lobby_detail_to_out(lobby, current_user)
     _, riders = await occupants(session,current_user.id)
     options=await session.get(StationOptions,lobby_id)
+    equipment = await session.get(RobotEquipment, lobby_id) if lobby.robot_preset else None
+    detail.rover = equipment.rover if equipment else None
     detail.website = Website(**options.website) if options and options.website and lobby.game_style=="website" else None
     detail.studio_presentation = table_rooms.presentations.get(lobby_id)
     detail.car_access = (await station_access(session,riders,[lobby]))[lobby.id]
@@ -2943,6 +2960,49 @@ async def get_lobby_detail(
     detail.guest_room_enabled = await session.get(LobbyInvite, lobby_id) is not None
     detail.published_capabilities = await role_services(session, lobby_id, role)
     return detail
+
+
+# Cameras belong to a particular live bridge connection. Only editors see ROS topic names.
+station_cameras = {}
+
+
+class EquipmentChoice(BaseModel):
+    rover: str = Field(max_length=255)
+    camera: str = Field(max_length=255)
+
+
+async def equipment_station(db, sid, user):
+    station = await db.get(Lobby, sid)
+    if not station or station.is_deleted or not station.robot_preset:
+        raise HTTPException(404, "Robot station unavailable")
+    await require_settings_editor(db, station, user.id)
+
+
+@app.get("/api/lobbies/{sid}/equipment")
+async def get_equipment(sid: int, user=Depends(get_current_user), db=Depends(get_session)):
+    await equipment_station(db, sid, user)
+    row = await db.get(RobotEquipment, sid)
+    cameras = sorted({topic for ws in lobby_bridge_websockets.get(sid, ())
+                     for topic in station_cameras.get(ws, ())})
+    return {"rover": row.rover if row else "", "camera": row.camera if row else "", "cameras": cameras}
+
+
+@app.put("/api/lobbies/{sid}/equipment")
+async def set_equipment(sid: int, choice: EquipmentChoice, user=Depends(get_current_user), db=Depends(get_session)):
+    current = await get_equipment(sid, user, db)
+    rover = await db.scalar(select(Bot.id).where(Bot.lobby_id == sid, Bot.ros_namespace == choice.rover,
+                                                  Bot.is_deleted.is_(False)).limit(1))
+    if not rover or (choice.camera and choice.camera != current["camera"] and choice.camera not in current["cameras"]):
+        raise HTTPException(422, "Choose equipment from this station")
+    await db.merge(RobotEquipment(station_id=sid, rover=choice.rover, camera=choice.camera))
+    await db.commit()
+    for ws in tuple(lobby_bridge_websockets.get(sid, ())):
+        if ws in station_cameras:
+            try:
+                await ws.send_json({"type": "station_feed_select", "camera": choice.camera})
+            except (RuntimeError, OSError):
+                pass
+    return {"rover": choice.rover, "camera": choice.camera}
 
 
 @app.patch("/api/lobbies/{lobby_id}", response_model=LobbyOut)
@@ -2964,6 +3024,8 @@ async def update_lobby(
     if payload.is_public is not None and not await session.get(LobbyInvite, lobby_id):
         lobby.is_public = payload.is_public
     if payload.game_style is not None:
+        if lobby.robot_preset and payload.game_style != "remote":
+            raise HTTPException(422, "A robot station requires a remote host")
         if payload.game_style != lobby.game_style:
             lobby.game_style = await hosting_style(session, current_user.id, payload.game_style)
         lobby.is_virtual = lobby.game_style == SERVER_MAP
@@ -6676,6 +6738,7 @@ def lobby_to_out(lobby: Lobby, current_user: User) -> LobbyOut:
         created_at=lobby.created_at,
         is_public=bool(lobby.is_public),
         is_virtual=bool(getattr(lobby, "is_virtual", False)),
+        robot_preset=bool(lobby.robot_preset),
         game_style=getattr(lobby, "game_style", "remote") or "remote",
         game_listeners=list(getattr(lobby, "game_listeners", []) or []),
         is_deleted=bool(lobby.is_deleted),
@@ -6938,6 +7001,7 @@ async def prepare_database(max_attempts: int = 60, delay: int = 5) -> None:
             async with engine.begin() as conn:
                 await conn.run_sync(Base.metadata.create_all)
                 if conn.dialect.name == "postgresql":
+                    await conn.execute(text("ALTER TABLE lobbies ADD COLUMN IF NOT EXISTS robot_preset BOOLEAN NOT NULL DEFAULT false"))
                     await conn.execute(
                         text(
                             "ALTER TABLE lobbies ADD COLUMN IF NOT EXISTS is_public BOOLEAN NOT NULL DEFAULT false"
@@ -7055,6 +7119,7 @@ async def prepare_database(max_attempts: int = 60, delay: int = 5) -> None:
                     )
                 elif conn.dialect.name == "sqlite":
                     for tbl, col_name, col_def in (
+                        ("lobbies", "robot_preset", "BOOLEAN NOT NULL DEFAULT 0"),
                         ("lobby_billing_configs", "require_reservation_approval", "BOOLEAN NOT NULL DEFAULT 1"),
                         ("lobby_billing_configs", "booking_mode", "VARCHAR(32) NOT NULL DEFAULT 'hybrid'"),
                         ("billing_sessions", "booking_type", "VARCHAR(16) NOT NULL DEFAULT 'on_demand'"),
@@ -7596,6 +7661,10 @@ async def send_cmd_vel(
     namespace = robot_id.strip()
     if not namespace:
         raise HTTPException(status_code=400, detail="robot namespace required")
+    reserved = await session.scalar(select(Lobby.id).join(Bot, Bot.lobby_id == Lobby.id).where(
+        Bot.ros_namespace == namespace, Lobby.robot_preset.is_(True), Lobby.is_deleted.is_(False)).limit(1))
+    if reserved:
+        raise HTTPException(403, "Use the station drive controls")
     command = RobotCommand(
         robot_namespace=namespace,
         linear_x=cmd.linear_x,
@@ -7803,6 +7872,7 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
     allow_stun_ip(ws_client_ip)
     logger.info("Command websocket connected from %s:%s (lobby_id=%s)", ws_client_ip, peer[1], lobby_id)
     # Mark lobby as online and register bridge websocket for lobby-scoped events
+    robot_preset = lobby.robot_preset
     host_conn_id = f"host:{id(websocket)}"
 
     async def _send_host_cap(wire: str) -> None:
@@ -7835,6 +7905,15 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                            | {"register_studio", "table_update"})
                 if msg_type not in allowed:
                     continue
+            if msg_type == "station_cameras":
+                topics = message.get("topics")
+                if robot_preset and isinstance(topics, list):
+                    station_cameras[websocket] = {t for t in topics[:256] if isinstance(t, str) and t.startswith("/") and len(t) <= 255}
+                    async with AsyncSessionLocal() as db:
+                        selected = await db.get(RobotEquipment, lobby_id)
+                    if selected:
+                        await websocket.send_json({"type":"station_feed_select", "camera":selected.camera})
+                continue
             if msg_type == "station_feed":
                 current = station_feeds.get(lobby_id)
                 path = lobby_cap_path(lobby_id, "video/feed")
@@ -8165,6 +8244,7 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
     except WebSocketDisconnect:
         pass
     finally:
+        station_cameras.pop(websocket, None)
         feed = station_feeds.get(lobby_id)
         if feed and feed.host is websocket:
             station_feeds.pop(lobby_id)
@@ -8383,6 +8463,29 @@ async def notify_streaming_stopped(robot_namespace: str, user_email: str) -> Non
             row = result.first()
             bot_name = row[0] if row else robot_namespace
         await create_system_message(lobby_id, f"{user_email} stopped streaming {bot_name}")
+
+
+async def station_control_roles(db, station, user, device):
+    from app.models import StationSeatPlan
+    from app.routers.car_routes import group_state
+    plan = await db.get(StationSeatPlan,station)
+    if not plan or not any(g["distinct_session"] for g in plan.groups):
+        return {"driver","camera"}
+    driver, ids = await occupants(db,user)
+    groups = await group_state(db,driver,ids,station,plan.groups,device)
+    allowed = set()
+    for role,cap in (("driver","driver"),("camera","camera_control")):
+        matches = [g for g in groups if g["distinct_session"] and cap in g["capabilities"]]
+        if not matches or any(g["mine"] and g["occupant"]==user for g in matches):
+            allowed.add(role)
+    return allowed
+
+
+async def current_robot_visit(db, station, user):
+    from app.models import StationVisit
+    driver, _ = await occupants(db, user)
+    visit = await db.get(StationVisit, driver)
+    return visit.visit_id if visit and visit.station_id == station else None
 
 
 async def station_stream_access(lid,uid):
@@ -9088,10 +9191,19 @@ async def _handle_browser_offer_inner(
 
     # Enforce lobby billing for non-owner streamers when billing is enabled
     active_billing_session_dict: Optional[dict[str, Any]] = None
+    drive_visit = None
     billing_lobby_id = await get_lobby_id_for_robot(robot_id)
     if billing_lobby_id is not None:
         async with AsyncSessionLocal() as billing_db:
             b_lobby = await billing_db.get(Lobby, billing_lobby_id)
+            if b_lobby and b_lobby.robot_preset:
+                allowed_controls = await station_control_roles(billing_db,billing_lobby_id,current_user.id,offer.device_id)
+                selected = await billing_db.get(RobotEquipment, billing_lobby_id)
+                if selected and selected.rover != robot_id:
+                    raise HTTPException(403, "This rover is not selected for the station")
+                drive_visit = await current_robot_visit(billing_db, billing_lobby_id, current_user.id)
+                if drive_visit is None:
+                    raise HTTPException(403, "Visit this station before connecting to its rover")
             if b_lobby and not b_lobby.is_deleted and b_lobby.owner_id != current_user.id:
                 cfg_res = await billing_db.execute(
                     select(LobbyBillingConfig).where(LobbyBillingConfig.lobby_id == billing_lobby_id)
@@ -9330,6 +9442,11 @@ async def _handle_browser_offer_inner(
             # Relay this user's audio to existing users via browser-initiated renegotiation
             asyncio.ensure_future(relay_new_user_audio_to_existing_users(robot_id, user_pc_key))
 
+    driver_seat = get_or_create_control_aggregator(robot_id).driver_seat if drive_visit else None
+    # The connection handle is private to this authenticated peer. A reconnect
+    # uses the session's resume credential and receives a fresh command grant.
+    drive_session = secrets.token_urlsafe(24)
+
     @pc.on("datachannel")
     def on_browser_datachannel(channel: RTCDataChannel) -> None:
         """Handle incoming data channels from browser (control commands)."""
@@ -9343,6 +9460,45 @@ async def _handle_browser_offer_inner(
                 lobby_id=stream_lobby_id,
                 role_name="pilot",
             )
+        elif channel.label == "driver" and driver_seat:
+            if not driver_seat.attach(drive_session, current_user.id, drive_visit, channel, allowed_controls):
+                channel.close()
+                return
+
+            @channel.on("message")
+            def on_driver_action(message):
+                try:
+                    action = json.loads(message)
+                except (ValueError, TypeError):
+                    return
+                if not isinstance(action, dict):
+                    return
+                role = action.get("role")
+                if role == "both":
+                    if action.get("type") == "claim":
+                        driver_seat.claim_both(drive_session, action.get("acknowledged", []))
+                    elif action.get("type") == "release":
+                        for held in driver_seat.roles:
+                            driver_seat.release(drive_session, held)
+                    driver_seat.notify()
+                    return
+                if role not in driver_seat.roles:
+                    driver_seat.notify()
+                    return
+                if action.get("type") == "claim":
+                    acknowledged = action.get("acknowledged", [])
+                    if isinstance(acknowledged, list):
+                        driver_seat.claim(drive_session, role, acknowledged=acknowledged)
+                elif action.get("type") == "resume" and isinstance(action.get("resume"), str):
+                    driver_seat.claim(drive_session, role, resume=action["resume"])
+                elif action.get("type") == "release":
+                    driver_seat.release(drive_session, role)
+                driver_seat.notify()
+
+            @channel.on("close")
+            def on_driver_close():
+                driver_seat.detach(drive_session)
+
         elif channel.label == "control":
             hop2_control_channels[robot_id].append(channel)
             # Store channel for this user (for server-initiated renegotiation)
@@ -9364,6 +9520,8 @@ async def _handle_browser_offer_inner(
                 """Handle control messages: joystick commands, audio routing, speaker votes, and renegotiation."""
                 try:
                     data = json.loads(message)
+                    if not isinstance(data, dict):
+                        return
                     if data.get("type") == "audio_routing":
                         # Legacy compatibility: translate {to_group, to_robot} into a capability
                         # update on this pilot's audio/produce endpoint so SFU routing goes through
@@ -9400,12 +9558,20 @@ async def _handle_browser_offer_inner(
                                 "type": data.get("sdp_type", "answer"),
                             })
                         return
-                except json.JSONDecodeError:
-                    pass
+                except (ValueError, TypeError):
+                    return
+                if driver_seat:
+                    command = data.get("type")
+                    if command not in ("joy", "aim_point", "aim_hold", "aim_cancel", "camera_ptz", "camera_optical_zoom"):
+                        return
+                    role = "camera" if command in ("camera_ptz", "camera_optical_zoom") else "driver"
+                    if not driver_seat.permits(drive_session, role, data.pop("driver_grant", None)):
+                        return
+                    message = json.dumps(data)
                 # Route joystick & control commands through ControlAggregator
                 # (handles multi-user averaging for both real/desktop hosts and server-side VirtualWorld)
                 record_live_billing_command(robot_id, current_user.email, 1.0)
-                aggregator.push_command(user_pc_key, message)
+                aggregator.push_command(drive_session if driver_seat else user_pc_key, message)
 
             @channel.on("open")
             def on_open() -> None:
@@ -9422,6 +9588,8 @@ async def _handle_browser_offer_inner(
                     hop2_control_channels[robot_id].remove(channel)
                 # Remove user's control channel reference
                 user_control_channels.pop(user_pc_key, None)
+                if driver_seat:
+                    driver_seat.detach(drive_session)
                 # Remove user from aggregator
                 aggregator.remove_user(user_pc_key)
                 # Remove user from connected streamers; the broker retracts
@@ -9433,6 +9601,15 @@ async def _handle_browser_offer_inner(
     async def review_stream_entry():
         while pc.connectionState == "connected":
             await asyncio.sleep(10)
+            if drive_visit:
+                async with AsyncSessionLocal() as db:
+                    if allowed_controls != await station_control_roles(db,stream_lobby_id,current_user.id,offer.device_id):
+                        await pc.close()
+                        return
+                    selected = await db.get(RobotEquipment, stream_lobby_id)
+                    if (selected and selected.rover != robot_id) or drive_visit != await current_robot_visit(db, stream_lobby_id, current_user.id):
+                        await pc.close()
+                        return
             if pc.connectionState == "connected" and not await station_stream_access(stream_lobby_id, current_user.id):
                 await pc.close()
                 return
@@ -9461,6 +9638,8 @@ async def _handle_browser_offer_inner(
         elif state == "connected" and pc_connected_handled:
             logger.info("SFU Hop2: repeated connected for %s (pc=%d), skipping", user_pc_key, pc_id)
         elif state in ("failed", "closed", "disconnected"):
+            if driver_seat:
+                driver_seat.detach(drive_session)
             if entry_task and entry_task is not asyncio.current_task():
                 entry_task.cancel()
             pcs = robot_browser_pcs.get(robot_id, [])
@@ -9520,8 +9699,10 @@ async def _handle_browser_offer_inner(
             if agg:
                 agg.remove_user(user_pc_key)
             # Release the streaming lock for this user immediately
-            active_robot_streams[robot_id].discard(current_user.email)
-            asyncio.create_task(notify_streaming_stopped(robot_id, current_user.email))
+            other_sessions = any(key.startswith(f"{robot_id}:{current_user.email}:") for key in browser_user_pcs)
+            if not other_sessions:
+                active_robot_streams[robot_id].discard(current_user.email)
+                asyncio.create_task(notify_streaming_stopped(robot_id, current_user.email))
             logger.info("SFU Hop2: released stream lock for %s (user=%s), remaining viewers=%s",
                         robot_id, current_user.email, active_robot_streams.get(robot_id))
             # Stop robot stream if no more viewers

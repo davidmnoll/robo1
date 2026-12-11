@@ -43,6 +43,12 @@
 
 - [x] Model desktop and robot hosts as remote lobbies. The desktop chooses its activity, and the gateway negotiates a board or screen presentation with viewers. Offer an explicitly server-hosted map only to subscribed owners and keep remote lobbies remote when their desktop disconnects.
 
+## Car layouts and station sessions
+
+- [x] Give robot stations a combined Drive action, optional separate camera and drive controls, and a session-specific reconnect grant. Verify two Chrome sessions on one account, explicit handoff, a stopped drive after disconnect, and continuous video using a test camera.
+- [x] Add a car editor for splitting and merging controls. Let station editors suggest capability groups and require separate connected sessions for selected seats. Verify one account can fill two game seats from two sessions, a second claim from one session is rejected, and a disconnected session releases its seat.
+- [x] Carry the car visit and the distinct player identities to the desktop game host. Keep each rider’s scorecard and turn within the car’s table.
+
 ## Stations, cars, and the desktop client
 
 - [x] Open the shared web dashboard and station editor by default in the desktop app. Allow signed-in owners and editors to start and stop a remote host from the editor and keep hosting while browsing.

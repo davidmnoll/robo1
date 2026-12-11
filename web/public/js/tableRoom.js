@@ -36,7 +36,7 @@ class Board {
   }
 }
 
-export function installTableRoom({api, token, editing, copy, ice}) {
+export function installTableRoom({api, token, editing, copy, ice, device}) {
   const by=id=>document.getElementById(id);
   const modal=by('table-room'), joinForm=by('table-join'), status=by('table-status');
   let active=null, invitation=null, generation=0;
@@ -100,7 +100,7 @@ export function installTableRoom({api, token, editing, copy, ice}) {
       if(pc.iceGatheringState!=='complete') await new Promise(resolve=>{const timer=setTimeout(resolve,2500);
         pc.addEventListener('icegatheringstatechange',()=>{if(pc.iceGatheringState==='complete'){clearTimeout(timer);resolve();}});});
       if(gen!==generation)return;
-      const answer=await request('/lobbies/'+room.id+'/table/offer',{method:'POST',body:JSON.stringify({sdp:pc.localDescription.sdp})},credential);
+      const answer=await request('/lobbies/'+room.id+'/table/offer',{method:'POST',body:JSON.stringify({sdp:pc.localDescription.sdp,device_id:device?.()})},credential);
       if(gen===generation)await pc.setRemoteDescription(answer);
     }catch(e){if(gen===generation){stop();status.textContent=e.message;
         if(invitation && (e.status===401 || e.status===403)){sessionStorage.removeItem('table-invite:'+invitation);joinForm.hidden=false;by('table-play').hidden=true;}

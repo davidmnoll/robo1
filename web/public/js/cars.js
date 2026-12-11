@@ -1,7 +1,8 @@
 const el=id=>document.getElementById(id);
 const deviceNames=['camera','microphone','gamepad'];
+const capNames={driver:'Driving',camera_control:'Camera control',camera:'Camera input',microphone:'Microphone',gamepad:'Gamepad'};
 const ruleNames=['owner','editor','pilot','viewer',...deviceNames];
-const deviceId=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,"0")).join("");
+
 function button(label,action){
   const b=document.createElement('button');b.type='button';b.className='secondary';b.textContent=label;b.onclick=action;return b;
 }
@@ -10,18 +11,32 @@ function line(text,...buttons){
   const name=document.createElement('span');name.textContent=text;row.append(name,...buttons);return row;
 }
 
-export function installCars({request,token,go,search,refreshStations,editing}){
+export function installCars({request,token,go,search,refreshStations,editing,wsBase}){
   let car=null,account='',lastView='',signature='',refreshing=false,lastDevice=0;
   let syncVersion=0, lastListRefresh=0;
   let queued=Promise.resolve();
+  let socket=null, deviceId=null;
+  function connectSession(){
+    if(socket || !token())return;
+    const ws=socket=new WebSocket(wsBase()+'/car/session');
+    ws.onopen=()=>ws.send(JSON.stringify({type:'authenticate',token:token()}));
+    ws.onmessage=e=>{
+      if(socket!==ws)return;
+      deviceId=JSON.parse(e.data).id;
+      lastDevice=0;
+      sync(true);
+    };
+    ws.onclose=()=>{if(socket===ws){socket=null;deviceId=null;}};
+  }
+  setInterval(()=>{if(socket?.readyState===WebSocket.OPEN)socket.send('alive');},20000);
   const panel=el('car-dialog'),info=el('car-message');
   async function api(path,method='GET',body){
-    const res=await request(path,{method,headers:{'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
+    const res=await request(path,{method,headers:{'Content-Type':'application/json',...(deviceId && path==='/car'?{'X-Car-Session':deviceId}:{})},...(body?{body:JSON.stringify(body)}:{})});
     if(!res.ok){const err=await res.json().catch(()=>({}));throw Error(typeof err.detail==='string'?err.detail:'Could not update the car.');}
     return res.json();
   }
   async function report(force=false){
-    if(!token() || (!force && Date.now()-lastDevice<30000))return;
+    if(!deviceId || !token() || (!force && Date.now()-lastDevice<30000))return;
     const media=await navigator.mediaDevices?.enumerateDevices().catch(()=>[]) || [];
     const capabilities=[];
     if(media.some(d=>d.kind==='videoinput'))capabilities.push('camera');
@@ -49,6 +64,28 @@ export function installCars({request,token,go,search,refreshStations,editing}){
     el('car-pick').textContent=proposal?'Suggest another station':'Pick a station';
     el('car-riders').replaceChildren(...car.members.map(m=>line(m.name+(group && m.id===car.driver?' · driver':''))));
     el('car-leave').hidden=!group;el('car-leave').textContent=car.driver===car.me?'End ride':'Leave car';
+    const layout=car.layout;
+    const editor=el('car-layout');
+    editor.replaceChildren();
+    const split=layout?.separate_control;
+    if(layout){
+      const save=role=>act('/car/layout','PUT',{driver_id:car.driver,separate_control:role});
+      editor.append(line(split?'Main seat · '+(split==='camera'?'Driving':'Camera control'):'Main seat · Driving and camera control'));
+      if(split)editor.append(line(split==='camera'?'Camera operator':'Driver',...(car.me===car.driver?[button('Merge into main seat',()=>save(null))]:[])));
+      else if(car.me===car.driver)editor.append(button('Split camera control',()=>save('camera')),button('Split driving',()=>save('driver')));
+      for(const seat of layout.device_seats)editor.append(line(capNames[seat.capability]+(seat.connected?' · Connected':' · Device needed')));
+      for(const g of layout.groups){
+        const caps=g.capabilities.map(c=>capNames[c]).join(', ');
+        const actions=[];
+        if(g.distinct_session && (g.mine || !g.occupant))actions.push(button(g.mine?'Leave seat':'Use this session',()=>{
+          const other=layout.groups.some(s=>s.occupant===car.me && !s.mine);
+          if(!g.mine && other && !window.confirm('Your account already has another session in a seat. Take '+g.name+' here too?'))return;
+          return act('/car/seats/'+layout.target,'PUT',{device_id:deviceId,seat:g.name,release:g.mine,acknowledge:other});
+        }));
+        const who=g.mine?'This session':g.occupant?car.members.find(m=>m.id===g.occupant)?.name:g.distinct_session?'Open':g.available?'Ready':'Device needed';
+        editor.append(line([g.name,caps,who].filter(Boolean).join(' · '),...actions));
+      }
+    }
     const invitations=car.invites.map(p=>line(p.name+' invited you to ride',button('Join car',()=>act('/car/join/'+p.id)),button('Decline',()=>act('/car/invite/'+p.id,'DELETE'))));
     el('car-invites').replaceChildren(...invitations);
     const rows=car.friends.map(f=>{
@@ -79,8 +116,9 @@ export function installCars({request,token,go,search,refreshStations,editing}){
   async function sync(force=false){
     const t=token();
     el('car-open').hidden=!t;
-    if(account!==t){account=t;car=null;lastView='';signature='';lastDevice=0;panel.close();}
+    if(account!==t){socket?.close();socket=null;deviceId=null;account=t;car=null;lastView='';signature='';lastDevice=0;panel.close();}
     if(!t || (refreshing&&!force))return;
+    connectSession();
     const version=++syncVersion;
     refreshing=true;
     try{
@@ -116,24 +154,43 @@ export function installCars({request,token,go,search,refreshStations,editing}){
     const label=document.createElement('label'),box=document.createElement('input');
     box.type='checkbox';box.value=key;label.append(box,document.createTextNode(' '+key));rules.querySelector('fieldset').append(label);return box;
   });
+  function groupRow(group={name:'',capabilities:[],distinct_session:false}){
+    const row=document.createElement('fieldset');
+    const name=document.createElement('input');name.placeholder='Seat name';name.setAttribute('aria-label','Seat name');name.maxLength=48;name.value=group.name;name.required=true;row.append(name);
+    const check=(key,label,checked)=>{
+      const box=document.createElement('input');box.type='checkbox';box.value=key;box.checked=checked;
+      const wrapper=document.createElement('label');wrapper.append(box,document.createTextNode(' '+label));row.append(wrapper);
+    };
+    Object.entries(capNames).forEach(([key,label])=>check(key,label,group.capabilities.includes(key)));
+    check('distinct','Requires a separate session',group.distinct_session);
+    row.append(button('Remove seat',()=>row.remove()));el('seat-group-list').append(row);
+  }
+  el('add-seat-group').onclick=()=>groupRow();
+  function readGroups(){
+    return [...el('seat-group-list').children].map(row=>({name:row.querySelector('input').value.trim(),
+      capabilities:[...row.querySelectorAll('input[type=checkbox]:checked')].map(box=>box.value).filter(c=>c!=='distinct'),
+      distinct_session:row.querySelector('[value="distinct"]').checked}));
+  }
   async function settings(station){
     rules.hidden=true;rules.dataset.sid='';if(!station?.id)return;
     const data=await api('/stations/'+station.id+'/entry');
     if(editing()?.id!==station.id)return;
+    el('seat-group-list').replaceChildren();(data.groups||[]).forEach(groupRow);
     choices.forEach(box=>box.checked=data.requirements.includes(box.value));
     el('station-play-roles').value=(data.roles||[]).join('\n');
     rules.dataset.sid=station.id;rules.hidden=false;el('rule-status').textContent='';
   }
   rules.onsubmit=async e=>{
     e.preventDefault();const id=Number(rules.dataset.sid);if(!id||editing()?.id!==id)return;
-    try{await api('/stations/'+id+'/entry','PUT',{requirements:choices.filter(c=>c.checked).map(c=>c.value),roles:el('station-play-roles').value.split(/\r?\n/).map(r=>r.trim()).filter(Boolean)});el('rule-status').textContent='Saved';refreshStations();await sync(true);}
+    try{await api('/stations/'+id+'/entry','PUT',{groups:readGroups(),requirements:choices.filter(c=>c.checked).map(c=>c.value),roles:el('station-play-roles').value.split(/\r?\n/).map(r=>r.trim()).filter(Boolean)});el('rule-status').textContent='Saved';refreshStations();await sync(true);}
     catch(e){el('rule-status').textContent=e.message;}
   };
   const updateDevices=()=>{lastDevice=0;sync();};
   navigator.mediaDevices?.addEventListener('devicechange',updateDevices);
   window.addEventListener('gamepadconnected',updateDevices);window.addEventListener('gamepaddisconnected',updateDevices);
   setInterval(()=>sync(),4000);sync();
-  return {sync,settings,renderRoles,visit:()=>car?.visit,ready:id=>car?.station===id && car?.station_roles?.ready!==false,group:()=>car?.members.length>1,at:id=>car?.station===id,
+  return {sync,settings,renderRoles,get deviceId(){return deviceId;},separateControl:()=>car?.layout?.separate_control,
+    async prepare(sid){await act('/car/prepare/'+sid);el('car-editor').open=true;if(!panel.open)panel.showModal();},visit:()=>car?.visit,ready:id=>car?.station===id && car?.station_roles?.ready!==false,group:()=>car?.members.length>1,at:id=>car?.station===id,
     async choose(id){
       if(car?.station===id && !car.proposal){await go(id);return;}
       await navigate({station_id:id});

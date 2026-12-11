@@ -236,6 +236,7 @@ class RobotBridgeNode(Node):
         self.ws_app: websocket.WebSocketApp | None = None
 
         self.feed_topic = os.getenv("LOBBY_FEED_TOPIC", "").strip()
+        self.camera_topics = []
         self.feed_available = False
         self.feed_peer = self.feed_subscription = self.feed_session = None
         self.feed_lock = asyncio.Lock()
@@ -332,6 +333,11 @@ class RobotBridgeNode(Node):
             if m:
                 found.add(m.group(1))
 
+        cameras = sorted(name for name, types in topic_names_and_types
+                         if "sensor_msgs/msg/Image" in types and self.count_publishers(name))
+        if cameras != self.camera_topics:
+            self.camera_topics = cameras
+            self._send_ws_message({"type": "station_cameras", "topics": cameras})
         if self.feed_topic:
             available = any(name == self.feed_topic and "sensor_msgs/msg/Image" in types
                             for name, types in topic_names_and_types) and self.count_publishers(self.feed_topic) > 0
@@ -1191,6 +1197,7 @@ class RobotBridgeNode(Node):
 
     def _ws_on_open(self, ws: websocket.WebSocketApp) -> None:
         self.get_logger().info("Command websocket connected")
+        self._send_ws_message({"type": "station_cameras", "topics": self.camera_topics})
         if self.feed_available:
             self._send_ws_message({"type":"station_feed", "available":True})
         robots = sorted(self.discovered_robots)
@@ -1207,7 +1214,13 @@ class RobotBridgeNode(Node):
 
         msg_type = payload.get("type")
 
-        if msg_type in ("station_feed_offer", "station_feed_stop"):
+        if msg_type == "station_feed_select":
+            topic = payload.get("camera")
+            if isinstance(topic, str) and topic != self.feed_topic:
+                self.feed_topic = topic
+                self.feed_available = False
+                self._send_ws_message({"type":"station_feed", "available":False})
+        elif msg_type in ("station_feed_offer", "station_feed_stop"):
             asyncio.run_coroutine_threadsafe(self._feed_signal(payload), self._aio_loop)
         elif msg_type == "command":
             robot = payload.get("robot")

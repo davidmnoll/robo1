@@ -132,6 +132,33 @@ class ReleaseChecks(unittest.IsolatedAsyncioTestCase):
             await db.flush()
             self.assertFalse(await allowed())
 
+    async def test_two_sessions_one_account_fill_distinct_game_seats(self):
+        from app.routers.car_routes import (car_router, DeviceInput, Requirements, SeatGroup, SessionChoice,
+                                           Navigation, station_access, live_sessions)
+        from app.routers.table_routes import station_car, table_player
+        routes = {r.path:r.endpoint for r in car_router(gw).routes}
+        sid, uid = self.lobby.id, self.owner.id
+        self.enterContext(patch.dict(live_sessions,{(uid,"laptop"):True,(uid,"phone"):True}))
+        async with self.sessions() as db:
+            groups = [SeatGroup(name="Red",distinct_session=True),SeatGroup(name="Blue",distinct_session=True)]
+            await routes["/api/stations/{sid}/entry"](sid,Requirements(requirements=[],groups=groups),self.owner,db)
+            await routes["/api/car/prepare/{sid}"](sid,self.owner,db)
+            for device in ("laptop","phone"):
+                await routes["/api/car/devices"](DeviceInput(device_id=device,capabilities=[]),self.owner,db)
+            claim = routes["/api/car/seats/{sid}"]
+            await claim(sid,SessionChoice(device_id="laptop",seat="Red"),self.owner,db)
+            for device in ("laptop","phone"):
+                with self.assertRaises(HTTPException):
+                    await claim(sid,SessionChoice(device_id=device,seat="Blue"),self.owner,db)
+            await claim(sid,SessionChoice(device_id="phone",seat="Blue",acknowledge=True),self.owner,db)
+            await routes["/api/car/navigation"](Navigation(driver_id=uid,station_id=sid),self.owner,db)
+            car = await station_car(db,uid,sid)
+            self.assertEqual([m["player"] for m in car["members"]], ["seat-Red","seat-Blue"])
+            self.assertEqual(await table_player(db,car,uid,sid,"phone"),"seat-Blue")
+            live_sessions.pop((uid,"phone"))
+            self.assertFalse((await station_access(db,[uid],[self.lobby]))[sid]["allowed"])
+            self.assertIsNone(await station_car(db,uid,sid))
+
     async def test_car_votes_replace_and_require_every_rider(self):
         from app.models import CarPassenger, CarNavigation, CarProposal
         from app.routers.car_routes import car_router, Navigation

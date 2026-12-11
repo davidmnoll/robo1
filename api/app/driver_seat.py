@@ -1,0 +1,119 @@
+"""Session-owned controls for a rover. Media subscriptions have a separate lifetime."""
+import asyncio
+import json
+import secrets
+from dataclasses import dataclass
+from weakref import WeakSet
+
+
+@dataclass
+class Occupant:
+    account: object
+    visit: str
+    session: str | None
+    resume: str
+    grant: str | None
+    timeout: asyncio.TimerHandle | None = None
+
+
+class RobotControls:
+    stations = WeakSet()
+    roles = ("driver", "camera")
+
+    def __init__(self, rover, stop_driver):
+        self.rover = rover
+        self.stop_driver = stop_driver
+        self.sessions = {}
+        self.occupants = {}
+        self.stations.add(self)
+
+    def attach(self, session, account, visit, channel, allowed=None):
+        if session in self.sessions:
+            return False
+        self.sessions[session] = (account, visit, channel, self.roles if allowed is None else allowed)
+        self.notify()
+        return True
+
+    def elsewhere(self, session, account):
+        return sorted(f"{room.rover} · {role}" for room in self.stations
+                      for role, occupant in room.occupants.items()
+                      if occupant.account == account and occupant.session != session)
+
+    def notify(self):
+        for session, (account, _, channel, allowed) in tuple(self.sessions.items()):
+            if channel is None or channel.readyState != "open":
+                continue
+            roles = {}
+            for role in self.roles:
+                occupant = self.occupants.get(role)
+                info = {"available": occupant is None and role in allowed, "eligible": role in allowed}
+                if occupant and occupant.session == session:
+                    info.update(grant=occupant.grant, resume=occupant.resume)
+                roles[role] = info
+            channel.send(json.dumps({"type":"driver_state", "roles":roles,
+                                     "elsewhere":self.elsewhere(session, account)}))
+
+    def changed(self):
+        for room in list(self.stations):
+            room.notify()
+
+    def claim(self, session, role, *, resume=None, acknowledged=()):
+        if session not in self.sessions or role not in self.roles:
+            return False
+        account, visit, _, allowed = self.sessions[session]
+        if role not in allowed:
+            return False
+        occupant = self.occupants.get(role)
+        if resume is not None:
+            if not occupant or occupant.session is not None or (occupant.account, occupant.visit, occupant.resume) != (account, visit, resume):
+                return False
+            occupant.timeout.cancel()
+            occupant.timeout = None
+        elif occupant or list(acknowledged) != self.elsewhere(session, account):
+            return False
+        else:
+            occupant = self.occupants[role] = Occupant(account, visit, None, secrets.token_urlsafe(32), None)
+        occupant.session = session
+        occupant.grant = secrets.token_urlsafe(24)
+        self.changed()
+        return True
+
+    def claim_both(self, session, acknowledged):
+        if session not in self.sessions:
+            return False
+        account, visit, _, allowed = self.sessions[session]
+        if set(self.roles) != set(allowed) or self.elsewhere(session, account) != acknowledged:
+            return False
+        if any(o.session != session for o in self.occupants.values()):
+            return False
+        for role in self.roles:
+            if role not in self.occupants:
+                self.occupants[role] = Occupant(account, visit, session, secrets.token_urlsafe(32), secrets.token_urlsafe(24))
+        self.changed()
+        return True
+
+    def permits(self, session, role, grant):
+        occupant = self.occupants.get(role)
+        return bool(occupant and occupant.session == session and occupant.grant and occupant.grant == grant)
+
+    def release(self, session, role, reconnect=False):
+        occupant = self.occupants.get(role)
+        if not occupant or occupant.session != session:
+            return
+        occupant.session = occupant.grant = None
+        if role == "driver":
+            self.stop_driver(session)
+        if reconnect:
+            occupant.timeout = asyncio.get_running_loop().call_later(10, self.forget, role)
+            self.changed()
+        else:
+            self.forget(role)
+
+    def forget(self, role):
+        self.occupants.pop(role, None)
+        self.changed()
+
+    def detach(self, session):
+        self.sessions.pop(session, None)
+        for role in self.roles:
+            self.release(session, role, reconnect=True)

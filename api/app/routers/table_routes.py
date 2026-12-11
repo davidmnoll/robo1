@@ -18,8 +18,8 @@ from starlette.concurrency import run_in_threadpool
 
 from app.models import Lobby, LobbyInvite, User, ChatMessage, CarNavigation
 from app.station_options import role_state
-from app.models import StationOptions
-from app.routers.car_routes import occupants, desktop_host_users
+from app.models import StationOptions, StationVisit, StationSeatPlan
+from app.routers.car_routes import occupants, desktop_host_users, group_state
 
 
 class Access(BaseModel):
@@ -33,6 +33,7 @@ class Guest(BaseModel):
 
 
 class Offer(BaseModel):
+    device_id: str | None = Field(None, max_length=64)
     sdp: str = Field(min_length=1, max_length=100000)
 
 
@@ -45,7 +46,28 @@ async def station_car(db, uid, lid):
     if not state["ready"]: return None
     assigned={uid:role for role,uid in state["claims"].items()}
     names = dict((await db.execute(select(User.id, User.email).where(User.id.in_(ids)))).all())
-    return {"id": f"user-{driver}", "members": [{"player": f"user-{i}", "name": names[i], **({"role":assigned[i]} if i in assigned else {})} for i in ids]}
+    visit = await db.get(StationVisit, driver)
+    plan = await db.get(StationSeatPlan,lid)
+    groups = await group_state(db,driver,ids,lid,plan.groups) if plan else []
+    players = [g for g in groups if g["distinct_session"]]
+    if any(not g["occupant"] for g in players) or any(not g["available"] for g in groups):
+        return None
+    if players:
+        members = [{"player":"seat-"+g["name"], "name":names[g["occupant"]]+" · "+g["name"], "role":g["name"]} for g in players]
+    else:
+        members = [{"player":f"user-{i}", "name":names[i], **({"role":assigned[i]} if i in assigned else {})} for i in ids]
+    return {"id": f"user-{driver}", "visit": visit.visit_id if visit and visit.station_id == lid else None, "members":members}
+
+
+async def table_player(db, car, uid, lid, device_id):
+    if not any(m["player"].startswith("seat-") for m in car["members"]):
+        return f"user-{uid}"
+    driver, ids = await occupants(db,uid)
+    plan = await db.get(StationSeatPlan,lid)
+    for g in await group_state(db,driver,ids,lid,plan.groups if plan else [],device_id):
+        if g["distinct_session"] and g["mine"] and g["occupant"]==uid:
+            return "seat-"+g["name"]
+    return None
 
 
 class TableRooms:
@@ -182,7 +204,8 @@ def create_table_router(gw, rooms):
         invite, lobby = await find_invite(db, code)
         rule = await db.get(gw.StationEntryRule, lobby.id)
         options=await db.get(StationOptions,lobby.id)
-        if (rule and rule.requirements) or (options and options.roles):
+        plan = await db.get(StationSeatPlan,lobby.id)
+        if (rule and rule.requirements) or (options and options.roles) or (plan and plan.groups):
             raise HTTPException(403, "Sign in with an eligible car to enter this station.")
         name = body.name.strip()
         if not name:
@@ -224,7 +247,8 @@ def create_table_router(gw, rooms):
                 raise HTTPException(403, "Invitation expired")
             rule = await db.get(gw.StationEntryRule,lid)
             options=await db.get(StationOptions,lid)
-            if (rule and rule.requirements) or (options and options.roles):
+            plan = await db.get(StationSeatPlan,lid)
+            if (rule and rule.requirements) or (options and options.roles) or (plan and plan.groups):
                 raise HTTPException(403,"This station requires an eligible car.")
             player, name = claims["player"], claims["name"]
             car = {"id":player, "members":[{"player":player,"name":name}]}
@@ -234,7 +258,9 @@ def create_table_router(gw, rooms):
                 raise HTTPException(403, "Lobby is private")
             car = await station_car(db,user.id,lid)
             if not car: raise HTTPException(403,"Choose this station with your car first.")
-            account, player, name = user.id, f"user-{user.id}", user.email
+            player = await table_player(db,car,user.id,lid,body.device_id)
+            if not player: raise HTTPException(403,"Claim a seat for this session in My car")
+            account, name = user.id, next(m["name"] for m in car["members"] if m["player"]==player)
         if sum(p.lid == lid for p in rooms.peers.values()) >= 32:
             raise HTTPException(429, "Lobby is full")
         gw.allow_stun_ip(gw._get_client_ip(request))
@@ -267,7 +293,9 @@ def create_table_router(gw, rooms):
         async def refresh_car():
             async with gw.AsyncSessionLocal() as session:
                 current = await station_car(session, account, lid)
-            if not current or current["id"] != peer.car["id"]:
+                if current and player != await table_player(session,current,account,lid,body.device_id):
+                    return False
+            if not current or current["id"] != peer.car["id"] or current.get("visit") != peer.car.get("visit"):
                 return False
             if current != peer.car:
                 if not await gw.visible_lobby(lid, account):

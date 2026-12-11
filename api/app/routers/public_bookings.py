@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import select, text
 
-from app.models import BillingSession, Lobby, LobbyBillingConfig, StationBookingPage, StationEntryRule, StationOptions
+from app.models import BillingSession, Lobby, LobbyBillingConfig, StationBookingPage, StationEntryRule, StationOptions, StationSeatPlan
 from app.station_options import web_url
 
 
@@ -108,7 +108,8 @@ def booking_router(gw):
     async def check_guest_entry(db, lid):
         rule = await db.get(StationEntryRule, lid)
         options = await db.get(StationOptions, lid)
-        if (rule and rule.requirements) or (options and options.roles):
+        plan = await db.get(StationSeatPlan,lid)
+        if (rule and rule.requirements) or (options and options.roles) or (plan and plan.groups):
             raise HTTPException(409, "This station requires an eligible car.")
 
 
@@ -222,7 +223,8 @@ def booking_router(gw):
             _, page = await published(db, bs.lobby_id)
         except HTTPException:
             return False
-        return page.robot == bs.bot_namespace
+        equipment = await db.get(gw.RobotEquipment, bs.lobby_id)
+        return page.robot == bs.bot_namespace and (not equipment or equipment.rover == bs.bot_namespace)
 
     @router.get("/api/public/sessions/{sid}")
     async def status(sid: int, request: Request, authorization: str = Header(default=""), db=Depends(gw.get_session)):
@@ -271,6 +273,8 @@ def booking_router(gw):
         pc = RTCPeerConnection()
         key = f"booking-{sid}-{secrets.token_hex(6)}"
         agg = gw.get_or_create_control_aggregator(robot)
+        station = await db.get(gw.Lobby, bs.lobby_id)
+        seat = agg.driver_seat if station and station.robot_preset else None
         subscription = gw.media_relay.subscribe(track, buffered=False)
         pc.addTrack(subscription)
         gw.robot_browser_pcs[robot].append(pc)
@@ -278,12 +282,15 @@ def booking_router(gw):
         directions = {"forward": (0.5, 0), "reverse": (-0.5, 0), "left": (0, 0.5),
                       "right": (0, -0.5), "stop": (0, 0)}
 
+        guest_grant = None
         neutral_timer = None
 
         def drive(direction):
             nonlocal neutral_timer
             if neutral_timer:
                 neutral_timer.cancel()
+            if seat and not seat.permits(key, "driver", guest_grant):
+                return
             if direction != "stop":
                 neutral_timer = asyncio.get_running_loop().call_later(.35, drive, "stop")
             linear, turn = directions[direction]
@@ -324,6 +331,9 @@ def booking_router(gw):
                 if monitor and monitor is not asyncio.current_task():
                     monitor.cancel()
                 drive("stop")
+                if seat:
+                    seat.release(key, "driver")
+                    seat.detach(key)
                 subscription.stop()
                 if peers.get(sid) is pc:
                     peers.pop(sid, None)
@@ -339,6 +349,11 @@ def booking_router(gw):
             await pc.setLocalDescription(await pc.createAnswer())
             if not await can_operate(db, bs):
                 raise HTTPException(403, "The reservation has ended.")
+            if seat:
+                seat.attach(key, f"booking-{sid}", key, None)
+                if not seat.claim(key, "driver"):
+                    raise HTTPException(409, "The rover already has a driver.")
+                guest_grant = seat.occupants["driver"].grant
             previous = peers.get(sid)
             peers[sid] = pc
             if previous:

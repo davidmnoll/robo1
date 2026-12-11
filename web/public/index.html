@@ -47,6 +47,7 @@
         <button id="station-approve" type="button">Continue</button> <button id="station-decline" type="button" class="secondary">Cancel</button><p id="station-signin-status" role="status"></p></dialog>
       <dialog id="car-dialog" aria-labelledby="car-title">
         <header><h2 id="car-title">My car</h2><button id="car-close" class="ghost" type="button" aria-label="Close">×</button></header>
+        <details id="car-editor"><summary>Edit car</summary><div id="car-layout"></div></details>
         <div id="car-riders"></div><button id="car-leave" type="button" class="secondary" hidden>Leave car</button>
         <div id="car-proposal" aria-live="polite"></div><button id="car-pick" type="button" class="secondary">Pick a station</button>
         <div id="car-invites"></div><h3>Friends</h3>
@@ -342,6 +343,12 @@
                 </div>
                 <div class="video-controls-top-right">
                   <div class="top-right-buttons">
+                    <button id="take-controls" class="ghost" type="button" hidden>Drive</button>
+                    <details id="split-controls" hidden><summary>Separate controls</summary>
+                      <button id="driver-action" type="button">Drive only</button>
+                      <button id="camera-action" type="button">Camera only</button>
+                    </details>
+                    <span id="other-controls" role="status" hidden></span>
                     <button id="mic-toggle-btn" class="ghost mic-btn muted" type="button" title="Voice to other streamers">🎤</button>
                     <button id="robot-mic-btn" class="ghost mic-btn speaker-vote vote-none" type="button" title="Voice to robot speaker" hidden>🔊</button>
                     <button id="teleop-broadcast-btn" class="ghost" type="button" title="Broadcast this bot viewpoint to Twitch / RTMP / Discord">📡</button>
@@ -415,6 +422,14 @@
             <select id="host-activity" aria-label="Host activity"><option value="raycast">Map Studio</option><option value="dom">Yahtzee</option><option value="ros">ROS 2</option><option value="screen">Screen or window sharing</option></select>
             <button id="host-toggle" type="button">Start hosting</button> <span id="host-status" role="status"></span>
           </section>
+          <form id="robot-equipment" hidden>
+            <label>Rover <select name="rover" required></select></label>
+            <label>Room camera <select name="camera"></select></label>
+            <button type="submit">Save equipment</button>
+            <button type="button" id="preview-room">Preview camera</button>
+            <output></output>
+            <video id="room-preview" autoplay muted playsinline controls hidden></video>
+          </form>
           <div class="manage-columns">
           <form id="lobby-form">
             <label for="lobby-name">Name</label>
@@ -429,6 +444,7 @@
             <label for="lobby-style">Hosting</label>
             <select id="lobby-style">
               <option value="remote">Remote host</option>
+              <option value="robot">Robot station</option>
               <option value="website">Website</option>
               <option value="server_raycast">Server-rendered map · Membership</option>
             </select>
@@ -518,7 +534,8 @@
             <button>Save access</button><button id="guest-invite-copy" type="button" class="secondary" hidden>Copy guest invite</button>
             <span id="guest-access-msg" role="status"></span>
           </form>
-          <form id="station-rules" hidden><label>Game roles to fill (one per line)<textarea id="station-play-roles" rows="2"></textarea></label><fieldset><legend>Required across the car</legend></fieldset><button type="submit" class="secondary">Save entry requirements</button><span id="rule-status" role="status"></span></form>
+          <form id="station-rules" hidden><label>Game roles to fill (one per line)<textarea id="station-play-roles" rows="2"></textarea></label><details><summary>Suggested seats</summary><div id="seat-group-list"></div><button type="button" id="add-seat-group">Add seat</button></details>
+            <fieldset><legend>Required across the car</legend></fieldset><button type="submit" class="secondary">Save entry requirements</button><span id="rule-status" role="status"></span></form>
           <div id="lobby-management-settings" hidden>
             <!-- Published Lobby Capabilities (delivery, inspection, fpv_exploration, etc.) -->
             <div id="lobby-services-panel">
@@ -1586,14 +1603,16 @@
           }
         }
 
-        const feedVideo = document.getElementById('station-feed');
+        let previewStation = null;
+        let feedVideo = document.getElementById('station-feed');
         let feedSession = null;
         let feedRetry;
         function syncStationFeed() {
-          const id = state.currentLobby?.id;
-          const wanted = state.view === 'detail' && state.lobbyTab === 'lobby' && !document.hidden &&
+          const preview = state.view === 'manage' && previewStation && previewStation === state.manageLobby?.id;
+          const id = preview ? previewStation : state.currentLobby?.id;
+          const wanted = preview ? !document.hidden : state.view === 'detail' && state.lobbyTab === 'lobby' && !document.hidden &&
             state.authToken && state.caps[`lobby:${id}/video/feed`]?.value === true;
-          if (wanted && feedSession?.id === id) return;
+          if (wanted && feedSession?.id === id && feedSession.preview === preview) return;
           clearTimeout(feedRetry);
           if (feedSession) {
             const previous = feedSession;
@@ -1604,7 +1623,8 @@
           feedVideo.srcObject = null;
           feedVideo.hidden = true;
           if (!wanted) return;
-          const session = feedSession = {id};
+          feedVideo = document.getElementById(preview ? 'room-preview' : 'station-feed');
+          const session = feedSession = {id, preview};
           connectStationFeed(session).catch(() => retryStationFeed(session));
         }
 
@@ -1664,6 +1684,7 @@
 
         function showView(view) {
           state.view = view;
+          if (view !== 'manage') previewStation = null;
           syncStationFeed();
           if (view === 'home' || view === 'lobbies') {
             lastBrowseView = view;
@@ -1718,10 +1739,10 @@
           websites=window.installWebsites({request:(path,opts)=>authFetch(apiBase()+path,opts),token:()=>state.authToken});websites.signin();
           desktopHost=window.installDesktopHost({editing:editingLobby,token:()=>state.authToken});
           desktopHost.update();
-          cars=window.installCars({request:(path,opts)=>authFetch(apiBase()+path,opts),token:()=>state.authToken,
+          cars=window.installCars({wsBase:resolveWsBaseUrl,request:(path,opts)=>authFetch(apiBase()+path,opts),token:()=>state.authToken,
             async go(id){const station=await openLobbyDetail(id);if(cars.ready(id) && station?.studio_presentation)tableRoom.play(station,station.studio_presentation==='map');else tableRoom?.leave();}, editing:editingLobby,refreshStations:()=>{if(!document.getElementById('lobby-search-input').closest('[hidden]'))fetchLobbies();},
             search(route){tableRoom?.leave();history.replaceState(null,"","#"+route);window.applyRouteFromHash();}});
-          tableRoom=window.installTableRoom({api:apiBase, token:()=>state.authToken, editing:editingLobby, copy:copyText, ice:fetchIceServers});
+          tableRoom=window.installTableRoom({api:apiBase, token:()=>state.authToken, editing:editingLobby, copy:copyText, ice:fetchIceServers, device:()=>cars?.deviceId});
           document.getElementById('enter-table').onclick=()=>{
             if(cars.at(state.currentLobby.id)){if(cars.ready(state.currentLobby.id))tableRoom.play(state.currentLobby);}
             else cars.choose(state.currentLobby.id).catch(e=>alert(e.message));
@@ -1973,7 +1994,9 @@
               enterBtn.title = 'Connect a host to open this station.';
             } else {
               const blocked=lobby.car_access?.allowed===false;
-              enterBtn.disabled=blocked;
+              const prepare = blocked && (lobby.car_access?.open_groups?.length || lobby.car_access?.missing_devices?.length);
+              enterBtn.disabled=blocked && !prepare;
+              if(prepare){enterBtn.textContent='Set up car';enterBtn.onclick=()=>cars.prepare(lobby.id);}
               if(blocked){const why=document.createElement('span');why.className='hint';why.textContent=lobby.car_access.reason;actions.append(why);}
               else enterBtn.addEventListener('click', async ()=>{
                 try{await cars.choose(lobby.id);}catch(e){enterBtn.title=e.message;alert(e.message);fetchLobbies();}
@@ -4410,7 +4433,7 @@
 
           // Render physical robots
           lobby.bots.forEach((bot) => {
-            if (bot.is_deleted) return;
+            if (bot.is_deleted || (lobby.robot_preset && lobby.rover && lobby.rover !== bot.ros_namespace)) return;
             const card = document.createElement('div');
             card.className = 'robot-card';
             const streamerNames = bot.active_streamers || [];
@@ -4444,17 +4467,17 @@
               button.textContent = `Stream (${remMin}m left)`;
               if (!isOffline) button.addEventListener('click', () => selectRobot(bot, false));
             } else if (isUserStreaming) {
-              button.textContent = 'Resume streaming';
+              button.textContent = lobby.robot_preset ? 'Watch robot' : 'Resume streaming';
               if (!isOffline) button.addEventListener('click', () => selectRobot(bot, false));
             } else if (!lobby.is_owner && rateInfo.paid) {
               button.textContent = billingState.config?.require_reservation_approval ? 'Reserve & Pre-pay' : 'Rent & Stream';
               if (!isOffline) button.addEventListener('click', () => selectRobot(bot, false));
             } else if (otherStreaming) {
-              button.textContent = 'Join stream';
+              button.textContent = lobby.robot_preset ? 'Watch robot' : 'Join stream';
               button.className = 'secondary';
               if (!isOffline) button.addEventListener('click', () => selectRobot(bot, false));  // Multi-user: controls enabled
             } else {
-              button.textContent = 'Stream robot';
+              button.textContent = lobby.robot_preset ? 'Watch robot' : 'Stream robot';
               if (!isOffline) button.addEventListener('click', () => selectRobot(bot, false));
             }
             if (isOffline) {
@@ -4953,7 +4976,93 @@
           }
         }
 
+        const roleButtons = {driver:document.getElementById('driver-action'), camera:document.getElementById('camera-action')};
+        const takeControls = document.getElementById('take-controls');
+        const splitControls = document.getElementById('split-controls');
+        const otherControls = document.getElementById('other-controls');
+        let controlGrants = {};
+        function robotPreset() {
+          return state.currentLobby?.robot_preset;
+        }
+        function sendRobotCommand(payload) {
+          const dc = state.controlChannel;
+          if (dc?.readyState !== 'open') return;
+          if (robotPreset()) {
+            const role = payload.type.startsWith('camera_') ? 'camera' : 'driver';
+            if (!controlGrants[role]) return;
+            payload.driver_grant = controlGrants[role];
+          }
+          dc.send(JSON.stringify(payload));
+        }
+        function connectDriver(pc, namespace) {
+          const channel = pc.createDataChannel('driver');
+          const storageKey = role => JSON.stringify(['robot-controls', state.userEmail, state.currentLobby.id, namespace, role]);
+          controlGrants = {};
+          takeControls.hidden = false;
+          takeControls.disabled = true;
+          takeControls.textContent = 'Drive';
+          splitControls.hidden = false;
+          splitControls.open = false;
+          for (const button of Object.values(roleButtons)) {
+            button.hidden = false;
+            button.disabled = true;
+          }
+          channel.onopen = () => {
+            if (state.pc !== pc) return;
+            for (const role of Object.keys(roleButtons)) {
+              const resume = sessionStorage.getItem(storageKey(role));
+              if (resume) channel.send(JSON.stringify({type:'resume', role, resume}));
+            }
+            channel.send(JSON.stringify({type:'status'}));
+          };
+          channel.onmessage = event => {
+            if (state.pc !== pc) return;
+            const msg = JSON.parse(event.data);
+            if (msg.type !== 'driver_state') return;
+            const elsewhere = msg.elsewhere;
+            otherControls.textContent = elsewhere.length ? 'Your other session: ' + elsewhere.join(', ') : '';
+            otherControls.hidden = !elsewhere.length;
+            const act = (type, role, label) => {
+              if (channel.readyState !== 'open') return;
+              if (type === 'claim' && elsewhere.length && !window.confirm(
+                'Your account already holds ' + elsewhere.join(', ') + ' in another session. ' + label + ' here too?')) return;
+              channel.send(JSON.stringify({type, role, acknowledged:elsewhere}));
+            };
+            const all = Object.values(msg.roles);
+            const separate = cars?.separateControl();
+            const eligible = Object.keys(msg.roles).filter(role => msg.roles[role].eligible);
+            const primary = eligible.length === 1 ? eligible[0]
+              : separate === 'camera' ? 'driver' : separate === 'driver' ? 'camera' : 'both';
+            const primaryRoles = primary==='both' ? all : [msg.roles[primary]];
+            const both = primaryRoles.every(info=>info.grant);
+            const canTakeBoth = primaryRoles.every(info=>info.grant || info.available);
+            takeControls.disabled = !canTakeBoth;
+            takeControls.textContent = both ? 'Release controls' : canTakeBoth ? (primary==='camera' ? 'Operate camera' : 'Drive') : 'Controls in use';
+            takeControls.onclick = () => act(both ? 'release' : 'claim', primary, primary==='both' ? 'Drive and operate the camera' : 'Use this control');
+            for (const [role, button] of Object.entries(roleButtons)) {
+              const info = msg.roles[role];
+              const label = role === 'driver' ? 'Drive only' : 'Camera only';
+              controlGrants[role] = info.grant;
+              if (info.resume) sessionStorage.setItem(storageKey(role), info.resume);
+              if (info.available) sessionStorage.removeItem(storageKey(role));
+              button.disabled = !(info.available || info.grant);
+              button.textContent = info.grant ? (role === 'driver' ? 'Release drive' : 'Release camera')
+                : info.available ? label : (role === 'driver' ? 'Driver busy' : 'Camera busy');
+              button.onclick = () => act(info.grant ? 'release' : 'claim', role, label);
+            }
+          };
+          channel.onclose = () => {
+            if (state.pc !== pc) return;
+            controlGrants = {};
+            takeControls.disabled = true;
+            for (const button of Object.values(roleButtons)) button.disabled = true;
+          };
+        }
+
         function teardownTeleop() {
+          takeControls.hidden = splitControls.hidden = true;
+          otherControls.hidden = true;
+          controlGrants = {};
           stopIdleTimeout();
           if (typeof stopBillingSessionHud === 'function') stopBillingSessionHud();
           state.activeRobot = null;
@@ -5333,7 +5442,7 @@
           if (!canAim() || dc?.readyState !== 'open' || videoElement.readyState < 2) return false;
           stopAiming();
           const lease = crypto.randomUUID();
-          dc.send(JSON.stringify({type: 'aim_point', u, v, lease}));
+          sendRobotCommand({type: 'aim_point', u, v, lease});
           const deadline = performance.now() + 15000;
           aimTimer = setInterval(() => {
             if (dc !== state.controlChannel || dc.readyState !== 'open' || !canAim() ||
@@ -5341,7 +5450,7 @@
               stopAiming();
               return;
             }
-            dc.send(JSON.stringify({type: 'aim_hold', lease}));
+            sendRobotCommand({type: 'aim_hold', lease});
           }, 120);
           return true;
         }
@@ -5738,7 +5847,7 @@
                 body: JSON.stringify({
                   sdp: state.pc.localDescription.sdp,
                   type: state.pc.localDescription.type,
-                  client_id: state.clientId,
+                  device_id: cars?.deviceId, client_id: state.clientId,
                 }),
               });
 
@@ -5964,7 +6073,7 @@
           }
 
           try {
-            state.controlChannel.send(JSON.stringify(payload));
+            sendRobotCommand(payload);
           } catch (err) {
             console.error('[data] control channel send failed:', err);
           }
@@ -6152,6 +6261,7 @@
 
           // Create control data channel only if not view-only (browser -> robot, unordered for low latency)
           if (!state.viewOnly) {
+            if (robotPreset()) connectDriver(pc, namespace);
             const controlChannel = pc.createDataChannel('control', {
               ordered: false,
               maxRetransmits: 2,
@@ -6294,7 +6404,7 @@
               return authFetch(`${apiBase()}/robots/${encodeURIComponent(namespace)}/webrtc`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ sdp: offer.sdp, type: offer.type, client_id: state.clientId }),
+                body: JSON.stringify({ sdp: offer.sdp, type: offer.type, device_id: cars?.deviceId, client_id: state.clientId }),
               });
             })
             .then((resp) => {
@@ -6366,7 +6476,7 @@
               body: JSON.stringify({
                 sdp: state.pc.localDescription.sdp,
                 type: state.pc.localDescription.type,
-                client_id: state.clientId,
+                device_id: cars?.deviceId, client_id: state.clientId,
               }),
             });
 
@@ -6696,7 +6806,7 @@
           if (vertical && keys.shift) {
             if (!state.viewOnly && state.controlChannel?.readyState === 'open' &&
                 state.caps[capPrefix() + 'camera/optical_zoom']?.value === true) {
-              state.controlChannel.send(JSON.stringify({type:'camera_optical_zoom', step:vertical}));
+              sendRobotCommand({type:'camera_optical_zoom', step:vertical});
               resetIdleTimeout();
             }
           } else if (vertical) {
@@ -6743,7 +6853,7 @@
           cameraTiltDelta = 0;
           resetIdleTimeout();
           try {
-            state.controlChannel.send(JSON.stringify(payload));
+            sendRobotCommand(payload);
           } catch (err) {
             console.error('[data] camera_ptz send failed:', err);
           }
@@ -6751,7 +6861,7 @@
 
         function resetJoy(sendCommands = true) {
           if (aimTimer && sendCommands && state.controlChannel?.readyState === 'open') {
-            state.controlChannel.send(JSON.stringify({type: 'aim_cancel'}));
+            sendRobotCommand({type:'aim_cancel'});
           }
           stopAiming();
           stopKeySending();
@@ -7327,7 +7437,46 @@
           } catch(error) { msg.textContent = error.message; }
         };
 
+        const equipmentForm = document.getElementById('robot-equipment');
+        async function showEquipment(lobby) {
+          equipmentForm.hidden = !(lobby?.robot_preset && lobby.can_edit_settings);
+          if (equipmentForm.hidden) return;
+          const status = equipmentForm.querySelector('output');
+          const fields = equipmentForm.elements;
+          fields.rover.replaceChildren();
+          fields.camera.replaceChildren();
+          status.textContent = '';
+          try {
+            const response = await authFetch(apiBase() + '/lobbies/' + lobby.id + '/equipment');
+            if (!response.ok) throw Error('Could not load station equipment.');
+            const data = await response.json();
+            if (state.manageLobby?.id !== lobby.id) return;
+            fields.rover.replaceChildren(...lobby.bots.filter(b=>!b.is_deleted).map(b=>new Option(b.name,b.ros_namespace)));
+            if (data.rover) fields.rover.value = data.rover;
+            fields.camera.replaceChildren(new Option('None',''), ...[...new Set([...data.cameras,data.camera].filter(Boolean))].map(t=>new Option(t,t)));
+            fields.camera.value = data.camera;
+          } catch (err) { status.textContent = err.message; }
+        }
+        equipmentForm.onsubmit = async event => {
+          event.preventDefault();
+          const lobby = state.manageLobby;
+          const fields = equipmentForm.elements;
+          const status = equipmentForm.querySelector('output');
+          try {
+            const response = await authFetch(apiBase() + '/lobbies/' + lobby.id + '/equipment', {
+              method:'PUT', headers:{'Content-Type':'application/json'},
+              body:JSON.stringify({rover:fields.rover.value, camera:fields.camera.value})});
+            if (!response.ok) throw Error((await response.json()).detail || 'Save failed.');
+            lobby.rover = fields.rover.value;
+            status.textContent = 'Saved.';
+          } catch(err) { status.textContent = err.message; }
+        };
+        document.getElementById('preview-room').onclick = () => {
+          previewStation = state.manageLobby.id;
+          syncStationFeed();
+        };
         function populateLobbyForm(lobby) {
+          showEquipment(lobby);
           showBookingSettings(lobby);
           // Apply any pending offline changes on top of server data
           let pendingChanges = null;
@@ -7341,7 +7490,10 @@
           lobbyNameInput.value = lobby?.name || '';
           lobbyDescInput.value = lobby?.description || '';
           lobbyVisibilityInput.value = lobby?.is_public ? 'public' : 'private';
-          lobbyStyleInput.value = lobby?.game_style || 'remote';
+          const preset = lobby?.robot_preset;
+          lobbyStyleInput.querySelector('[value="robot"]').disabled = Boolean(lobby && !preset);
+          lobbyStyleInput.disabled = Boolean(preset);
+          lobbyStyleInput.value = preset ? 'robot' : lobby?.game_style || 'remote';
           document.getElementById('website-url').value=lobby?.website?.url || '';
           document.getElementById('website-embed').checked=!!lobby?.website?.embed;
           document.getElementById('website-callback').value=lobby?.website?.callback || '';
@@ -7440,7 +7592,7 @@
         async function autoSaveLobby() {
           if (!state.manageLobby) return;
           const lobbyId = state.manageLobby.id;
-          const style = lobbyStyleInput.value;
+          const style = lobbyStyleInput.value === 'robot' ? 'remote' : lobbyStyleInput.value;
           const allowSpawn = lobbyAllowSpawnInput.checked;
           const body = {
             name: lobbyNameInput.value,
@@ -7540,7 +7692,8 @@
             name: lobbyNameInput.value,
             description: lobbyDescInput.value || null,
             is_public: lobbyVisibilityInput.value === 'public',
-            game_style: lobbyStyleInput.value,
+            game_style: lobbyStyleInput.value === 'robot' ? 'remote' : lobbyStyleInput.value,
+            robot_preset: lobbyStyleInput.value === 'robot',
             website: websiteConfig(),
             allow_spawn_players: lobbyAllowSpawnInput.checked,
           };

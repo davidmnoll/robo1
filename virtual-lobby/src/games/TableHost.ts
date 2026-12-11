@@ -1,7 +1,7 @@
 import {act, newGame, render, skipSeat, type Tile, type Game} from './Yahtzee.ts';
 
 type Rider = {player:string; name:string};
-type Car = {id:string; members:Rider[]};
+type Car = {id:string; visit?:string; members:Rider[]};
 type View = {player:string; car:string; previous:Tile[]; revision:number};
 type Saved = {version:2; game:Game; order:string[]; results:Record<string,Game>};
 const reconnectMs=30_000;
@@ -75,7 +75,18 @@ export class TableHost {
   }
   event(msg:Record<string,unknown>){
     const peer=String(msg.peer),player=String(msg.player);
-    const car=msg.car as Car ?? {id:player,members:[{player,name:String(msg.name)}]};
+    const attached=msg.car as Car ?? {id:player,members:[{player,name:String(msg.name)}]};
+    const car={...attached,id:attached.visit || attached.id};
+    // Adopt scorecards saved by earlier hosts under the original car identifier.
+    if(msg.event==='sync' && attached.visit && this.order.includes(attached.id)){
+      this.clearGrace(attached.id);
+      this.order[this.order.indexOf(attached.id)]=car.id;
+    }
+    if(msg.event==='sync' && attached.visit && this.results.has(attached.id)){
+      this.results.set(car.id,this.results.get(attached.id)!);
+      this.results.delete(attached.id);
+      this.clearGrace(attached.id);
+    }
     const view=this.views.get(peer);
     if(msg.event==='leave'){
       if(view){this.views.delete(peer);this.waitForReconnect(view.car);this.updateStatus();}

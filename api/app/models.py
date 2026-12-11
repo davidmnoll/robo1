@@ -51,6 +51,7 @@ class Lobby(Base):
     is_deleted = Column(Boolean, nullable=False, default=False, server_default=text("false"))
     # Virtual-lobby game style ("remote" = external robots, "raycast", "dom"…)
     game_style = Column(String(32), nullable=False, default="remote", server_default=text("'remote'"))
+    robot_preset = Column(Boolean, nullable=False, default=False, server_default=text("false"))
     # Active event listeners registered with the game (e.g. ["spawn_player"]).
     game_listeners = Column(JSON, nullable=False, default=list, server_default=text("'[]'"))
 
@@ -438,6 +439,14 @@ class CarPassenger(Base):
     driver_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
 
 
+class CarLayout(Base):
+    __tablename__ = "car_layouts"
+    driver_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    separate_control = Column(String(16), nullable=True)
+    preparing_station = Column(Integer, ForeignKey("lobbies.id"), nullable=True)
+    device_seats = Column(JSON, nullable=False, default=list)
+
+
 class CarInvitation(Base):
     __tablename__ = "car_invitations"
     driver_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
@@ -474,6 +483,22 @@ class StationEntryRule(Base):
     station_id = Column(Integer, ForeignKey("lobbies.id"), primary_key=True)
     requirements = Column(JSON, nullable=False)
 
+class StationSeatPlan(Base):
+    __tablename__ = "station_seat_plans"
+    station_id = Column(Integer, ForeignKey("lobbies.id"), primary_key=True)
+    groups = Column(JSON, nullable=False, default=list)
+
+
+class CarSessionClaim(Base):
+    __tablename__ = "car_session_claims"
+    __table_args__ = (UniqueConstraint("driver_id","station_id","user_id","device_id"),)
+    driver_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    station_id = Column(Integer, ForeignKey("lobbies.id"), primary_key=True)
+    seat = Column(String(48), primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    device_id = Column(String(64), nullable=False)
+
+
 class StationOptions(Base):
     __tablename__ = "station_options"
     station_id = Column(Integer, ForeignKey("lobbies.id"), primary_key=True)
@@ -501,6 +526,13 @@ class StationAuthorization(Base):
     code_hash = Column(String(64), nullable=True, unique=True)
     token_hash = Column(String(64), nullable=True, unique=True)
     expires = Column(DateTime, nullable=False,index=True)
+
+
+class RobotEquipment(Base):
+    __tablename__ = "robot_equipment"
+    station_id = Column(Integer, ForeignKey("lobbies.id"), primary_key=True)
+    rover = Column(String(255), nullable=False)
+    camera = Column(String(255), nullable=False)
 
 
 class StationBookingPage(Base):
