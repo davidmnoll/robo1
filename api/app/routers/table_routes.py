@@ -18,7 +18,8 @@ from starlette.concurrency import run_in_threadpool
 
 from app.models import Lobby, LobbyInvite, User, ChatMessage, CarNavigation
 from app.station_options import role_state
-from app.models import StationOptions, StationVisit, StationSeatPlan
+from app.table_workflow import PublishTable, publish
+from app.models import StationWorkflow, StationOptions, StationVisit, StationSeatPlan
 from app.routers.car_routes import occupants, desktop_host_users, group_state
 
 
@@ -52,6 +53,8 @@ async def station_car(db, uid, lid):
     players = [g for g in groups if g["distinct_session"]]
     if any(not g["occupant"] for g in players) or any(not g["available"] for g in groups):
         return None
+    if await db.get(StationWorkflow,lid) and (len(players) != 2 or not visit or visit.station_id != lid):
+        return None
     if players:
         members = [{"player":"seat-"+g["name"], "name":names[g["occupant"]]+" · "+g["name"], "role":g["name"], "session":g["session"]} for g in players]
     else:
@@ -72,6 +75,7 @@ async def table_player(db, car, uid, lid, device_id):
 
 class TableRooms:
     def __init__(self):
+        self.registration = asyncio.Lock()
         self.hosts = {}
         self.presentations = {}
         self.peers = {}
@@ -150,6 +154,21 @@ def create_table_router(gw, rooms):
     router = APIRouter()
     attempts = {}
 
+    @router.put("/api/stations/{lid}/workflow")
+    async def publish_workflow(lid: int, body: PublishTable, user=Depends(gw.get_current_user),
+                               db: AsyncSession = Depends(gw.get_session)):
+        station = await gw.settings_lobby(db, lid, user.id)
+        return await publish(db, station, rooms)
+
+    @router.get("/api/stations/{lid}/workflow")
+    async def discover_workflow(lid: int, user=Depends(gw.get_current_user),
+                                db: AsyncSession = Depends(gw.get_session)):
+        station = await db.get(Lobby, lid)
+        if not station or station.is_deleted or not await gw.can_view_station(db, station, user.id):
+            raise HTTPException(404, "Station unavailable")
+        row = await db.get(StationWorkflow, lid)
+        return row.publication if row else None
+
     def settings(lobby, invite):
         return {"mode": ("password" if invite.password_hash else "public") if invite else
                 ("public" if lobby.is_public else "private"), "code": invite.code if invite else None}
@@ -205,7 +224,7 @@ def create_table_router(gw, rooms):
         rule = await db.get(gw.StationEntryRule, lobby.id)
         options=await db.get(StationOptions,lobby.id)
         plan = await db.get(StationSeatPlan,lobby.id)
-        if (rule and rule.requirements) or (options and options.roles) or (plan and plan.groups):
+        if await db.get(StationWorkflow,lobby.id) or (rule and rule.requirements) or (options and options.roles) or (plan and plan.groups):
             raise HTTPException(403, "Sign in with an eligible car to enter this station.")
         name = body.name.strip()
         if not name:
@@ -248,7 +267,7 @@ def create_table_router(gw, rooms):
             rule = await db.get(gw.StationEntryRule,lid)
             options=await db.get(StationOptions,lid)
             plan = await db.get(StationSeatPlan,lid)
-            if (rule and rule.requirements) or (options and options.roles) or (plan and plan.groups):
+            if await db.get(StationWorkflow,lobby.id) or (rule and rule.requirements) or (options and options.roles) or (plan and plan.groups):
                 raise HTTPException(403,"This station requires an eligible car.")
             player, name = claims["player"], claims["name"]
             car = {"id":player, "members":[{"player":player,"name":name}]}

@@ -1,6 +1,29 @@
 // The desktop host executes the bundled, versioned table graph. Dice and scoring stay in Yahtzee.
-import definition from '../../../shared/composition/table.json' with {type:'json'};
-import contracts from '../../../shared/composition/contracts.json' with {type:'json'};
+import definition from '../../../api/app/workflows/table.json' with {type:'json'};
+import contracts from '../../../api/app/workflows/contracts.json' with {type:'json'};
+
+import parent from '../../../api/app/workflows/table_parent.json' with {type:'json'};
+
+const bundle = {protocol:1,entry:parent.implements, definitions:{
+  [parent.implements]:parent,[definition.implements]:definition
+}, contracts:{'PlayTable@1':contracts['PlayTable@1'],'PlayRound@1':contracts['PlayRound@1'],'TakeTurn@1':contracts['TakeTurn@1']}};
+export type Publication = typeof bundle & {digest:string};
+function canonical(value:unknown):string {
+  if(Array.isArray(value))return '['+value.map(canonical).join(',')+']';
+  if(value && typeof value==='object')return '{'+Object.entries(value).sort(([a],[b])=>a<b?-1:a>b?1:0)
+    .map(([k,v])=>JSON.stringify(k)+':'+canonical(v)).join(',')+'}';
+  return JSON.stringify(value);
+}
+export async function supportedWorkflow(){
+  const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(canonical(bundle)));
+  return Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,'0')).join('');
+}
+export function verifyPublication(wire:Publication|null|undefined, supported:string){
+  if(!wire)return undefined;
+  const {digest,...body}=wire;
+  if(digest!==supported || canonical(body)!==canonical(bundle))throw Error('Unsupported published workflow');
+  return wire;
+}
 
 type Value = {type:string; id:string; indices:string[]};
 type Scope = Record<string,Value>;
@@ -31,13 +54,39 @@ export function beginRound(table:string, first:string, second:string):Round {
   for(const [a,b] of definition.distinct)if(env[a].id===env[b].id)throw Error('Distinct turn sessions required');
   return {version,pc:definition.entry,env};
 }
-export function expectedSession(round:Round) {
-  if(round.version!==version)throw Error('Unsupported saved table definition');
-  return round.result ? undefined : round.env[steps[round.pc].provider_input].id;
+export type ParentRun = {id:string; digest:string; child:string; status:'waiting'|'finished'|'cancelled'; result?:Scope};
+function parentStep(publication:Publication){
+  const graph=publication.definitions[publication.entry] as typeof parent;
+  return graph.steps[graph.entry as keyof typeof graph.steps];
 }
-export function recordMove(round:Round, session:string, id:string):Round {
-  if(expectedSession(round)!==session)throw Error('Unexpected turn session');
-  const step=steps[round.pc], args=select(round.env,step.args);
+export function invokeRound(publication:Publication, table:string, first:string, second:string, revision:number){
+  const step=parentStep(publication);
+  const inputs={table:{type:'Table',id:table,indices:[]},red:{type:'Session',id:first,indices:[]},blue:{type:'Session',id:second,indices:[]}};
+  const args=select(inputs,step.args);
+  const round=beginRound(args.table.id,args.red.id,args.blue.id);
+  const child=publication.definitions[step.call] as typeof definition;
+  round.pc=child.entry;
+  const run:ParentRun={id:table+'/'+revision,digest:publication.digest,child:step.call,status:'waiting'};
+  return {round,run};
+}
+export function finishParent(publication:Publication, run:ParentRun, round:Round):ParentRun {
+  if(run.status!=='waiting' || !round.result || run.digest!==publication.digest || run.child!==parentStep(publication).call)throw Error('Unexpected child result');
+  const branch=parentStep(publication).on.finished;
+  const env={...round.env,...Object.fromEntries(Object.entries(branch.bind).map(([key,ref])=>[ref,round.result![key]]))};
+  const result=select(env,branch.values);
+  validate(catalog[publication.entry].outcomes[branch.return],result,env);
+  return {...run,status:'finished',result};
+}
+function childSteps(publication?:Publication):Record<string,Step>{
+  return publication ? (publication.definitions[parentStep(publication).call] as typeof definition).steps : steps;
+}
+export function expectedSession(round:Round, publication?:Publication) {
+  if(round.version!==version)throw Error('Unsupported saved table definition');
+  return round.result ? undefined : round.env[childSteps(publication)[round.pc].provider_input].id;
+}
+export function recordMove(round:Round, session:string, id:string, publication?:Publication):Round {
+  if(expectedSession(round,publication)!==session)throw Error('Unexpected turn session');
+  const step=childSteps(publication)[round.pc], args=select(round.env,step.args);
   const contract=catalog[step.call];
   validate(contract.inputs,args,{});
   const fields={move:{type:'Move',id,indices:[args.table.id,session]}};

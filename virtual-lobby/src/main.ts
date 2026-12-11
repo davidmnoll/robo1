@@ -16,6 +16,7 @@ import {invoke,isTauri} from './NativeRuntime';
 import {by, origin, setupAccount, login, openHost, keyStore, mode} from './DesktopAccount';
 import {setupScreen} from './ScreenStudio';
 import {setupRos} from './RosStudio';
+import {supportedWorkflow, verifyPublication} from './games/TableRound';
 import {TableHost} from './games/TableHost';
 import { Editor2D, ElementChangeCallback } from './editor/Editor2D';
 import { Scene3D } from './renderer/Scene3D';
@@ -384,22 +385,37 @@ by<HTMLSelectElement>('lobby-type').onchange=()=>{
   changeMode();
 };
 setupAccount(changeMode);
+by('publish-round').onclick=async()=>{
+  try{
+    const account=login();
+    if(!account)throw Error('Sign in and select a station to publish.');
+    const response=await fetch(origin+'/api/stations/'+account.lobby+'/workflow',{method:'PUT',
+      headers:{Authorization:'Bearer '+account.token,'Content-Type':'application/json'},body:JSON.stringify({entry:'PlayTable@1'})});
+    const result=await response.json();
+    if(!response.ok)throw Error(result.detail || 'Publication failed.');
+    by('table-status').textContent='Two-seat workflow published.';
+  }catch(error){by('table-status').textContent=String(error instanceof Error?error.message:error);}
+};
 async function connectStudio(key:string,account:ReturnType<typeof login>){
+  const supported=mode()==='dom'?await supportedWorkflow():'';
   const ws=openHost(key,account);studioSocket=ws;
   return new Promise<void>((resolve,reject)=>{
-    ws.onopen=()=>ws.send(JSON.stringify({type:'register_studio',presentation:mode()==='screen'?'screen':'board'}));
+    ws.onopen=()=>ws.send(JSON.stringify({type:'register_studio',presentation:mode()==='screen'?'screen':'board',workflows:supported?[supported]:[]}));
     ws.onmessage=event=>{
       if(studioSocket!==ws)return;
       const msg=JSON.parse(event.data);
       if(msg.type==='studio_error'){reject(Error(msg.detail));ws.close();return;}
       if(msg.type==='studio_ready'){
         if(mode()==='dom'){
+          try{
+          const publication=verifyPublication(msg.workflow,supported);
           table=new TableHost('yahtzee-v1:'+origin+':'+msg.lobby_id,m=>ws.send(JSON.stringify(m)),(text,tiles,absent)=>{
             const skip=by('table-skip');skip.hidden=!absent;
             if(absent){skip.textContent='Skip '+absent.name+' until they return';skip.onclick=()=>table?.skipAbsent(absent.id);}
             by('table-status').textContent=text;
             by('table-preview').replaceChildren(...tiles.map(tile=>{const el=document.createElement(tile.kind==='heading'?'h2':'p');el.textContent=tile.text;return el;}));
-          });
+          },publication);
+          }catch(error){reject(error);ws.close();return;}
           by('table-reset').hidden=false;by('table-reset').onclick=()=>{if(confirm('Start a new Yahtzee game?'))table?.reset();};
         }
         resolve();return;

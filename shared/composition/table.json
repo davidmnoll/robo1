@@ -1,13 +1,1 @@
-{
-  "implements":"PlayRound@1", "entry":"red_turn", "distinct":[["red","blue"]],
-  "steps":{
-    "red_turn":{
-      "call":"TakeTurn@1", "provider_input":"red", "args":{"table":"table","player":"red"},
-      "on":{"played":{"bind":{"move":"first"}, "next":"blue_turn"}}
-    },
-    "blue_turn":{
-      "call":"TakeTurn@1", "provider_input":"blue", "args":{"table":"table","player":"blue"},
-      "on":{"played":{"bind":{"move":"second"}, "return":"finished", "values":{"first":"first","second":"second"}}}
-    }
-  }
-}
+../../api/app/workflows/table.json

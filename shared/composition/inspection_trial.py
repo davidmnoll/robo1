@@ -31,7 +31,7 @@ def resource(kind, identity, *indices):
 
 
 def initial(run_id):
-    return Run.start(load("inspection.json"), load("contracts.json"), run_id,
+    return Run.start(load("inspection.json"), load("../../api/app/workflows/contracts.json"), run_id,
                      {"target": resource("Target", "meter-7")}, {slot: slot for slot in SLOTS})
 
 

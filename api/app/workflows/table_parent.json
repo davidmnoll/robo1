@@ -1,0 +1,13 @@
+{
+  "implements": "PlayTable@1",
+  "entry": "round",
+  "distinct": [["red", "blue"]],
+  "steps": {
+    "round": {
+      "call": "PlayRound@1",
+      "provider": "table_host",
+      "args": {"table":"table","red":"red","blue":"blue"},
+      "on": {"finished":{"bind":{"first":"first","second":"second"},"return":"finished","values":{"first":"first","second":"second"}}}
+    }
+  }
+}

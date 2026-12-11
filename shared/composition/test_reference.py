@@ -12,9 +12,9 @@ def value(kind, identity, *indices):
 
 class Compositions(unittest.TestCase):
     def setUp(self):
-        self.contracts = load("contracts.json")
+        self.contracts = load("../../api/app/workflows/contracts.json")
         self.inspection = load("inspection.json")
-        self.game = load("table.json")
+        self.game = load("../../api/app/workflows/table.json")
         self.target = value("Target", "meter-7")
         self.providers = {"rover":"r1", "camera":"c1", "reviewer":"human"}
         self.calls = []
@@ -133,6 +133,10 @@ class Compositions(unittest.TestCase):
         result = child.state["result"]
         self.assertTrue(outer.accept("desktop",goal["id"],result["tag"],result["values"]))
         self.assertEqual(outer.state["result"],result)
+
+    def test_published_table_definitions_agree_with_the_catalog(self):
+        check(load("../../api/app/workflows/table_parent.json"), self.contracts)
+        check(self.game, self.contracts)
 
     def test_changed_definition_cannot_resume_a_pinned_run(self):
         run = self.inspect()

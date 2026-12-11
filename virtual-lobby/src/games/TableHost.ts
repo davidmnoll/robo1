@@ -1,16 +1,18 @@
 import {act, categories, newGame, render, skipSeat, type Tile, type Game} from './Yahtzee.ts';
 
-import {beginRound, expectedSession, recordMove, type Round} from './TableRound.ts';
+import {beginRound, expectedSession, recordMove, invokeRound, finishParent, type Publication, type ParentRun, type Round} from './TableRound.ts';
 
 type Rider = {player:string; name:string; session?:string};
 type Car = {id:string; visit?:string; members:Rider[]};
 type View = {player:string; car:string; previous:Tile[]; revision:number};
-type Saved = {version:2; round?:Round; game:Game; order:string[]; results:Record<string,Game>};
+type Saved = {version:2; parent?:ParentRun; round?:Round; game:Game; order:string[]; results:Record<string,Game>};
 const reconnectMs=30_000;
 
 export class TableHost {
   private game=newGame();
   private round?:Round;
+  private parent?:ParentRun;
+  private publication?:Publication;
   // The first car owns the table. Every other car keeps its arrival position.
   private order:string[]=[];
   private results=new Map<string,Game>();
@@ -19,7 +21,8 @@ export class TableHost {
   private storageKey:string;
   private send:(msg:Record<string,unknown>)=>void;
   private status:(text:string,tiles:Tile[],absent?:{id:string;name:string})=>void;
-  constructor(storageKey:string, send:TableHost['send'], status:TableHost['status']){
+  constructor(storageKey:string, send:TableHost['send'], status:TableHost['status'], publication?:Publication){
+    this.publication=publication;
     this.storageKey=storageKey;this.send=send;this.status=status;
     try {
       const raw=localStorage.getItem(storageKey);
@@ -27,7 +30,7 @@ export class TableHost {
         const saved=JSON.parse(raw);
         if(saved.version===2){
           const state=saved as Saved;
-          this.round=state.round;this.game=state.game;this.order=state.order;this.results=new Map(Object.entries(state.results));
+          this.parent=state.parent;this.round=state.round;this.game=state.game;this.order=state.order;this.results=new Map(Object.entries(state.results));
         }else if(saved.version===1 && saved.game.seats.length){
           // Earlier scorecards had one seat per car. Keep the original intact.
           localStorage.setItem(storageKey+':legacy',raw);
@@ -37,6 +40,7 @@ export class TableHost {
         }
       }
     }catch{}
+    if(this.parent && this.parent.digest!==publication?.digest)throw Error('Restore the published workflow before resuming this game.');
     for(const id of [...this.order,...this.results.keys()])this.waitForReconnect(id);
     this.updateStatus();
   }
@@ -61,7 +65,7 @@ export class TableHost {
   }
   private freshGame(){
     const revision=this.game.revision+1;
-    this.round=undefined;this.game=newGame();this.game.revision=revision;
+    this.parent=undefined;this.round=undefined;this.game=newGame();this.game.revision=revision;
   }
   private advanceFinished(){
     if(this.game.phase!=='finished' || this.order.length<2)return;
@@ -73,6 +77,7 @@ export class TableHost {
     this.freshGame();this.changed();
   }
   skipAbsent(id:string){
+    if(this.publication)return;
     if([...this.views.values()].some(v=>v.car===this.order[0] && v.player===id))return;
     if(skipSeat(this.game,id)){this.round=undefined;this.advanceFinished();this.changed();}
   }
@@ -95,6 +100,8 @@ export class TableHost {
       if(view){this.views.delete(peer);this.waitForReconnect(view.car);this.updateStatus();}
       return;
     }
+    if(this.publication && (!attached.visit || car.members.length!==2 || !car.members.every(m=>m.session)
+        || car.members[0].session===car.members[1].session || !car.members.some(m=>m.player===player)))return;
     if(msg.event==='sync'){
       this.clearGrace(car.id);
       this.views.set(peer,{player,car:car.id,previous:[],revision:-1});
@@ -118,6 +125,9 @@ export class TableHost {
     if(msg.revision!==this.game.revision){this.push(peer,view,true);return;}
     if(msg.action==='again' && this.game.phase==='finished'){this.reset();return;}
     const action=String(msg.action);
+    if(this.parent?.status==='cancelled')return;
+    if(this.publication && this.game.phase==='playing' && this.game.seats.length!==2)return;
+    let parent=this.parent;
     let round=this.round;
     let session:string|undefined;
     if(this.game.phase==='playing' && this.game.seats.length===2){
@@ -125,30 +135,50 @@ export class TableHost {
       if(this.game.seats[current].id!==player)return;
       const sessions=this.game.seats.map(s=>car.members.find(m=>m.player===s.id)?.session);
       session=sessions[current];
+      if(action==='cancel-round' && parent?.status==='waiting' && round && session===expectedSession(round,this.publication)){
+        this.parent={...parent,status:'cancelled'};
+        this.round=undefined;
+        this.game.revision++;
+        this.changed();
+        return;
+      }
       if(round && !round.result && (!sessions.includes(round.env.red.id) || !sessions.includes(round.env.blue.id))){
         // A replacement may take over the seat but cannot supply evidence for its predecessor.
+        if(this.publication && parent?.status==='waiting'){
+          this.parent={...parent,status:'cancelled'};
+          this.round=undefined;this.game.revision++;this.changed();return;
+        }
         if(!sessions.every(Boolean))return;
         round=undefined;
       }
       const bothPlaying=this.game.seats.every(s=>!s.skipped && Object.keys(s.scores).length<categories.length);
       const other=sessions[1-current];
       if((!round || round.result) && bothPlaying && session && other){
-        round=beginRound(car.id,session,other);
+        if(this.publication){
+          const invoked=invokeRound(this.publication,car.id,session,other,this.game.revision);
+          round=invoked.round;parent=invoked.run;
+        }else round=beginRound(car.id,session,other);
       }
-      if(round && !round.result && expectedSession(round)!==session)return;
+      if(this.publication && round && !round.result && !parent && session && other){
+        // Adopt the live child of a pre-publication scorecard at its saved step.
+        parent=invokeRound(this.publication,car.id,round.env.red.id,round.env.blue.id,this.game.revision).run;
+      }
+      if(this.publication && (!round || round.result || parent?.status!=='waiting'))return;
+      if(round && !round.result && expectedSession(round,this.publication)!==session)return;
     }
     if(!act(this.game,player,String(msg.name),action))return;
     if(round && !round.result && session && action.startsWith('score-')){
-      round=recordMove(round,session,car.id+'/'+this.game.revision);
+      round=recordMove(round,session,car.id+'/'+this.game.revision,this.publication);
+      if(parent && this.publication && round.result)parent=finishParent(this.publication,parent,round);
     }
-    this.round=round;
+    this.parent=parent;this.round=round;
     if(msg.action==='sit'){
       for(const rider of car.members)act(this.game,rider.player,rider.name,'sit');
     }
     this.advanceFinished();this.changed();
   }
   private changed(){
-    const state:Saved={version:2,round:this.round,game:this.game,order:this.order,results:Object.fromEntries(this.results)};
+    const state:Saved={version:2,parent:this.parent,round:this.round,game:this.game,order:this.order,results:Object.fromEntries(this.results)};
     localStorage.setItem(this.storageKey,JSON.stringify(state));
     for(const [peer,view] of this.views)this.push(peer,view,view.revision===-1);
     this.updateStatus();
@@ -166,6 +196,12 @@ export class TableHost {
     if(result || view.car===this.order[0]){
       const game=result ?? this.game;
       next=render(game,view.player);
+      if(!result && this.parent?.status==='cancelled'){
+        next=next.filter(tile=>tile.kind!=='button');
+        next.find(tile=>tile.id==='status')!.text='Round stopped. Waiting for a new game.';
+      }else if(!result && this.parent?.status==='waiting' && game.seats[game.turn]?.id===view.player){
+        next.push({id:'cancel-round',kind:'button',group:'actions',text:'Stop round'});
+      }
       if(game.phase==='finished')next.push({id:'again',kind:'button',group:'actions',text:'Play again'});
     }else{
       next=[{id:'title',kind:'heading',group:'header',text:'Waiting for Yahtzee'},

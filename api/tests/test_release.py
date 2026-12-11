@@ -132,6 +132,27 @@ class ReleaseChecks(unittest.IsolatedAsyncioTestCase):
             await db.flush()
             self.assertFalse(await allowed())
 
+    async def test_only_station_editors_can_publish_the_table_workflow(self):
+        from app.models import StationSeatPlan
+        from app.routers.table_routes import TableRooms, create_table_router
+        from app.table_workflow import PublishTable
+        routes = {r.name:r.endpoint for r in create_table_router(gw, TableRooms()).routes}
+        body = PublishTable(entry="PlayTable@1")
+        async with self.sessions() as db:
+            station = await db.get(gw.Lobby, self.lobby.id)
+            station.game_style = "remote"
+            db.add(StationSeatPlan(station_id=station.id, groups=[
+                {"name":n,"distinct_session":True} for n in ("Red","Blue")]))
+            await db.commit()
+            with self.assertRaises(HTTPException) as denied:
+                await routes["publish_workflow"](station.id, body, self.other, db)
+            self.assertEqual(denied.exception.status_code,403)
+            db.add(gw.LobbyMembership(lobby_id=station.id, user_id=self.other.id, role="editor"))
+            await db.commit()
+            published = await routes["publish_workflow"](station.id, body, self.other, db)
+            self.assertEqual(published, await routes["discover_workflow"](station.id,self.other,db))
+            self.assertEqual(published, await routes["publish_workflow"](station.id,body,self.owner,db))
+
     async def test_two_sessions_one_account_fill_distinct_game_seats(self):
         from app.routers.car_routes import (car_router, DeviceInput, Requirements, SeatGroup, SessionChoice,
                                            Navigation, station_access, live_sessions)

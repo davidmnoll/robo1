@@ -483,6 +483,12 @@ class StationEntryRule(Base):
     station_id = Column(Integer, ForeignKey("lobbies.id"), primary_key=True)
     requirements = Column(JSON, nullable=False)
 
+class StationWorkflow(Base):
+    __tablename__ = "station_workflows"
+    station_id = Column(Integer, ForeignKey("lobbies.id"), primary_key=True)
+    publication = Column(JSON, nullable=False)
+
+
 class StationSeatPlan(Base):
     __tablename__ = "station_seat_plans"
     station_id = Column(Integer, ForeignKey("lobbies.id"), primary_key=True)

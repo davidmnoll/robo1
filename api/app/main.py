@@ -2208,7 +2208,8 @@ SERVER_MAP = "server_raycast"
 from urllib.parse import urlsplit
 from app.driver_seat import RobotControls
 from app.station_options import Website, save_website, role_state
-from app.models import RobotEquipment, StationOptions, StationBookingPage
+from app.table_workflow import compatible as workflow_compatible
+from app.models import StationWorkflow, RobotEquipment, StationOptions, StationBookingPage
 
 
 class LobbyCreate(BaseModel):
@@ -7992,15 +7993,23 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                 logger.info("Bridge %s:%s registered robots: %s", peer[0], peer[1], robots)
             elif msg_type == "register_studio":
                 presentation = message.get("presentation", "board")
-                async with AsyncSessionLocal() as session:
-                    lobby = await session.get(Lobby, lobby_id)
-                    matches = lobby and not lobby.is_deleted and lobby.game_style == "remote"
-                if presentation not in ("board", "screen") or not matches:
-                    await websocket.send_json({"type": "studio_error", "detail": "Choose a remote lobby for desktop hosting."})
-                elif not await table_rooms.attach(lobby_id, websocket, presentation, account_id):
-                    await websocket.send_json({"type": "studio_error", "detail": "Another desktop is already hosting this lobby."})
+                async with table_rooms.registration:
+                    async with AsyncSessionLocal() as session:
+                        lobby = await session.get(Lobby, lobby_id)
+                        published = await session.get(StationWorkflow, lobby_id)
+                    if presentation not in ("board", "screen") or not lobby or lobby.is_deleted or lobby.game_style != "remote":
+                        error = "Choose a remote lobby for desktop hosting."
+                    elif published and not workflow_compatible(published.publication, presentation, message.get("workflows")):
+                        error = "This host does not support the published table workflow. Update the desktop app."
+                    elif not await table_rooms.attach(lobby_id, websocket, presentation, account_id):
+                        error = "Another desktop is already hosting this lobby."
+                    else:
+                        error = None
+                if error:
+                    await websocket.send_json({"type": "studio_error", "detail": error})
                 else:
-                    await websocket.send_json({"type": "studio_ready", "lobby_id": lobby_id})
+                    await websocket.send_json({"type": "studio_ready", "lobby_id": lobby_id,
+                                               "workflow": published.publication if published else None})
                     for participant in list(table_rooms.peers.values()):
                         if participant.lid == lobby_id and participant.channel:
                             await table_rooms.host_event(participant, "sync")
@@ -8024,7 +8033,11 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                         continue
                 render_video = message.get("render_video", True) is not False
                 if render_video and message.get("car_host"):
-                    if not await table_rooms.attach(lobby_id, websocket, "map", account_id):
+                    async with table_rooms.registration:
+                        async with AsyncSessionLocal() as session:
+                            published = await session.get(StationWorkflow, lobby_id)
+                        attached = not published and await table_rooms.attach(lobby_id, websocket, "map", account_id)
+                    if not attached:
                         await websocket.send_json({"type":"studio_error", "detail":"Another desktop is hosting this station."})
                         continue
                     for participant in list(table_rooms.peers.values()):

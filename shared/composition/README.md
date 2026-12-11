@@ -24,7 +24,7 @@ The product describes a family of operations indexed by an input. An outcome tag
 * A loop re-enters a named step with a fresh invocation identity. Retake is an explicit review outcome. An interrupted call never implicitly loops. Production publication must also specify a run expiry and an effect budget for loops.
 * `distinct` contains pairs of session inputs that must differ. The station binds these from authenticated, live attachments. Two sessions on one account can satisfy the constraint. Refresh or a new connection may reclaim an existing seat only under that seat's reconnect policy. The account, car visit, session, and invocation have separate identities.
 
-[Contract catalog](contracts.json) · [Inspection definition](inspection.json) · [Table definition](table.json)
+[Contract catalog](../../api/app/workflows/contracts.json) · [Inspection definition](inspection.json) · [Table definition](../../api/app/workflows/table.json)
 
 ## Execution and wire integration
 
