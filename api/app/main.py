@@ -1872,11 +1872,16 @@ class ControlAggregator:
             if world and cmd.get("type") in ("aim_point", "aim_hold", "aim_cancel"):
                 player = world.players.get(self.robot_id)
                 if player and cmd["type"] == "aim_point":
-                    player.target = None
+                    player.target, player.route, player.navigation_status = None, (), "blocked"
+                    player.target_lease=cmd.get("lease")
+                    coords = cmd.get("point")
+                    if cmd.get("map_id") == f"station-{world.lobby_id}" and isinstance(coords,list) and len(coords)==2 and all(type(v) in (int,float) and abs(v)<=100000 for v in coords):
+                        world.plan_to(self.robot_id,user_key,tuple(coords))
+                        return
                     world.aim_at_view(self.robot_id, user_key, cmd.get("u"), cmd.get("v"))
-                elif player and cmd["type"] == "aim_cancel":
-                    player.target = None
-                elif player and player.target_writer == user_key and player.target_until > _time.monotonic():
+                elif player and player.target and cmd["type"] == "aim_cancel" and player.target_writer == user_key:
+                    player.target, player.route, player.navigation_status = None, (), "cancelled"
+                elif player and cmd["type"]=="aim_hold" and cmd.get("lease")==player.target_lease and player.target_writer == user_key and player.target_until > _time.monotonic():
                     player.target_until = _time.monotonic() + 0.4
                 return
 
@@ -1930,8 +1935,8 @@ class ControlAggregator:
         self._user_commands.pop(user_key, None)
         world = virtual_ns_world.get(self.robot_id)
         player = world.players.get(self.robot_id) if world else None
-        if player and player.target_writer == user_key:
-            player.target = None
+        if player and player.target and player.target_writer == user_key:
+            player.target, player.route, player.navigation_status = None, (), "paused"
         logger.info("ControlAggregator %s: removed user %s", self.robot_id, user_key)
 
     async def _send_loop(self) -> None:
@@ -5543,6 +5548,8 @@ from app.models import StationEntryRule
 from app.routers.station_sso import station_sso_router
 app.include_router(station_sso_router(sys.modules[__name__]))
 app.include_router(car_router(sys.modules[__name__]))
+from app.routers import navigation_routes
+app.include_router(navigation_routes.walking_router(sys.modules[__name__]))
 from app.routers.table_routes import TableRooms, create_table_router
 table_rooms = TableRooms()
 app.include_router(create_table_router(sys.modules[__name__], table_rooms))
@@ -7851,7 +7858,10 @@ async def watch_station_feed(websocket: WebSocket, lobby_id: int):
             return
         peer = RTCPeerConnection()
         await peer.setRemoteDescription(RTCSessionDescription(type="offer", sdp=offer["sdp"]))
-        track = await feed.subscribe(websocket)
+        desired=offer.get("goal",{})
+        if not isinstance(desired,dict):
+            raise ValueError("Invalid video goal")
+        track = await feed.subscribe(websocket,desired)
         transceiver = peer.getTransceivers()[0]
         transceiver.direction = "sendonly"
         transceiver.sender.replaceTrack(track)
@@ -7859,8 +7869,10 @@ async def watch_station_feed(websocket: WebSocket, lobby_id: int):
         await websocket.send_json({"type": "answer", "sdp": peer.localDescription.sdp})
         while _time.time() < expires and await station_stream_access(lobby_id, user_id):
             try:
-                await asyncio.wait_for(websocket.receive_text(), timeout=8)
-                break
+                query = await asyncio.wait_for(websocket.receive_json(), timeout=8)
+                if query != {"type":"playback_status"}:
+                    break
+                await websocket.send_json(track.progress())
             except asyncio.TimeoutError:
                 if peer.connectionState in ("failed", "closed"):
                     break
@@ -7953,6 +7965,10 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                     return
     monitor = asyncio.create_task(monitor_editor()) if account_id is not None else None
     desktop_mode = None
+    walking_connection = secrets.token_hex(16)
+    used_walking = False
+    camera_challenge = None
+    last_challenge = -10.
     desktop_streams = {}
     pending_host_goals = set()
     try:
@@ -7965,7 +7981,7 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                     continue
                 if registration:
                     continue
-                if desktop_mode == "guide" and msg_type not in ("table_update","station_feed","station_feed_answer"):
+                if desktop_mode == "guide" and msg_type not in ("table_update","station_feed","station_feed_answer","walking_task"):
                     continue
                 if desktop_mode in ("board", "screen") and msg_type != "table_update":
                     continue
@@ -7975,9 +7991,35 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                 allowed = ({"register_virtual_host", "get_world_state", "cap", "webrtc_offer", "player_state", "register_virtual_players", "add_element", "update_element", "remove_element"}
                            | {"register_studio", "table_update"})
                 if desktop_mode == "guide":
-                    allowed.update(("station_feed","station_feed_answer"))
+                    allowed.update(("station_feed","station_feed_answer","walking_task"))
                 if msg_type not in allowed:
                     continue
+            if msg_type == "walking_task" and desktop_mode == "guide":
+                used_walking = True
+                try:
+                    action=message.get("action")
+                    readings=None
+                    if action in ("sample","verify"):
+                        from app.landmark_sensor import measurement
+                        expected=camera_challenge
+                        if (not expected or expected[:4]!=(message.get("nonce"),message.get("task"),message.get("epoch"),action)
+                                or _time.monotonic()-last_challenge>2.5):
+                            continue
+                        camera_challenge=None
+                        readings=await asyncio.to_thread(measurement,message.get("pixels"))
+                    async with AsyncSessionLocal() as db:
+                        result = await navigation_routes.host_action(db,lobby_id,walking_connection,message,readings)
+                    if ((action in ("accept","heartbeat") and result["state"]=="active" and result["epoch"])
+                            or (action=="inspect" and result["state"] in ("waiting","active","paused"))):
+                        if _time.monotonic()-last_challenge>=.9 or action=="inspect":
+                            last_challenge=_time.monotonic()
+                            nonce=secrets.token_hex(12)
+                            camera_challenge=(nonce,result["id"],result["epoch"],"verify" if action=="inspect" else "sample")
+                            result["capture"]=nonce
+                    await websocket.send_json({"type":"walking_task","request":message.get("request"),**result})
+                except ValueError as exc:
+                    await websocket.send_json({"type":"walking_error","request":message.get("request"),"detail":str(exc)})
+                continue
             if msg_type == "station_cameras":
                 topics = message.get("topics")
                 if robot_preset and isinstance(topics, list):
@@ -8346,6 +8388,9 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
     except WebSocketDisconnect:
         pass
     finally:
+        if used_walking:
+            async with AsyncSessionLocal() as db:
+                await navigation_routes.end_connection(db,walking_connection)
         station_cameras.pop(websocket, None)
         feed = station_feeds.get(lobby_id)
         if feed and feed.host is websocket:

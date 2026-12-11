@@ -546,3 +546,37 @@ class StationBookingPage(Base):
 
     lobby_id = Column(Integer, ForeignKey("lobbies.id"), primary_key=True)
     settings = Column(JSON, nullable=False)
+
+
+class NavigationMap(Base):
+    __tablename__ = "navigation_maps"
+    station_id = Column(Integer, ForeignKey("lobbies.id"), primary_key=True)
+    revision = Column(String(64), nullable=False)
+    layout = Column(JSON, nullable=False)
+
+
+class WalkingTask(Base):
+    __tablename__ = "walking_tasks"
+    id = Column(String(36), primary_key=True)
+    station_id = Column(Integer, ForeignKey("lobbies.id"), nullable=False, index=True)
+    owner_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    map_revision = Column(String(64), nullable=False)
+    layout = Column(JSON, nullable=False)
+    destination = Column(String(48), nullable=False)
+    on_disconnect = Column(String(12), nullable=False)
+    on_blocked = Column(String(12), nullable=False, default="pause")
+    epoch = Column(String(36))
+    attempt_started = Column(DateTime)
+    evidence = Column(JSON)
+    request_key = Column(String(80), nullable=False)
+    __table_args__ = (UniqueConstraint("station_id","owner_id","request_key"),)
+    state = Column(String(16), nullable=False, default="waiting")
+    reason = Column(String(40))
+    last_landmark = Column(String(48))
+    localized_at = Column(DateTime)
+    heading = Column(Float)
+    heading_at = Column(DateTime)
+    next_landmark = Column(String(48))
+    closed_links = Column(JSON, nullable=False, default=list)
+    connection = Column(String(40), index=True)
+    lease_until = Column(DateTime)

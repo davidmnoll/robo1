@@ -12,6 +12,7 @@ dependencies = [
     "pydantic-settings",
     "aiortc",
     "numpy",
+    "zxing-cpp==3.2.2",
     "av",
     "SQLAlchemy[asyncio]",
     "asyncpg",

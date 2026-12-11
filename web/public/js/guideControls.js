@@ -1,4 +1,5 @@
-export function guideControls(surface,send,video){
+import {destinationPicker} from './waypoints.js';
+export function guideControls(surface,send,video,client){
   const origin=video.parentNode, anchor=video.nextSibling, keys=new Set(), held=new Map();
   const hint=document.createElement('p');hint.textContent='Waiting for the phone holder to enable guidance.';
   const controls=document.createElement('div');controls.className='guide-pad';
@@ -6,6 +7,7 @@ export function guideControls(surface,send,video){
     ['j','Aim left'],['l','Aim right'],['i','Tilt up'],['k','Tilt down']];
   const events=new AbortController(), options={signal:events.signal};
   surface.append(video,hint,controls);
+  const closePicker=destinationPicker(surface,client);
   for(const [key,label] of bindings){
     const b=document.createElement('button');b.type='button';b.textContent=label;controls.append(b);
     b.onpointerdown=e=>{e.preventDefault();b.setPointerCapture(e.pointerId);held.set(e.pointerId,key);};
@@ -40,5 +42,5 @@ export function guideControls(surface,send,video){
     send({type:'joy',axes,camera,tick:m.tick});
   }
   controls.hidden=true;
-  return {tick,close(){clearTimeout(timeout);events.abort();origin.insertBefore(video,anchor);}};
+  return {tick,close(){closePicker();clearTimeout(timeout);events.abort();origin.insertBefore(video,anchor);}};
 }

@@ -55,6 +55,42 @@ class ReleaseChecks(unittest.IsolatedAsyncioTestCase):
                 rate_card_json=[{"dimension":"time_minute", "unit_price_cents":100}]))
         self.hook = next(r.endpoint for r in create_wallet_router(gw).routes if r.path == "/api/stripe/webhook")
 
+    async def test_walking_attempt_lease_and_independent_observer(self):
+        from app.landmark_sensor import marker_value
+        from app.routers.navigation_routes import walking_router, host_action, end_connection, LandmarkMap, Goal
+        endpoints = {r.name: r.endpoint for r in walking_router(gw).routes}
+        sid = self.lobby.id
+        async with self.sessions() as db:
+            layout = LandmarkMap(points={"Door": (0, 0), "Desk": (2, 0)}, links=[("Door", "Desk")])
+            revision = (await endpoints["publish"](sid, layout, self.owner, db))["revision"]
+            goal = Goal(destination="Desk", map_revision=revision)
+            submitted = await endpoints["submit"](sid, goal, "retry-key", self.owner, db)
+            repeat = await endpoints["submit"](sid, goal, "retry-key", self.owner, db)
+            self.assertEqual(submitted["id"], repeat["id"])
+        tid = submitted["id"]
+
+        async def act(connection, action, epoch=None, readings=None):
+            async with self.sessions() as db:
+                return await host_action(db, sid, connection, {"task": tid, "action": action, "epoch": epoch}, readings)
+
+        attempts = await asyncio.gather(act("a", "accept"), act("b", "accept"), return_exceptions=True)
+        self.assertEqual(sum(isinstance(x, ValueError) for x in attempts), 1)
+        winner = next(i for i, x in enumerate(attempts) if isinstance(x, dict))
+        connection, epoch = ("a", "b")[winner], attempts[winner]["epoch"]
+        async with self.sessions() as db:
+            await end_connection(db, connection)
+            paused = await endpoints["status"](sid, tid, self.owner, db)
+            self.assertEqual((paused["state"], paused["outcome"], paused["attempt"]), ("paused", "open", None))
+        resumed = await act(connection, "accept")
+        self.assertNotEqual(epoch, resumed["epoch"])
+        with self.assertRaises(ValueError):
+            await act(connection, "heartbeat", epoch)
+        observed = await act("observer", "verify", readings=[(marker_value(sid, revision, "Desk"), 80)])
+        self.assertEqual(observed["outcome"], "succeeded")
+        self.assertIsNone(observed["evidence"]["attempt"])
+        with self.assertRaises(ValueError):
+            await act(connection, "accept")
+
     async def test_desktop_picker_requires_host_permission(self):
         async with self.sessions.begin() as db:
             lobby = await db.get(gw.Lobby, self.lobby.id)

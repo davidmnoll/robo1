@@ -749,6 +749,15 @@
       <video id="guide-preview" muted autoplay playsinline></video>
       <p id="guide-cue" aria-live="polite">Stand by</p>
       <label>Receive cues from <select id="guide-pilot"><option value="">Nobody</option></select></label>
+      <details id="guide-walk"><summary>Waypoint tasks</summary>
+        <label>Station map <input type="file" id="guide-map-file" accept=".json,application/json"></label>
+        <button id="guide-refresh" type="button">Refresh tasks</button>
+        <label>Task <select id="guide-task"></select></label><button id="guide-accept" type="button">Accept or resume</button> <button id="guide-check" type="button">Check destination marker</button>
+        <div id="guide-localize" hidden><label>Current landmark <select id="guide-position" disabled></select></label>
+          <label>Facing <select id="guide-heading"><option value="0">North</option><option value="45">Northeast</option><option value="90">East</option><option value="135">Southeast</option><option value="180">South</option><option value="225">Southwest</option><option value="270">West</option><option value="315">Northwest</option></select></label>
+          <button id="guide-observe" type="button">Confirm heading</button>
+          <button id="guide-blocked" type="button">Link blocked here</button><button id="guide-pause" type="button">Pause task</button>
+        </div><p id="guide-progress" role="status"></p></details>
       <button id="guide-end" type="button">Stop sharing</button>
     </dialog>
     <dialog id="table-room">
@@ -1761,7 +1770,7 @@
         let tableRoom, cars, desktopHost, websites;
         window.addEventListener('DOMContentLoaded', () => {
           websites=window.installWebsites({request:(path,opts)=>authFetch(apiBase()+path,opts),token:()=>state.authToken});websites.signin();
-          window.installPhoneGuide({editing:editingLobby,token:()=>state.authToken,wsBase:resolveWsBaseUrl,ice:fetchIceServers});
+          window.installPhoneGuide({api:apiBase,editing:editingLobby,token:()=>state.authToken,wsBase:resolveWsBaseUrl,ice:fetchIceServers});
           desktopHost=window.installDesktopHost({editing:editingLobby,token:()=>state.authToken});
           desktopHost.update();
           cars=window.installCars({wsBase:resolveWsBaseUrl,request:(path,opts)=>authFetch(apiBase()+path,opts),token:()=>state.authToken,

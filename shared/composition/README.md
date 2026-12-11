@@ -94,6 +94,8 @@ For a custom workflow, add `"interchangeable_sessions":["starter","finisher"]` t
 
 ### Proposed public sessions and task API
 
+The guided-camera station implements a first durable task API with leased attempts and camera-observed outcomes. See [Walking to a station landmark](../../docs/waypoint-goals.md) for its current endpoints. The session-wide design below also covers future handlers.
+
 A durable task session groups authorized participants and their tasks under one stable ID. Each participant can attach a phone, desktop client or agent through an authenticated connection. Station visits, media subscriptions and control grants have their own lifetimes. Losing the assigned phone pauses an active walking task and clears its live guidance grant. The task ID and goal remain available to authorized clients.
 
 The first proposed Python and TypeScript clients would wrap the same HTTP operations:

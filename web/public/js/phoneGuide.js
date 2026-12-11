@@ -1,3 +1,4 @@
+import {waypointClient} from './waypoints.js';
 // A guide's input is a suggestion to the person holding the camera.
 export function guidance(axes,camera){
   const direction=(v,positive,negative)=>v>.28?positive:v<-.28?negative:'';
@@ -6,10 +7,73 @@ export function guidance(axes,camera){
     .filter(Boolean).join(' · ') || 'Stand by';
 }
 
-export function installPhoneGuide({editing,token,wsBase,ice}){
+export function installPhoneGuide({api,editing,token,wsBase,ice}){
   const by=id=>document.getElementById(id);
   const modal=by('phone-guide'), preview=by('guide-preview'), pilot=by('guide-pilot'), cue=by('guide-cue'), status=by('guide-status');
   let active=null;
+  const progress=by('guide-progress'), tasks=by('guide-task'), position=by('guide-position');
+  async function refresh(){
+    const room=active;if(!room)return;
+    try{const rows=await room.client.list();if(active!==room)return;
+      room.tasks=rows;const selected=room.task || tasks.value;
+      tasks.replaceChildren(...rows.map(t=>new Option(t.destination+' · '+t.state,t.id)));
+      if(rows.some(t=>t.id===selected))tasks.value=selected;
+      if(!room.task)progress.textContent=rows.length?'Choose a task to accept.':'No pending walks.';
+    }catch(e){progress.textContent=e.message;}
+  }
+  by('guide-refresh').onclick=refresh;
+  by('guide-walk').ontoggle=()=>{if(by('guide-walk').open)refresh();};
+  by('guide-map-file').onchange=async e=>{
+    try{const file=e.target.files[0];if(!file)return;
+      if(file.size>65536)throw Error('Map exceeds 64 KiB');
+      await active.client.publish(JSON.parse(await file.text()));progress.textContent='Station map published.';
+    }catch(error){progress.textContent=error.message;}
+  };
+  function action(room,op,extra={}){
+    if(!room?.task)return;
+    const request=++room.serial;
+    if(op==='heartbeat' || op==='observe')room.observation={request,issued:performance.now()};
+    send(room,{type:'walking_task',task:room.task,action:op,request,epoch:room.epoch,...extra});
+    return room.serial;
+  }
+  function releaseTask(room){
+    if(!room?.task)return;
+    action(room,'pause');room.task=null;room.observation=null;
+    by('guide-localize').hidden=true;clearCue();progress.textContent='Task paused.';
+  }
+  async function capture(room,m){
+    const task=m.id,nonce=m.capture;
+    const draw=()=>{
+      if(active!==room || (room.task!==task && room.inspect!==task) || preview.readyState<2)return;
+      const canvas=document.createElement('canvas');canvas.width=320;canvas.height=240;
+      const ctx=canvas.getContext('2d');ctx.drawImage(preview,0,0,320,240);
+      const rgba=ctx.getImageData(0,0,320,240).data;
+      let pixels='';
+      for(let i=0;i<rgba.length;i+=4)pixels+=String.fromCharCode((rgba[i]+2*rgba[i+1]+rgba[i+2])>>2);
+      send(room,{type:'walking_task',task,action:m.action==='inspect'?'verify':'sample',epoch:m.epoch,
+        nonce,pixels:btoa(pixels),request:++room.serial});
+    };
+    if(preview.requestVideoFrameCallback)preview.requestVideoFrameCallback(draw);
+    else {const time=preview.currentTime;setTimeout(()=>{if(preview.currentTime!==time)draw();},100);}
+  }
+  by('guide-check').onclick=()=>{
+    const room=active;if(!room || !tasks.value)return;
+    room.inspect=tasks.value;send(room,{type:'walking_task',task:room.inspect,action:'inspect',request:++room.serial});
+  };
+  by('guide-accept').onclick=()=>{
+    const room=active,t=room?.tasks?.find(t=>t.id===tasks.value);if(!t)return;
+    releaseTask(room);pilot.value='';forget(room);room.task=t.id;room.epoch=null;
+    position.replaceChildren(new Option('Select current landmark',''),...t.landmarks.map(n=>new Option(n,n)));
+    room.acceptRequest=action(room,'accept');
+  };
+  function observe(blocked){
+    const room=active;if(!position.value || !room?.task)return;
+    const request=action(room,'observe',{landmark:position.value,heading:Number(by('guide-heading').value),blocked});
+    room.observation={request,issued:performance.now()};
+  }
+  by('guide-observe').onclick=()=>observe(false);
+  by('guide-blocked').onclick=()=>observe(true);
+  by('guide-pause').onclick=()=>releaseTask(active);
   function clearCue(){if(cue.textContent!=='Stand by')cue.textContent='Stand by';}
   function stop(close=true){
     const room=active; active=null;
@@ -26,7 +90,7 @@ export function installPhoneGuide({editing,token,wsBase,ice}){
   }
   function send(room,msg){if(active===room && room.ws.readyState===WebSocket.OPEN)room.ws.send(JSON.stringify(msg));}
   function forget(room){room.ticks.clear();clearTimeout(room.expiry);clearCue();}
-  pilot.onchange=()=>{if(active)forget(active);};
+  pilot.onchange=()=>{if(active){releaseTask(active);forget(active);}};
   modal.addEventListener('close',()=>{if(!modal.open)stop(false);});
   by('guide-end').onclick=()=>stop();
   window.addEventListener('pagehide',()=>stop());
@@ -34,7 +98,9 @@ export function installPhoneGuide({editing,token,wsBase,ice}){
   by('start-phone-guide').onclick=async()=>{
     const station=editing(), auth=token();
     if(active || !station?.can_edit_settings || !auth)return;
-    const room=active={ticks:new Map(), serial:0};modal.showModal();by('guide-end').textContent='Stop sharing';
+    const room=active={ticks:new Map(), serial:0,client:waypointClient(api(),auth,station.id)};
+    by('guide-walk').open=false;by('guide-localize').hidden=true;tasks.replaceChildren();progress.textContent='';
+    modal.showModal();by('guide-end').textContent='Stop sharing';
     status.textContent='Opening rear camera…';
     try{
       if(!navigator.mediaDevices?.getUserMedia)throw Error('Open Robo1 over HTTPS to share your camera.');
@@ -59,12 +125,34 @@ export function installPhoneGuide({editing,token,wsBase,ice}){
             status.textContent='Camera shared with station viewers.';
             send(room,{type:'station_feed',available:true});
             room.timer=setInterval(()=>{
+              if(room.task && performance.now()-(room.heartbeat||0)>1200){
+                room.heartbeat=performance.now();action(room,'heartbeat');
+              }
               if(!pilot.value || ws.bufferedAmount>16000)return;
               const now=performance.now();
               for(const [id,time] of room.ticks)if(now-time>450)room.ticks.delete(id);
               room.ticks.set(++room.serial,now);
               send(room,{type:'table_update',peer:pilot.value,frame:{type:'guide_tick',tick:room.serial}});
             },160);
+          }
+          if(m.type==='walking_error'){
+            progress.textContent=m.detail;clearCue();
+            if(m.request===room.acceptRequest){room.task=null;room.epoch=null;by('guide-localize').hidden=true;}
+          }
+          if(m.type==='walking_task' && m.capture)capture(room,m);
+          if(m.type==='walking_task' && m.action==='verify' && m.id===room.inspect){
+            progress.textContent=m.state==='succeeded'?'Destination marker verified.':'Destination marker did not match.';room.inspect=null;
+          }
+          if(m.type==='walking_task' && m.id===room.task){
+            if(m.action==='accept')room.epoch=m.epoch;
+            if(m.last_landmark)position.value=m.last_landmark;
+            by('guide-localize').hidden=m.state!=='active';
+            progress.textContent=[m.destination,m.state,m.reason,m.next_landmark && 'Next: '+m.next_landmark].filter(Boolean).join(' · ');
+            if(m.state!=='active'){room.task=null;clearCue();}
+            else if((m.action==='observe' || m.action==='heartbeat') && room.observation?.request===m.request){
+              const remaining=450-(performance.now()-room.observation.issued);
+              if(remaining>0){cue.textContent=guidance(m.axes,{pan_delta:0,tilt_delta:0});clearTimeout(room.expiry);room.expiry=setTimeout(clearCue,remaining);}
+            }
           }
           if(m.type==='station_feed_offer'){
             room.pc?.close();

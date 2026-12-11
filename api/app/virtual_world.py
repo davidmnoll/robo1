@@ -25,6 +25,8 @@ import time
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Tuple
 
+from app.navigation import follow_waypoint, obstacle_route
+
 import numpy as np
 from aiortc.mediastreams import MediaStreamError
 from aiortc import VideoStreamTrack
@@ -199,7 +201,10 @@ class PlayerState:
     camera_tilt: float = 0.0
     score: int = 0
     target: Optional[Tuple[float, float]] = None
+    route: tuple = ()
+    navigation_status: str = "idle"
     target_writer: str = ""
+    target_lease: str | None = None
     target_until: float = 0.0
     nearby_note: Optional[str] = None
 
@@ -244,6 +249,9 @@ class VirtualWorld:
         self._wall_arrays: Optional[Tuple[np.ndarray, ...]] = None
 
     def _rebuild_wall_arrays(self) -> None:
+        for player in self.players.values():
+            if player.target:
+                self.plan_to(player.ns, player.target_writer, player.target, renew=False)
         if not self.walls:
             self._wall_arrays = None
             return
@@ -341,22 +349,29 @@ class VirtualWorld:
             return False
         yaw = p.yaw + math.radians(p.camera_pan) + rel
         dx, dy = math.cos(yaw), math.sin(yaw)
-        # Check the whole footprint along the segment, including oblique walls.
-        steps = math.ceil(distance / (PLAYER_RADIUS / 2))
-        if any(self._blocked(p.x + dx * distance * i / steps, p.y + dy * distance * i / steps)
-               for i in range(1, steps + 1)):
-            return False
-        p.target = (p.x + dx * distance, p.y + dy * distance)
+        return self.plan_to(ns, writer, (p.x + dx * distance, p.y + dy * distance))
+
+    def plan_to(self, ns, writer, target, renew=True):
+        p = self.players[ns]
+        legs = obstacle_route((p.x,p.y), target, self.walls, PLAYER_RADIUS)
         p.target_writer = writer
-        p.target_until = time.monotonic() + 0.4
+        p.route = tuple(legs or ())
+        p.target = target if legs else None
+        p.navigation_status = "active" if legs else "blocked"
+        if not legs:
+            return False
+        if renew:
+            p.target_until = time.monotonic() + .4
         return True
 
     def set_command(self, ns: str, lin: float, ang: float) -> None:
         p = self.players.get(ns)
         if p is None:
             return
-        if lin or ang:
+        if (lin or ang) and p.target:
             p.target = None
+            p.navigation_status = "manual_override"
+            p.route = ()
         p.lin = max(-1.0, min(1.0, float(lin)))
         p.ang = max(-1.0, min(1.0, float(ang)))
 
@@ -391,6 +406,8 @@ class VirtualWorld:
             "yaw": round(p.yaw, 2),
             "score": p.score,
             "nearby_note": p.nearby_note,
+            "navigation": {"state":p.navigation_status,"map_id":f"station-{self.lobby_id}",
+                           "goal":p.target,"next":p.route[0] if p.route else None},
         }
         if fruit_collected:
             payload["fruit_collected"] = True
@@ -426,18 +443,23 @@ class VirtualWorld:
         for p in self.players.values():
             lin, ang = p.lin, p.ang
             if p.target:
-                tx, ty = p.target
-                distance = math.hypot(tx - p.x, ty - p.y)
-                error = math.remainder(math.atan2(ty - p.y, tx - p.x) - p.yaw, 2 * math.pi)
-                if distance < 0.1 or time.monotonic() >= p.target_until:
-                    p.target = None
+                lin = ang = 0
+                if math.dist((p.x,p.y),p.target)<=.1:
+                    p.navigation_status, p.target, p.route = "arrived", None, ()
+                elif time.monotonic() >= p.target_until:
+                    p.navigation_status, p.target, p.route = "paused", None, ()
                 else:
-                    ang = max(-0.6, min(0.6, error / max(dt * TURN_SPEED, 0.01)))
-                    lin = min(0.35, distance / max(dt * MOVE_SPEED, 0.01)) if abs(error) < 0.1 else 0
-                    step = lin * MOVE_SPEED * dt
-                    if self._blocked(p.x + math.cos(p.yaw) * step, p.y + math.sin(p.yaw) * step):
-                        p.target = None
-                        lin = ang = 0
+                    axes, arrived = follow_waypoint((p.x,p.y),p.yaw,p.route[0])
+                    if arrived:
+                        p.route = p.route[1:]
+                        if not p.route:
+                            self.plan_to(p.ns,p.target_writer,p.target,renew=False)
+                    else:
+                        lin, ang = axes[AXIS_LINEAR], axes[AXIS_ANGULAR]
+                        step = lin * MOVE_SPEED * dt
+                        if self._blocked(p.x + math.cos(p.yaw)*step, p.y + math.sin(p.yaw)*step):
+                            p.navigation_status, p.target, p.route = "blocked", None, ()
+                            lin = ang = 0
             if ang:
                 p.yaw += ang * TURN_SPEED * dt
                 p.yaw = (p.yaw + math.pi) % (2 * math.pi) - math.pi

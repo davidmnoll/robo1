@@ -2,7 +2,8 @@ const {chromium}=require('playwright-core');
 const assert=require('node:assert/strict');
 (async()=>{
 // Run with playwright-core on the Node module path and the dedicated dev trial credentials.
-const origin='https://dev.robo1.app';
+const origin=process.env.ROBO1_TRIAL_ORIGIN || 'https://dev.robo1.app';
+const waypoints=process.argv.includes('--waypoints');
 const browser=await chromium.launch({channel:'chrome',args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--autoplay-policy=no-user-gesture-required']});
 let sid,ownerToken;
 async function req(path,data,token,method=data?'POST':'GET'){
@@ -27,6 +28,15 @@ const card=p=>p.locator('.lobby-card').filter({hasText:title});
 await card(host).waitFor({state:'attached'});
 if(!await card(host).isVisible())await host.locator('#offline-toggle-btn').click();
 await card(host).getByRole('button',{name:'Edit station'}).click();
+if(waypoints)await host.evaluate(()=>{
+  const canvas=document.createElement('canvas');canvas.width=320;canvas.height=240;
+  const ctx=canvas.getContext('2d');let marker;
+  window.setMarker=async url=>{marker=null;if(url){const img=new Image();img.src=url;await img.decode();marker=img;}};
+  navigator.mediaDevices.getUserMedia=async()=>{
+    setInterval(()=>{ctx.fillStyle='white';ctx.fillRect(0,0,320,240);if(marker)ctx.drawImage(marker,55,15,210,210);},50);
+    return canvas.captureStream(15);
+  };
+});
 await host.locator('#start-phone-guide').click();
 await host.getByText('Camera shared with station viewers.').waitFor();
 console.log('Phone host registered');
@@ -44,6 +54,37 @@ await rider.keyboard.up('w');await rider.keyboard.up('i');
 await host.getByText('Stand by',{exact:true}).waitFor();
 await rider.keyboard.down('a');await host.getByText('Turn left',{exact:true}).waitFor();
 await rider.close();await host.getByText('Stand by',{exact:true}).waitFor();
+if(waypoints){
+  const base='/stations/'+sid+'/navigation';
+  const map=await req(base+'/map',{points:{Door:[0,0],Hall:[2,0]},links:[['Door','Hall']]},ownerToken,'PUT');
+  const stitched=await req(base+'/map/segments',{base_revision:map.revision,points:{Door:[0,0],Hall:[0,2],Desk:[0,4]},links:[['Hall','Desk']]},ownerToken);
+  const submit=()=>req(base+'/tasks',{map_revision:stitched.revision,destination:'Desk'},ownerToken);
+  async function presentMarker(name){
+    const r=await fetch(origin+'/api'+base+'/marker?landmark='+name,{headers:{Authorization:'Bearer '+ownerToken}});
+    assert(r.ok);await host.evaluate(url=>window.setMarker(url),'data:image/png;base64,'+Buffer.from(await r.arrayBuffer()).toString('base64'));
+  }
+  const task=await submit();
+  await host.locator('#guide-walk summary').click();
+  await host.locator('#guide-task').selectOption(task.id);
+  await presentMarker('Door');
+  await host.locator('#guide-accept').click();
+  await host.waitForFunction(()=>document.querySelector('#guide-position').value==='Door');
+  await host.locator('#guide-heading').selectOption('90');
+  await host.locator('#guide-observe').click();
+  await host.getByText('Walk forward',{exact:true}).waitFor();
+  assert.equal((await req(base+'/tasks/'+task.id,null,ownerToken)).next_landmark,'Hall');
+  await presentMarker('Desk');
+  await host.waitForFunction(()=>document.querySelector('#guide-progress').textContent.includes('succeeded'));
+  const complete=await req(base+'/tasks/'+task.id,null,ownerToken);
+  assert.equal(complete.evidence.landmark,'Desk');
+  const independent=await submit();
+  await host.locator('#guide-refresh').click();
+  await host.locator('#guide-task').selectOption(independent.id);
+  await host.locator('#guide-check').click();
+  await host.getByText('Destination marker verified.',{exact:true}).waitFor();
+  assert.equal((await req(base+'/tasks/'+independent.id,null,ownerToken)).evidence.attempt,null);
+  console.log('PASS stitched route, server joystick cue, camera discharge before intermediate waypoint and discharge without an attempt.');
+}
 const track=await host.evaluateHandle(()=>document.querySelector('#guide-preview').srcObject.getVideoTracks()[0]);
 await host.locator('#guide-end').click();
 assert.equal(await track.evaluate(t=>t.readyState),'ended');

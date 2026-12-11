@@ -49,3 +49,5 @@ Both store identifiers are `app.robo1.app`. The **Store beta bundles** workflow 
 For Play upload signing, configure repository secrets `ANDROID_KEYSTORE_BASE64` (base64 of the upload keystore), `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` (same password for key and store). Back up the keystore and password in your credential manager. Upload the signed AAB in Play Console under Internal testing. Without signing the artifact is explicitly named `Robo1-unsigned.aab`.
 
 For Apple cloud signing, configure `APPLE_TEAM_ID`, `APPLE_API_ISSUER`, `APPLE_API_KEY_ID`, and `APPLE_API_KEY_BASE64` (base64 of the App Store Connect .p8). The team must authorize the key to sign and distribute this app. With the secrets configured, CI exports an IPA. Manual dispatch with `upload_testflight` uploads it. Without credentials CI exports an unsigned device archive.
+
+For indoor walking tasks using printed markers, see [Walking to a station landmark](waypoint-goals.md).

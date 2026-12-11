@@ -69,7 +69,9 @@
 
 - [x] Host the foreground phone camera from a remote station editor, relay live FPV, and let the phone holder select a rider for walking and camera cues. Exercise selection, key release, disconnect, and track shutdown with two browser clients.
 - [ ] Verify camera prompts, background shutdown and guidance latency on a physical iPhone and Android phone.
-- [ ] Connect phone-compatible perception and localization providers before offering mapped waypoints. Verify pose, obstacle observations and arrival before displaying route guidance.
+- [x] Use a server-decoded destination marker to settle durable phone waypoint goals independently of route attempts. Fence competing attempts and expose the observation and outcome to the rider.
+- [x] Compare simulated pose with the goal after obstacle-aware routing and compare station video frames with the viewer’s requested dimensions.
+- [ ] Connect markerless phone-compatible perception and localization providers before offering mapped waypoints. Verify pose, obstacle observations and arrival before displaying route guidance.
 
 ## Car layouts and station sessions
 

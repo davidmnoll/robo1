@@ -1,3 +1,4 @@
+import {waypointClient} from './waypoints.js';
 import {guideControls} from './guideControls.js';
 import {sharedScreen} from './sharedScreen.js';
 // Game rules run on the desktop. The web client understands only keyed text and buttons.
@@ -81,7 +82,7 @@ export function installTableRoom({api, token, editing, copy, ice, device, watchG
     function present(view){
       if(active.guide){active.guide.close();active.guide=null;watchGuide(null);}
       surface.replaceChildren();board=null;screen=null;surface.hidden=false;
-      if(view==='guide' && !invitation){active.guide=guideControls(surface,send,by('station-feed'));watchGuide(room.id);status.textContent='';}
+      if(view==='guide' && !invitation){active.guide=guideControls(surface,send,by('station-feed'),waypointClient(api(),credential,room.id));watchGuide(room.id);status.textContent='';}
       else if(view==='board')board=new Board(surface,send);
       else if(view==='screen')screen=sharedScreen(surface,send);
       else surface.hidden=true;
