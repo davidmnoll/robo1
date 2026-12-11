@@ -73,3 +73,13 @@ The recording host publishes three temporary, run-specific capability paths. The
 The supervisor kills the executor after the provider commits a one-pixel image and before it sends capture evidence. A new executor queries the same invocation, finishes review and checks the photo identity and count. A second run withholds stop acknowledgement while the supervisor checks the durable stopping state. An unknown invocation leaves the executor waiting for reconciliation. The fixture's image bytes and terminal outcome commit in one transaction. A physical device needs its own recovery mechanism for effects outside the journal transaction.
 
 This exercises the host-side inspection protocol. Station clients still need a published definition registry, session-scoped grants and provider binding before they can run user-authored workflows.
+
+### Publishing a remote workflow
+
+In a remote station's editor, open **Capability workflow**, choose a protocol-v1 JSON bundle and select **Publish workflow**. Use a fresh station when trying a different version. The API accepts the same bundle at `PUT /api/stations/{id}/workflow`. Readers with station access can retrieve the pinned bundle and SHA-256 digest with GET. Publishing identical content is idempotent. Existing Yahtzee editors can still submit `{"entry":"PlayTable@1"}`.
+
+A bundle supplies `protocol`, `entry`, `definitions` and `contracts`. Include every reachable contract and composite definition. An operation with only a signature needs a provider on the host. Built-in operation versions retain their original signatures and definitions. Remote publication currently accepts finite graphs. Multiple entry session inputs must be pairwise distinct so the car picker can enforce their requirements.
+
+[RelayPractice@1](examples/relay-practice.json) accepts a course and two sessions, Starter and Finisher. It invokes the existing two-turn round and returns the Finisher's move as evidence. The gateway derives the seats from the uploaded definition. The desktop Yahtzee host supports single-round compositions with compatible input bindings and its exact child definition. Other protocols can use their own board host. Hosts must advertise the digest they can execute before receiving any rider actions.
+
+Run the full two-session example with `PYTHONPATH=api api/.venv/bin/python api/tests/table_trial.py --custom`.

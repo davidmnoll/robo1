@@ -422,6 +422,15 @@
             <select id="host-activity" aria-label="Host activity"><option value="raycast">Map Studio</option><option value="dom">Yahtzee</option><option value="ros">ROS 2</option><option value="screen">Screen or window sharing</option></select>
             <button id="host-toggle" type="button">Start hosting</button> <span id="host-status" role="status"></span>
           </section>
+          <details id="workflow-editor" hidden>
+            <summary>Capability workflow</summary>
+            <form id="workflow-publish">
+              <p>Publishing pins this version to the station. <a id="workflow-example" download="relay-practice.json">Download example bundle</a></p>
+              <label>Workflow bundle <input type="file" name="bundle" accept=".json,application/json" required></label>
+              <button type="submit">Publish workflow</button>
+            </form>
+            <output id="workflow-publication" aria-live="polite"></output>
+          </details>
           <form id="robot-equipment" hidden>
             <label>Rover <select name="rover" required></select></label>
             <label>Room camera <select name="camera"></select></label>
@@ -962,6 +971,10 @@
       </div>
     </div>
 
+      <script type="module">
+        import example from '../../shared/composition/examples/relay-practice.json?url';
+        document.getElementById('workflow-example').href = example;
+      </script>
       <script type="module" src="./js/desktopHost.js"></script>
       <script type="module" src="./js/websiteStation.js"></script>
       <script type="module" src="./js/cars.js"></script>
@@ -7478,7 +7491,51 @@
           previewStation = state.manageLobby.id;
           syncStationFeed();
         };
+        const workflowEditor = document.getElementById('workflow-editor');
+        const publishForm = document.getElementById('workflow-publish');
+        const publicationStatus = document.getElementById('workflow-publication');
+        let workflowStation;
+        async function showWorkflowEditor(lobby) {
+          workflowStation = lobby?.can_edit_settings && lobby.game_style === 'remote' && !lobby.robot_preset ? lobby.id : null;
+          workflowEditor.hidden = !workflowStation;
+          workflowEditor.open = false;
+          publishForm.reset();
+          publishForm.hidden = true;
+          publicationStatus.textContent = '';
+          if (!workflowStation) return;
+          const id = workflowStation;
+          try {
+            const response = await authFetch(apiBase() + '/stations/' + id + '/workflow');
+            if (!response.ok) throw Error('Could not load the published workflow.');
+            const publication = await response.json();
+            if (workflowStation !== id) return;
+            publishForm.hidden = Boolean(publication);
+            publicationStatus.textContent = publication ? 'Published ' + publication.entry : '';
+          } catch (error) { if (workflowStation === id) publicationStatus.textContent = error.message; }
+        }
+        publishForm.onsubmit = async event => {
+          event.preventDefault();
+          const id = workflowStation, file = publishForm.elements.bundle.files[0];
+          if (!id || !file) return;
+          const button = publishForm.querySelector('button');
+          button.disabled = true;
+          try {
+            if (file.size > 256 * 1024) throw Error('Choose a workflow JSON file under 256 KiB.');
+            const bundle = JSON.parse(await file.text());
+            if (workflowStation !== id) return;
+            const response = await authFetch(apiBase() + '/stations/' + id + '/workflow', {
+              method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify(bundle)
+            });
+            const result = await response.json();
+            if (!response.ok) throw Error(typeof result.detail === 'string' ? result.detail : 'Invalid workflow bundle.');
+            if (workflowStation !== id) return;
+            publishForm.hidden = true;
+            publicationStatus.textContent = 'Published ' + result.entry;
+          } catch (error) { if (workflowStation === id) publicationStatus.textContent = error.message; }
+          finally { button.disabled = false; }
+        };
         function populateLobbyForm(lobby) {
+          showWorkflowEditor(lobby);
           showEquipment(lobby);
           showBookingSettings(lobby);
           // Apply any pending offline changes on top of server data

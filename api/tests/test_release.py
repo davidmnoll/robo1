@@ -135,9 +135,9 @@ class ReleaseChecks(unittest.IsolatedAsyncioTestCase):
     async def test_only_station_editors_can_publish_the_table_workflow(self):
         from app.models import StationSeatPlan
         from app.routers.table_routes import TableRooms, create_table_router
-        from app.table_workflow import PublishTable
+        from app.workflow_publication import Preset
         routes = {r.name:r.endpoint for r in create_table_router(gw, TableRooms()).routes}
-        body = PublishTable(entry="PlayTable@1")
+        body = Preset(entry="PlayTable@1")
         async with self.sessions() as db:
             station = await db.get(gw.Lobby, self.lobby.id)
             station.game_style = "remote"

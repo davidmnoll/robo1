@@ -19,9 +19,12 @@ from starlette.concurrency import run_in_threadpool
 
 from app.models import Lobby, LobbyInvite, User, ChatMessage, CarNavigation
 from app.station_options import role_state
-from app.table_workflow import PublishTable, excess_session_seats, publish, station_groups
+from app.table_workflow import resolve_publication, excess_session_seats, publish, station_groups
 from app.models import StationWorkflow, StationOptions, StationVisit
 from app.routers.car_routes import occupants, desktop_host_users, group_state
+
+
+from app.workflow_publication import Preset, WorkflowBundle
 
 
 class Access(BaseModel):
@@ -59,7 +62,8 @@ async def station_car(db, uid, lid):
     if any("workflow_input" in g for g in players) and (not visit or visit.station_id != lid):
         return None
     if players:
-        members = [{"player":"seat-"+g["name"], "name":names[g["occupant"]]+" · "+g["name"], "role":g["name"], "session":g["session"]} for g in players]
+        members = [{"player":"seat-"+g["name"], "name":names[g["occupant"]]+" · "+g["name"], "role":g["name"], "session":g["session"],
+                    **({"workflow_input":g["workflow_input"]} if "workflow_input" in g else {})} for g in players]
     else:
         members = [{"player":f"user-{i}", "name":names[i], **({"role":assigned[i]} if i in assigned else {})} for i in ids]
     return {"id": f"user-{driver}", "visit": visit.visit_id if visit and visit.station_id == lid else None, "members":members}
@@ -192,10 +196,10 @@ def create_table_router(gw, rooms):
     attempts = {}
 
     @router.put("/api/stations/{lid}/workflow")
-    async def publish_workflow(lid: int, body: PublishTable, user=Depends(gw.get_current_user),
+    async def publish_workflow(lid: int, body: WorkflowBundle | Preset, user=Depends(gw.get_current_user),
                                db: AsyncSession = Depends(gw.get_session)):
         station = await gw.settings_lobby(db, lid, user.id)
-        return await publish(db, station, rooms)
+        return await publish(db, station, rooms, resolve_publication(body))
 
     @router.get("/api/stations/{lid}/workflow")
     async def discover_workflow(lid: int, user=Depends(gw.get_current_user),

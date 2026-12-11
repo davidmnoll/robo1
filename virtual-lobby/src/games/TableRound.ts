@@ -7,21 +7,50 @@ import parent from '../../../api/app/workflows/table_parent.json' with {type:'js
 const bundle = {protocol:1,entry:parent.implements, definitions:{
   [parent.implements]:parent,[definition.implements]:definition
 }, contracts:{'PlayTable@1':contracts['PlayTable@1'],'PlayRound@1':contracts['PlayRound@1'],'TakeTurn@1':contracts['TakeTurn@1']}};
-export type Publication = typeof bundle & {digest:string};
+type ParentGraph = typeof parent;
+export type Publication = {
+  protocol:number; entry:string; digest:string;
+  definitions: Record<string, ParentGraph | typeof definition>;
+  contracts: Record<string, Signature>;
+};
 function canonical(value:unknown):string {
   if(Array.isArray(value))return '['+value.map(canonical).join(',')+']';
   if(value && typeof value==='object')return '{'+Object.entries(value).sort(([a],[b])=>a<b?-1:a>b?1:0)
     .map(([k,v])=>JSON.stringify(k)+':'+canonical(v)).join(',')+'}';
   return JSON.stringify(value);
 }
-export async function supportedWorkflow(){
-  const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(canonical(bundle)));
+async function hashBundle(body:unknown){
+  const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(canonical(body)));
   return Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,'0')).join('');
 }
-export function verifyPublication(wire:Publication|null|undefined, supported:string){
+export function supportedWorkflow(){return hashBundle(bundle);}
+
+// This host can run a single invocation of its two-session round. Other
+// capabilities require a host that actually implements their providers.
+export async function acceptOffer(wire:Publication){
+  const {digest,...body}=wire;
+  const graph=wire.definitions[wire.entry] as ParentGraph;
+  const step=parentStep(wire);
+  const inputs=wire.contracts[wire.entry].inputs;
+  const table=inputs.filter(field=>field[1]==='Table');
+  const seats=inputs.filter(field=>field[1]==='Session');
+  if(wire.protocol!==1 || Object.keys(graph.steps).length!==1 ||
+     step.call!==definition.implements || step.provider!=='table_host' ||
+     inputs.some(f=>f.length!==2) || inputs.length!==3 || table.length!==1 || seats.length!==2 ||
+     step.args.table!==table[0][0] || step.args.red!==seats[0][0] || step.args.blue!==seats[1][0] ||
+     !step.on.finished?.return || !step.on.finished.values ||
+     canonical(wire.definitions[definition.implements])!==canonical(definition) ||
+     canonical(wire.contracts[definition.implements])!==canonical(contracts['PlayRound@1']) ||
+     canonical(wire.contracts['TakeTurn@1'])!==canonical(contracts['TakeTurn@1']) ||
+     await hashBundle(body)!==digest)throw Error('This host cannot run the published workflow.');
+  return wire;
+}
+
+export function verifyPublication(wire:Publication|null|undefined, supported:string, offered?:Publication){
   if(!wire)return undefined;
   const {digest,...body}=wire;
-  if(digest!==supported || canonical(body)!==canonical(bundle))throw Error('Unsupported published workflow');
+  if(offered ? canonical(wire)!==canonical(offered) : digest!==supported || canonical(body)!==canonical(bundle))
+    throw Error('Unsupported published workflow');
   return wire;
 }
 
@@ -61,9 +90,7 @@ function parentStep(publication:Publication){
 }
 export function invokeRound(publication:Publication, table:string, first:string, second:string, revision:number){
   const step=parentStep(publication);
-  const inputs={table:{type:'Table',id:table,indices:[]},red:{type:'Session',id:first,indices:[]},blue:{type:'Session',id:second,indices:[]}};
-  const args=select(inputs,step.args);
-  const round=beginRound(args.table.id,args.red.id,args.blue.id);
+  const round=beginRound(table,first,second);
   const child=publication.definitions[step.call] as typeof definition;
   round.pc=child.entry;
   const run:ParentRun={id:table+'/'+revision,digest:publication.digest,child:step.call,status:'waiting'};
@@ -71,10 +98,12 @@ export function invokeRound(publication:Publication, table:string, first:string,
 }
 export function finishParent(publication:Publication, run:ParentRun, round:Round):ParentRun {
   if(run.status!=='waiting' || !round.result || run.digest!==publication.digest || run.child!==parentStep(publication).call)throw Error('Unexpected child result');
-  const branch=parentStep(publication).on.finished;
-  const env={...round.env,...Object.fromEntries(Object.entries(branch.bind).map(([key,ref])=>[ref,round.result![key]]))};
+  const step=parentStep(publication);
+  const branch=step.on.finished;
+  const inputs=Object.fromEntries(Object.entries(step.args).map(([field,name])=>[name,round.env[field]]));
+  const env={...inputs,...Object.fromEntries(Object.entries(branch.bind).map(([key,ref])=>[ref,round.result![key]]))};
   const result=select(env,branch.values);
-  validate(catalog[publication.entry].outcomes[branch.return],result,env);
+  validate(publication.contracts[publication.entry].outcomes[branch.return],result,env);
   return {...run,status:'finished',result};
 }
 function childSteps(publication?:Publication):Record<string,Step>{

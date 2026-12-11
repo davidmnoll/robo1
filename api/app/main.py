@@ -8068,7 +8068,10 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                     if presentation not in ("board", "screen") or not lobby or lobby.is_deleted or lobby.game_style != "remote":
                         error = {"detail": "Choose a remote lobby for desktop hosting."}
                     elif published and not workflow_compatible(published.publication, presentation, message.get("workflows")):
-                        error = {"detail": "This host does not support the published table workflow. Update the desktop app."}
+                        if message.get("request_workflow") is True:
+                            await websocket.send_json({"type":"workflow_offer", "workflow":published.publication})
+                            continue
+                        error = {"detail": "This host does not support the published workflow."}
                     else:
                         error = await table_rooms.attach(lobby_id, websocket, presentation, account_id, message)
                 if error:

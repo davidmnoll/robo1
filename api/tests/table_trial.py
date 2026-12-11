@@ -143,21 +143,26 @@ async def play(root, stack, base, credentials):
     stack.push_async_callback(request, "DELETE", f"/lobbies/{sid}")
     await exercise_host_handoff(stack, request, wsbase, token, sid)
     station_path = f"/stations/{sid}"
-    publication = await request("PUT", station_path+"/workflow", {"entry":"PlayTable@1"})
+    custom = "--custom" in sys.argv
+    artifact = (json.loads((Path(__file__).resolve().parents[2] / "shared/composition/examples/relay-practice.json").read_text())
+                if custom else {"entry":"PlayTable@1"})
+    publication = await request("PUT", station_path+"/workflow", artifact)
+    assert await request("PUT", station_path+"/workflow", publication) == publication
     assert await request("GET", station_path+"/workflow") == publication
-    expected = [("Red","red"), ("Blue","blue")]
+    expected = [("Starter","starter"), ("Finisher","finisher")] if custom else [("Red","red"), ("Blue","blue")]
+    seats = [label for label, _ in expected]
     def bindings(groups):
         return [(g["name"],g["workflow_input"]) for g in groups]
     assert bindings((await request("GET", station_path+"/entry"))["groups"]) == expected
     async def picker():
         stations = (await request("GET", "/lobbies"))["items"]
         return next(s["car_access"] for s in stations if s["id"] == sid)
-    assert (await picker())["open_groups"] == ["Red","Blue"]
+    assert (await picker())["open_groups"] == seats
     await request("POST", f"/car/prepare/{sid}", {})
     assert bindings((await request("GET", "/car"))["layout"]["groups"]) == expected
     devices = []
     connections = []
-    for name in ("Red", "Blue"):
+    for name in seats:
         session = await stack.enter_async_context(websockets.connect(wsbase + "/car/session"))
         await session.send(json.dumps({"type": "authenticate", "token": token}))
         device = json.loads(await session.recv())["id"]
@@ -165,7 +170,7 @@ async def play(root, stack, base, credentials):
         connections.append((session,device))
         await request("PUT", "/car/devices", {"device_id": device, "capabilities": []})
         await request("PUT", f"/car/seats/{sid}", {"device_id": device, "seat": name, "acknowledge": True})
-        assert (await picker())["open_groups"] == (["Blue"] if name=="Red" else [])
+        assert (await picker())["open_groups"] == (seats[1:] if name==seats[0] else [])
     assert (await picker())["allowed"]
     async def maintain_claims():
         while True:
@@ -249,7 +254,7 @@ async def play(root, stack, base, credentials):
             assert event["type"] != "studio_ready"
     stop_host = await start_host(replace=True)
     snap = await red_frame("snapshot", revision-1)
-    assert "Blue’s turn" in next(n["text"] for n in snap["nodes"] if n["id"] == "status")
+    assert seats[1]+"’s turn" in next(n["text"] for n in snap["nodes"] if n["id"] == "status")
     # A different transport reclaims the same authenticated car session and seat.
     _, blue_frame, blue = await client(devices[1])
     snap = await blue_frame("snapshot")
@@ -272,9 +277,12 @@ async def play(root, stack, base, credentials):
     completed = await saved()
     parent = completed["parent"]
     assert parent["status"] == "finished" and parent["digest"] == publication["digest"]
-    assert parent["result"] == completed["round"]["result"]
+    if custom:
+        assert parent["result"] == {"finish": completed["round"]["result"]["second"]}
+    else:
+        assert parent["result"] == completed["round"]["result"]
     assert [list(seat["scores"]) for seat in completed["game"]["seats"]] == [["Chance"],["Chance"]]
-    first, second = (parent["result"][k]["indices"] for k in ("first","second"))
+    first, second = (completed["round"]["result"][k]["indices"] for k in ("first","second"))
     assert first[0] == second[0] and first[1] != second[1]
     revision += 2
     red("roll",revision)

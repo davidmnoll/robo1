@@ -1,0 +1,54 @@
+import json
+import unittest
+from pathlib import Path
+
+from fastapi import HTTPException
+
+from app.table_workflow import PUBLICATION, resolve_publication, session_inputs
+from app.workflow_publication import WorkflowBundle
+
+
+class PublicationTests(unittest.TestCase):
+    def setUp(self):
+        example = Path(__file__).resolve().parents[2] / "shared/composition/examples/relay-practice.json"
+        self.bundle = json.loads(example.read_text())
+        self.parent = self.bundle["definitions"][self.bundle["entry"]]
+        self.step = self.parent["steps"]["practice"]
+
+    def resolve(self):
+        return resolve_publication(WorkflowBundle.model_validate(self.bundle))
+
+    def assert_rejected(self):
+        with self.assertRaises(HTTPException) as error:
+            self.resolve()
+        self.assertEqual(error.exception.status_code, 422)
+
+    def test_old_and_uploaded_bundles_round_trip(self):
+        self.assertEqual(resolve_publication(WorkflowBundle.model_validate(PUBLICATION)), PUBLICATION)
+        result = self.resolve()
+        self.assertEqual(session_inputs(result), ["starter","finisher"])
+        self.assertEqual(resolve_publication(WorkflowBundle.model_validate(result)), result)
+
+    def test_reject_changed_digest(self):
+        self.bundle["digest"] = "0" * 64
+        self.assert_rejected()
+
+    def test_reject_unresolved_provider_contract(self):
+        del self.bundle["contracts"]["TakeTurn@1"]
+        self.assert_rejected()
+
+    def test_reject_recursive_definition(self):
+        self.step["call"] = self.bundle["entry"]
+        self.assert_rejected()
+
+    def test_reject_changed_builtin_child(self):
+        self.bundle["definitions"]["PlayRound@1"]["entry"] = "blue_turn"
+        self.assert_rejected()
+
+    def test_reject_wrong_result_session(self):
+        self.step["on"]["finished"]["values"]["finish"] = "opening"
+        self.assert_rejected()
+
+    def test_reject_unsupported_shared_seat_layout(self):
+        self.parent["distinct"] = []
+        self.assert_rejected()

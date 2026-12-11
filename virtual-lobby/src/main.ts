@@ -17,7 +17,7 @@ import {invoke,isTauri} from './NativeRuntime';
 import {by, origin, setupAccount, login, openHost, keyStore, mode} from './DesktopAccount';
 import {setupScreen} from './ScreenStudio';
 import {setupRos} from './RosStudio';
-import {supportedWorkflow, verifyPublication} from './games/TableRound';
+import {acceptOffer, supportedWorkflow, verifyPublication, type Publication} from './games/TableRound';
 import {TableHost} from './games/TableHost';
 import { Editor2D, ElementChangeCallback } from './editor/Editor2D';
 import { Scene3D } from './renderer/Scene3D';
@@ -406,18 +406,28 @@ async function connectStudio(key:string,account:ReturnType<typeof login>){
   const supported=mode()==='dom'?await supportedWorkflow():'';
   const ws=openHost(key,account);studioSocket=ws;
   return new Promise<void>((resolve,reject)=>{
-    const registration={type:'register_studio',presentation:mode()==='screen'?'screen':'board',workflows:supported?[supported]:[]};
+    let offered:Publication|undefined;
+    const registration={request_workflow:mode()==='dom',type:'register_studio',presentation:mode()==='screen'?'screen':'board',workflows:supported?[supported]:[]};
     ws.onopen=()=>registerHost(ws,registration);
-    ws.onmessage=event=>{
+    ws.onmessage=async event=>{
       if(studioSocket!==ws)return;
       const msg=JSON.parse(event.data);
+      if(msg.type==='workflow_offer'){
+        try {
+          offered=await acceptOffer(msg.workflow);
+          registration.request_workflow=false;
+          registration.workflows=[offered.digest];
+          if(ws.readyState===WebSocket.OPEN)registerHost(ws,registration);
+        }catch(error){reject(error);ws.close();}
+        return;
+      }
       if(msg.type==='studio_retire'){retireHosting();return;}
       if(msg.type==='studio_error' && confirmReplacement(ws,msg.replace_host,registration))return;
       if(msg.type==='studio_error'){reject(Error(msg.detail));ws.close();return;}
       if(msg.type==='studio_ready'){
         if(mode()==='dom'){
           try{
-          const publication=verifyPublication(msg.workflow,supported);
+          const publication=verifyPublication(msg.workflow,supported,offered);
           table=new TableHost('yahtzee-v1:'+origin+':'+msg.lobby_id,m=>ws.send(JSON.stringify(m)),(text,tiles,absent)=>{
             const skip=by('table-skip');skip.hidden=!absent;
             if(absent){skip.textContent='Skip '+absent.name+' until they return';skip.onclick=()=>table?.skipAbsent(absent.id);}

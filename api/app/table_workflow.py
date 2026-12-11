@@ -1,12 +1,12 @@
-"""Immutable station publication of the first supported desktop workflow bundle."""
-import hashlib
+"""Station workflow publication, discovery, and car seat resolution."""
 import json
 from pathlib import Path
 
 from fastapi import HTTPException
-from pydantic import BaseModel
-from typing import Literal
+from app.workflow_publication import Preset, pin, validate_publication
+from app.driver_seat import DRIVE
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from app.models import StationWorkflow, StationSeatPlan
 
@@ -16,12 +16,14 @@ bundle = {"protocol": 1, "entry": graphs[0]["implements"],
           "definitions": {g["implements"]: g for g in graphs}}
 catalog = json.loads((folder / "contracts.json").read_text())
 bundle["contracts"] = {name:catalog[name] for name in (*bundle["definitions"], "TakeTurn@1")}
-PUBLICATION = {**bundle, "digest": hashlib.sha256(json.dumps(bundle, sort_keys=True,
-                separators=(",", ":")).encode()).hexdigest()}
+PUBLICATION = pin(bundle)
 
 
-class PublishTable(BaseModel):
-    entry: Literal["PlayTable@1"]
+def resolve_publication(body):
+    if isinstance(body, Preset):
+        return PUBLICATION
+    return validate_publication(body, {**catalog, **DRIVE["contracts"]},
+                                {**bundle["definitions"], **DRIVE["definitions"]})
 
 
 def compatible(publication, presentation, supported):
@@ -31,9 +33,8 @@ def compatible(publication, presentation, supported):
 
 def session_inputs(publication):
     entry = publication["entry"]
-    distinct = {name for pair in publication["definitions"][entry]["distinct"] for name in pair}
     return [name for name, kind, *_ in publication["contracts"][entry]["inputs"]
-            if kind == "Session" and name in distinct]
+            if kind == "Session"]
 
 
 def resolve_groups(configured, publication):
@@ -77,21 +78,33 @@ async def station_group_map(db, ids):
     return plans
 
 
-async def publish(db, station, rooms):
+async def publish(db, station, rooms, publication=PUBLICATION):
     async with rooms.registration(station.id):
         row = await db.get(StationWorkflow, station.id)
         if row:
+            if row.publication["digest"] != publication["digest"]:
+                raise HTTPException(409, "This station already pins a different workflow.")
             return row.publication
         if station.robot_preset:
             raise HTTPException(409, "This robot station uses the Drive workflow.")
         if station.game_style != "remote" or station.id in rooms.leases or any(p.lid == station.id for p in rooms.peers.values()):
             raise HTTPException(409, "Stop hosting this remote station before publishing.")
         plan = await db.get(StationSeatPlan, station.id)
-        resolved = resolve_groups(plan.groups if plan else [], PUBLICATION)
+        resolved = resolve_groups(plan.groups if plan else [], publication)
         if excess_session_seats(resolved):
-            raise HTTPException(409, "This workflow supports two separate sessions. Review the existing seats before publishing.")
+            raise HTTPException(409, "Review the extra session seats before publishing this workflow.")
         if len(resolved) > 16:
             raise HTTPException(409, "The workflow seats would exceed the station limit of 16 groups.")
-        db.add(StationWorkflow(station_id=station.id, publication=PUBLICATION))
-        await db.commit()
-        return PUBLICATION
+        db.add(StationWorkflow(station_id=station.id, publication=publication))
+        sid = station.id
+        try:
+            await db.commit()
+        except IntegrityError:
+            await db.rollback()
+            winner = await db.get(StationWorkflow, sid)
+            if not winner:
+                raise
+            if winner.publication["digest"] != publication["digest"]:
+                raise HTTPException(409, "This station already pins a different workflow.")
+            return winner.publication
+        return publication

@@ -35,6 +35,7 @@ def check(program, contracts):
         state = pc, tuple(sorted(env.items()))
         if state in visited:
             continue
+        require(len(visited) < 1024, "Definition exceeds the validation state limit")
         visited.add(state)
         step = program["steps"][pc]
         callee = contracts[step["call"]]
