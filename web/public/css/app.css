@@ -1288,3 +1288,8 @@ input, textarea, select {
 .guide-pad button { touch-action:none; }
 
 .hud-minimap[hidden] { display: none; }
+
+#phone-guide [hidden], #rider-task-panel[hidden] { display: none; }
+#host-task-feed article, #rider-task-feed article { margin-block: .75rem; overflow-wrap: anywhere; }
+#rider-task-feed form { display: flex; flex-wrap: wrap; gap: .5rem; }
+#rider-task-feed input { flex: 1; min-width: 0; }

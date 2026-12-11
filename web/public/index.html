@@ -116,6 +116,7 @@
             </a>
           </div>
           <div class="home-actions">
+            <button id="home-host-station" type="button">Host a station</button>
             <button id="home-new-lobby-btn" class="secondary" type="button">+ New Station</button>
             <a href="#search" id="home-browse-all-link" class="hint">Browse all stations</a>
           </div>
@@ -534,7 +535,7 @@
               <label for="member-account">Account email or username</label>
               <input id="member-account" required>
               <label for="member-role">Role</label>
-              <select id="member-role"><option value="viewer">Viewer</option><option value="pilot">Pilot</option><option value="editor">Editor</option></select>
+              <select id="member-role"><option value="viewer">Viewer</option><option value="pilot">Pilot</option><option value="editor">Editor</option><option value="host">Host</option></select>
               <button type="submit">Assign role</button>
             </form>
             <div id="member-list"></div><p id="member-message" role="status"></p>
@@ -746,8 +747,16 @@
       </section>
     </main>
 
+    <dialog id="host-picker">
+      <h2>Host a station</h2>
+      <label>Station <select id="host-station-choice"></select></label>
+      <p id="host-picker-status" role="status"></p>
+      <button id="host-with-camera" type="button">Share camera &amp; receive tasks</button>
+      <button id="host-with-tasks" type="button">Receive tasks only</button>
+      <button id="host-picker-close" class="ghost" type="button">Cancel</button>
+    </dialog>
     <dialog id="phone-guide">
-      <h2>Guided camera</h2><p id="guide-status" role="status"></p>
+      <h2 id="host-station-title">Guided camera</h2><p id="guide-status" role="status"></p>
       <video id="guide-preview" muted autoplay playsinline></video>
       <p id="guide-cue" aria-live="polite">Stand by</p>
       <label>Receive cues from <select id="guide-pilot"><option value="">Nobody</option></select></label>
@@ -760,6 +769,7 @@
           <button id="guide-observe" type="button">Confirm heading</button>
           <button id="guide-blocked" type="button">Link blocked here</button><button id="guide-pause" type="button">Pause task</button>
         </div><p id="guide-progress" role="status"></p></details>
+      <section id="host-task-feed" aria-label="Station tasks"></section>
       <button id="guide-end" type="button">Stop sharing</button>
     </dialog>
     <dialog id="table-room">
@@ -768,7 +778,7 @@
       <p id="table-status" role="status"></p>
       <form id="table-join" hidden><label>Your name<input id="table-guest-name" required maxlength="40" autocomplete="nickname"></label>
         <label id="table-guest-password-label" hidden>Station password<input id="table-guest-password" type="password" autocomplete="current-password"></label><button>Join station</button></form>
-      <div id="table-play" hidden><div id="table-board"></div><footer><button id="table-mic" type="button" aria-pressed="false">Mic off</button>
+      <div id="table-play" hidden><div id="table-board"></div><details id="rider-task-panel" hidden><summary>Tasks</summary><div id="rider-task-feed"></div></details><footer><button id="table-mic" type="button" aria-pressed="false">Mic off</button>
         <button id="table-rejoin" type="button" class="ghost">Reconnect</button><details><summary>Station chat</summary>
           <div id="table-chat-log" role="log"></div><form id="table-chat-form"><input id="table-chat-input" aria-label="Chat message" maxlength="1000" placeholder="Message the station"><button>Send</button></form>
         </details></footer><audio id="table-audio" autoplay></audio></div>
@@ -1827,10 +1837,10 @@
           }
         }
 
-        let tableRoom, cars, desktopHost, websites;
+        let tableRoom, cars, desktopHost, websites, browserHost;
         modulesReady.then(() => {
           websites=window.installWebsites({request:(path,opts)=>authFetch(apiBase()+path,opts),token:()=>state.authToken});websites.signin();
-          window.installPhoneGuide({api:apiBase,editing:editingLobby,token:()=>state.authToken,wsBase:resolveWsBaseUrl,ice:fetchIceServers});
+          browserHost=window.installPhoneGuide({request:path=>authFetch(apiBase()+path),api:apiBase,editing:editingLobby,token:()=>state.authToken,wsBase:resolveWsBaseUrl,ice:fetchIceServers});
           desktopHost=window.installDesktopHost({editing:editingLobby,token:()=>state.authToken});
           desktopHost.update();
           if (gatedMobile) {
@@ -2110,6 +2120,12 @@
               });
             }
             actions.appendChild(enterBtn);
+            if (lobby.can_host) {
+              const host = document.createElement('button');
+              host.type = 'button'; host.textContent = 'Host';
+              host.onclick = () => browserHost.choose(lobby);
+              actions.append(host);
+            }
             if ((options.offline || lobby.car_access?.allowed===false) && lobby.car_access?.can_manage) {
               const edit=document.createElement('button');edit.type='button';edit.className='secondary';edit.textContent='Edit station';
               edit.onclick=()=>openManageLobby(lobby.id);actions.append(edit);

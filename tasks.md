@@ -24,6 +24,8 @@
 
 ## Lobby permissions
 
+- [x] Allow owners to grant a Host role for a remote station. Let a browser host receive text goals with optional camera sharing and collect rider agreement on assignment and completion.
+
 - [x] Move capability configuration and billing settings into Edit Lobby and require owner or assigned editor permission on the API. Keep role assignment and Stripe payout access owner-only.
 - [x] Add per-capability audiences for joiners, viewers, and pilots. Verify with five separate Chrome accounts that an editor can publish and save rates, that changing the audience updates open lobby windows, and that revoking an editor removes access.
 

@@ -4,6 +4,9 @@ import hashlib
 import json
 import secrets
 import time
+from dataclasses import dataclass
+from uuid import UUID
+from app import language_tasks
 from collections import deque
 from types import SimpleNamespace
 from typing import Literal
@@ -38,6 +41,7 @@ class Guest(BaseModel):
 
 
 class Offer(BaseModel):
+    task_session: UUID | None = None
     device_id: str | None = Field(None, max_length=64)
     sdp: str = Field(min_length=1, max_length=100000)
 
@@ -90,11 +94,22 @@ async def table_player(db, car, uid, lid, device_id):
     return None
 
 
+@dataclass(frozen=True)
+class HostSeat:
+    car_id: str
+    session: str
+    capabilities: tuple[str, ...]
+
+    def describe(self):
+        return {"role":"host", "car":self.car_id, "session":self.session, "capabilities":self.capabilities}
+
+
 class TableRooms:
     def __init__(self):
         self._locks = WeakValueDictionary()
         self.leases = {}
         self.hosts = {}
+        self.host_seats = {}
         self.presentations = {}
         self.peers = {}
         self.mixers = {}
@@ -117,7 +132,8 @@ class TableRooms:
                         peer.attached = True
                         if first:
                             await host.send_json({"type":"car_attach", "car":peer.car})
-                    self.send(peer, {"type":"presentation", "view":self.presentations.get(peer.lid,"board")})
+                    self.send(peer, {"type":"presentation", "view":self.presentations.get(peer.lid,"board"),
+                                     "capabilities":self.host_seats[peer.lid].capabilities})
                 if not peer.attached:
                     return
                 await host.send_json(dict(type="table_event", peer=peer.key, player=peer.player, car=peer.car,
@@ -154,7 +170,8 @@ class TableRooms:
                                            retiring=False, cooperative=registration.get("host_protocol") == 1)
         return None
 
-    def activate(self, lid, ws, presentation, account):
+    def activate(self, lid, ws, presentation, account, seat):
+        self.host_seats[lid] = seat
         self.hosts[lid] = ws
         if account is not None:
             desktop_host_users[lid] = account
@@ -170,6 +187,7 @@ class TableRooms:
     def detach(self, lid, ws):
         if self.hosts.get(lid) is ws:
             del self.hosts[lid]
+            self.host_seats.pop(lid, None)
             desktop_host_users.pop(lid,None)
             self.presentations.pop(lid,None)
             for peer in self.peers.values():
@@ -339,6 +357,8 @@ def create_table_router(gw, rooms):
         key = secrets.token_urlsafe(12)
         peer = SimpleNamespace(pc=pc, key=key, lid=lid, guest=guest, account=account, player=player, name=name,
                                car=car, attached=False, spatial={}, dom=lobby.game_style=="remote", channel=None, tasks=[], expiry=None)
+        peer.voter = language_tasks.voter_id(account if account is not None else player,
+                                            car.get("visit"), body.task_session or key)
         rooms.peers[key] = peer
         mixer = rooms.mixers.get(lid)
         if mixer is None:
@@ -385,7 +405,10 @@ def create_table_router(gw, rooms):
                 if not guest and not await refresh_car():
                     await rooms.close(peer)
                     return
-                if kind == "sync":
+                if kind == language_tasks.CAPABILITY:
+                    async with gw.AsyncSessionLocal() as session:
+                        await language_tasks.exchange(session, rooms, lid, msg, peer=peer)
+                elif kind == "sync":
                     if lid in rooms.hosts:
                         await rooms.host_event(peer, "sync")
                     elif peer.dom:

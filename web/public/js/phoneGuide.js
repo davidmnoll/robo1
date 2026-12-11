@@ -1,3 +1,4 @@
+import {taskFeed,languageTask} from './languageTasks.js';
 import {floorSample} from './floorView.js';
 import {waypointClient} from './waypoints.js';
 // A guide's input is a suggestion to the person holding the camera.
@@ -8,7 +9,7 @@ export function guidance(axes,camera){
     .filter(Boolean).join(' · ') || 'Stand by';
 }
 
-export function installPhoneGuide({api,editing,token,wsBase,ice}){
+export function installPhoneGuide({api,request,editing,token,wsBase,ice}){
   const by=id=>document.getElementById(id);
   const modal=by('phone-guide'), preview=by('guide-preview'), pilot=by('guide-pilot'), cue=by('guide-cue'), status=by('guide-status');
   let active=null;
@@ -101,14 +102,40 @@ export function installPhoneGuide({api,editing,token,wsBase,ice}){
   modal.addEventListener('close',()=>{if(!modal.open)stop(false);});
   by('guide-end').onclick=()=>stop();
   window.addEventListener('pagehide',()=>stop());
-  document.addEventListener('visibilitychange',()=>{if(document.hidden && active)stop();});
-  by('start-phone-guide').onclick=async()=>{
-    const station=editing(), auth=token();
-    if(active || !station?.can_edit_settings || !auth)return;
-    const room=active={ticks:new Map(), serial:0,client:waypointClient(api(),auth,station.id)};
+  document.addEventListener('visibilitychange',()=>{if(document.hidden && active?.camera)stop();});
+  const picker=by('host-picker'), choice=by('host-station-choice');
+  let stations=[], generation=0;
+  async function choose(station) {
+    const version=++generation;
+    picker.showModal();choice.replaceChildren();stations=[];
+    by('host-picker-status').textContent='';by('host-with-camera').disabled=by('host-with-tasks').disabled=true;
+    try {
+      if(station) stations=[station];
+      else {
+        const r=await request('/stations/hostable');
+        if(!r.ok)throw Error('Could not load stations.');
+        const result=await r.json();
+        if(version!==generation || !picker.open)return;
+        stations=result;
+      }
+      choice.replaceChildren(...stations.map(s=>new Option(s.name,s.id)));
+      if(!stations.length) by('host-picker-status').textContent='Create a remote station or ask its owner for the Host role.';
+      by('host-with-camera').disabled=by('host-with-tasks').disabled=!stations.length;
+    } catch(error){by('host-picker-status').textContent=error.message;}
+  }
+  by('home-host-station').onclick=()=>choose();
+  by('host-picker-close').onclick=()=>picker.close();
+  for(const [id,camera] of [['host-with-camera',true],['host-with-tasks',false]])by(id).onclick=()=>{
+    const station=stations.find(s=>s.id===Number(choice.value));picker.close();start(station,camera);
+  };
+  by('start-phone-guide').onclick=()=>start(editing(),true);
+  async function start(station,camera){
+    const auth=token();
+    if(active || !station || !auth)return;
+    const room=active={camera,ticks:new Map(), serial:0,client:waypointClient(api(),auth,station.id)};
     room.sensors=new AbortController();
     const orientation=window.DeviceOrientationEvent;
-    if(orientation){
+    if(camera && orientation){
       const listen=()=>window.addEventListener('deviceorientation',event=>{
         if(!Number.isFinite(event.beta)||!Number.isFinite(event.gamma))return;
         room.floorFacing=Math.cos(event.beta*Math.PI/180)*Math.cos(event.gamma*Math.PI/180)>.96;
@@ -118,28 +145,33 @@ export function installPhoneGuide({api,editing,token,wsBase,ice}){
       else listen();
     }
     by('guide-walk').open=false;by('guide-localize').hidden=true;tasks.replaceChildren();progress.textContent='';
-    modal.showModal();by('guide-end').textContent='Stop sharing';
-    status.textContent='Opening rear camera…';
+    for(const el of [preview,cue,pilot.closest('label'),by('guide-walk')])el.hidden=!camera;
+    by('host-station-title').textContent=station.name;
+    const renderTasks=taskFeed(by('host-task-feed'),msg=>send(room,msg),true);
+    modal.showModal();by('guide-end').textContent='Stop hosting';
+    status.textContent=camera?'Opening camera…':'Connecting…';
     try{
-      if(!navigator.mediaDevices?.getUserMedia)throw Error('Open Robo1 over HTTPS to share your camera.');
-      const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:960},height:{ideal:540}},audio:false});
-      if(active!==room){stream.getTracks().forEach(t=>t.stop());return;}
+      if(camera && !navigator.mediaDevices?.getUserMedia)throw Error('Open Robo1 over HTTPS to share your camera.');
+      const stream=camera?await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:960},height:{ideal:540}},audio:false}):null;
+      if(active!==room){stream?.getTracks().forEach(t=>t.stop());return;}
       room.stream=preview.srcObject=stream;
-      const track=stream.getVideoTracks()[0];
-      track.onended=()=>fail(room,Error('Camera disconnected.'));
-      const servers=await ice();if(active!==room)return;
+      const track=stream?.getVideoTracks()[0];
+      if(track)track.onended=()=>fail(room,Error('Camera disconnected.'));
+      const servers=camera?await ice():[];if(active!==room)return;
       const ws=room.ws=new WebSocket(wsBase()+'/internal/ws/lobbies?desktop=1');
       ws.onopen=()=>{
         send(room,{lobby:station.id,token:auth});
-        send(room,{type:'register_studio',presentation:'guide',host_protocol:1});
+        send(room,{type:'join_station',role:'host',capabilities:camera?[languageTask,'video/produce','guidance/receive']:[languageTask],host_protocol:1});
       };
-      ws.onclose=()=>fail(room,Error('Station disconnected. Camera stopped.'));
+      ws.onclose=()=>fail(room,Error('Disconnected from the station.'));
       ws.onmessage=async({data})=>{
         if(active!==room)return;
         try{
           const m=JSON.parse(data);
           if(m.type==='studio_error'||m.type==='studio_retire')throw Error(m.detail || 'Hosting moved to another device.');
+          if(m.type===languageTask)renderTasks(m);
           if(m.type==='studio_ready'){
+            if(!camera){status.textContent='Hosting tasks.';return;}
             status.textContent='Camera shared with station viewers.';
             send(room,{type:'station_feed',available:true});
             room.timer=setInterval(()=>{
@@ -218,6 +250,7 @@ export function installPhoneGuide({api,editing,token,wsBase,ice}){
         }catch(error){if(active===room && error.name!=='InvalidStateError')fail(room,error);}
       };
     }catch(error){fail(room,error);}
-  };
+  }
+  return {choose};
 }
 if(typeof window!=='undefined')window.installPhoneGuide=installPhoneGuide;

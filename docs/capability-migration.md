@@ -35,3 +35,17 @@ A signed-in station editor can select **Take over hosting** when another updated
 3. **A second host and protocol.** Run the table fixture on the desktop host, including two live sessions on one account. Publish a composition and invoke it as a child capability from another definition. Exercise incompatible versions and a host downgrade.
 4. **Migrate each inventory row.** Keep legacy messages as adapters until usage, conformance results and stored-data upgrades establish parity. Switch the authoritative dispatcher per station and version. On rollback, drain or reconcile active runs before returning authority to the earlier dispatcher.
 5. **Retire old paths.** Require tests for discovery, authorization, invocation, cancellation, accounting and client UX across every supported entry point. Remove obsolete handlers only after they have no independent side effects or callers that still need them. Keep platform or hardware acceptance explicitly open wherever it has not been exercised.
+
+### Joining as the station host
+
+A remote station owner assigns **Host** in the station member editor. Owners and editors can also host. The grant belongs to the account at that station. The occupied seat belongs to a connected session and identifies its current car at join time. Disconnecting releases the seat. A delegated host can operate a station and receive tasks. Station settings and billing still require editor or owner access.
+
+A browser connects to `/api/internal/ws/lobbies?desktop=1`, authenticates with the existing `{lobby, token}` message, then sends:
+
+```json
+{"type":"join_station","role":"host","capabilities":["task/human_language"]}
+```
+
+The `studio_ready` response includes the seat's role, car, session and capabilities. Camera hosts also offer `video/produce` and optionally `guidance/receive`. Existing desktop registrations use the same seat lease. A station key identifies a machine host.
+
+Riders use the ordered WebRTC table channel. The host receives task events on its authenticated socket. Both send frames of type `task/human_language`. Send `sync` to read the feed, or `propose` from a rider with a UUID and a description. Each connected rider session at proposal time gets one vote. The proposer approves automatically. The host can send `assert` on an assigned task. Every original voter must then approve completion. One rejection reopens the assigned task. Send the task ID and its last observed revision with every vote, assertion or withdrawal. A disconnected voter can return during the same car visit, or the host or proposer can withdraw the task.

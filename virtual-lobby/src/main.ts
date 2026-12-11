@@ -1,3 +1,4 @@
+import {languageTask, taskFeed} from '../../web/public/js/languageTasks.js';
 /**
  * Virtual Lobby - Main Entry Point
  *
@@ -367,6 +368,7 @@ function frame(peer:string,frame:Record<string,unknown>){
 const screen=setupScreen(frame);
 const ros=setupRos(()=>{for(const id of viewers)frame(id,ros.frame());});
 function stopHosting(){
+  by('studio-tasks').hidden=true;
   const socket=studioSocket;studioSocket=undefined;socket?.close();table?.dispose();table=undefined;viewers.clear();screen.clear();
   stopAllStreams();apiClient?.disconnect();apiClient=null;
   by('table-skip').hidden=true;by('table-reset').hidden=true;by('table-status').textContent='Connect a Yahtzee station to host a game.';
@@ -407,7 +409,8 @@ async function connectStudio(key:string,account:ReturnType<typeof login>){
   const ws=openHost(key,account);studioSocket=ws;
   return new Promise<void>((resolve,reject)=>{
     let offered:Publication|undefined;
-    const registration={request_workflow:mode()==='dom',type:'register_studio',presentation:mode()==='screen'?'screen':'board',workflows:supported?[supported]:[]};
+    const renderTasks=taskFeed(by('studio-task-feed'),message=>ws.send(JSON.stringify(message)),true);
+    const registration={capabilities:[languageTask],request_workflow:mode()==='dom',type:'register_studio',presentation:mode()==='screen'?'screen':'board',workflows:supported?[supported]:[]};
     ws.onopen=()=>registerHost(ws,registration);
     ws.onmessage=async event=>{
       if(studioSocket!==ws)return;
@@ -424,7 +427,9 @@ async function connectStudio(key:string,account:ReturnType<typeof login>){
       if(msg.type==='studio_retire'){retireHosting();return;}
       if(msg.type==='studio_error' && confirmReplacement(ws,msg.replace_host,registration))return;
       if(msg.type==='studio_error'){reject(Error(msg.detail));ws.close();return;}
+      if(msg.type===languageTask){renderTasks(msg);return;}
       if(msg.type==='studio_ready'){
+        by('studio-tasks').hidden=!msg.seat?.capabilities?.includes(languageTask);
         if(mode()==='dom'){
           try{
           const publication=verifyPublication(msg.workflow,supported,offered);

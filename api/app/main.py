@@ -2286,7 +2286,7 @@ ALL_SERVICE_ROLES = ("joiner", "viewer", "pilot")
 
 class LobbyMemberIn(BaseModel):
     email: IdentifierStr
-    role: Literal["viewer", "pilot", "editor"]
+    role: Literal["viewer", "pilot", "editor", "host"]
 
 
 class LobbyServicePublishIn(BaseModel):
@@ -2322,6 +2322,7 @@ class LobbyOut(BaseModel):
     game_style: str
     game_listeners: list[str]
     robot_preset: bool = False
+    can_host: bool = False
     car_access: Optional[dict] = None
     is_deleted: bool
     is_owner: bool
@@ -2577,10 +2578,11 @@ def _lobby_matches_text(lobby_out: LobbyOut, needle: str) -> bool:
     return needle in " ".join(haystack_parts).lower()
 
 
+@app.get("/api/stations/hostable")
 @app.get("/api/desktop/lobbies")
 async def desktop_lobbies(current_user: User = Depends(get_current_user), session: AsyncSession = Depends(get_session)):
     editable = select(LobbyMembership.lobby_id).where(
-        LobbyMembership.user_id == current_user.id, LobbyMembership.role == "editor")
+        LobbyMembership.user_id == current_user.id, LobbyMembership.role.in_(("editor","host")))
     rows = await session.execute(select(Lobby.id, Lobby.name, Lobby.game_style).where(
         Lobby.is_deleted.is_(False), or_(Lobby.owner_id == current_user.id, Lobby.id.in_(editable)),
         Lobby.game_style == "remote").order_by(Lobby.name, Lobby.id))
@@ -2624,10 +2626,11 @@ async def list_lobbies(
     lobbies = result.scalars().all()
     access = await station_access(session, riders, lobbies)
     items = [lobby_to_out(lobby, current_user) for lobby in lobbies]
-    editable_ids = set(await session.scalars(select(LobbyMembership.lobby_id).where(
-        LobbyMembership.user_id == current_user.id, LobbyMembership.role == "editor")))
+    memberships = dict((await session.execute(select(LobbyMembership.lobby_id, LobbyMembership.role).where(
+        LobbyMembership.user_id == current_user.id))).all())
     for item in items:
-        item.car_access = {**access[item.id],"can_manage":item.is_owner or item.id in editable_ids}
+        item.can_host = item.game_style == "remote" and (item.is_owner or memberships.get(item.id) in ("host","editor"))
+        item.car_access = {**access[item.id],"can_manage":item.is_owner or memberships.get(item.id) == "editor"}
 
     # Batch-compute live bot availability & effective rate metadata for search cards
     now_utc = datetime.utcnow()
@@ -2871,7 +2874,7 @@ def lobby_visibility(user_id: int, riders=None):
     riders = riders or [user_id]
     hosted = [((LobbyMembership.lobby_id==sid) & (LobbyMembership.user_id==uid))
               for sid,uid in desktop_host_users.items() if uid in riders]
-    editor_stations = select(LobbyMembership.lobby_id).where(LobbyMembership.role=="editor",or_(*hosted)) if hosted else None
+    editor_stations = select(LobbyMembership.lobby_id).where(LobbyMembership.role.in_(("editor","host")),or_(*hosted)) if hosted else None
     return or_(Lobby.is_public.is_(True), Lobby.owner_id.in_(riders), Lobby.id.in_(editor_stations) if hosted else False,
                Lobby.id.in_(select(LobbyMembership.lobby_id).where(LobbyMembership.user_id == user_id)))
 
@@ -2988,6 +2991,7 @@ async def get_lobby_detail(
     detail.car_access = (await station_access(session,riders,[lobby]))[lobby.id]
     role = await lobby_role(session, lobby, current_user.id)
     detail.can_edit_settings = role in ("owner", "editor")
+    detail.can_host = lobby.game_style == "remote" and role in ("owner", "editor", "host")
     page = await session.get(StationBookingPage, lobby_id)
     if page and (detail.can_edit_settings or (lobby.is_public and page.settings.get("enabled"))):
         detail.booking_page = page.settings
@@ -3206,7 +3210,8 @@ async def list_lobby_capabilities_endpoint(
     if management:
         await require_settings_editor(session, lobby, current_user.id)
     services = await role_services(session, lobby_id, await lobby_role(session, lobby, current_user.id), management=management)
-    return {"lobby_id": lobby_id, "services": services}
+    seat = table_rooms.host_seats.get(lobby_id)
+    return {"lobby_id": lobby_id, "services": services, "host_capabilities": seat.capabilities if seat else []}
 
 
 async def store_lobby_service(session, lobby, sid, fields, audience):
@@ -5571,7 +5576,8 @@ app.include_router(station_sso_router(sys.modules[__name__]))
 app.include_router(car_router(sys.modules[__name__]))
 from app.routers import navigation_routes
 app.include_router(navigation_routes.walking_router(sys.modules[__name__]))
-from app.routers.table_routes import TableRooms, create_table_router
+from app import language_tasks
+from app.routers.table_routes import HostSeat, TableRooms, create_table_router
 table_rooms = TableRooms()
 app.include_router(create_table_router(sys.modules[__name__], table_rooms))
 from app.routers.public_bookings import booking_router, migrate_guest_bookings
@@ -7927,6 +7933,7 @@ async def watch_station_feed(websocket: WebSocket, lobby_id: int):
 async def robot_command_bridge(websocket: WebSocket) -> None:
     api_key = websocket.query_params.get("api_key") or websocket.headers.get("x-api-key", "")
     account_id = None
+    host_only = False
     if websocket.query_params.get("desktop") == "1":
         await websocket.accept()
         try:
@@ -7934,7 +7941,11 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
             lobby_id = int(auth["lobby"])
             async with AsyncSessionLocal() as session:
                 account = await get_current_user("Bearer " + auth["token"], session)
-                lobby = await settings_lobby(session, lobby_id, account.id)
+                lobby = await session.get(Lobby, lobby_id)
+                role = await lobby_role(session, lobby, account.id) if lobby and not lobby.is_deleted else None
+                if role not in ("owner","editor","host"):
+                    raise ValueError("Host permission required")
+                host_only = role == "host"
                 if lobby.game_style != "remote":
                     raise ValueError("Lobby type changed")
                 account_id = account.id
@@ -7961,7 +7972,7 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
     logger.info("Command websocket connected from %s:%s (lobby_id=%s)", ws_client_ip, peer[1], lobby_id)
     # Mark lobby as online and register bridge websocket for lobby-scoped events
     robot_preset = lobby.robot_preset
-    host_conn_id = f"host:{id(websocket)}"
+    host_conn_id = "host:" + secrets.token_urlsafe(18)
 
     async def _send_host_cap(wire: str) -> None:
         try:
@@ -7992,7 +8003,7 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
             async with AsyncSessionLocal() as session:
                 current = await session.get(Lobby, lobby_id)
                 if (_time.time() >= expires or not current or current.is_deleted or current.game_style != "remote" or
-                        await lobby_role(session, current, account_id) not in ("owner", "editor")):
+                        await lobby_role(session, current, account_id) not in (("owner","editor","host") if host_only else ("owner","editor"))):
                     await websocket.close(code=1008)
                     return
     monitor = asyncio.create_task(monitor_editor()) if account_id is not None else None
@@ -8001,11 +8012,23 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
     floor_map = None
     floor_owner = None
     floor_sample_at = -10.0
-    announced_maps = {}
+    announced_capabilities = {}
 
-    def announce_room_map(capability, transport, **settings):
+    async def occupy_host_seat(presentation, capabilities):
+        if account_id is None:
+            car = f"station-{lobby_id}"
+        else:
+            async with AsyncSessionLocal() as session:
+                driver, _ = await occupants(session, account_id)
+            car = f"user-{driver}"
+        seat = HostSeat(car, host_conn_id, tuple(sorted(capabilities)))
+        table_rooms.activate(lobby_id, websocket, presentation, account_id, seat)
+        capability_broker.attach_role(lobby_id, "host", car, host_conn_id, fulfills=list(seat.capabilities))
+        return seat
+
+    def announce_host_capability(capability, transport, **settings):
         value = {"transport":transport, **settings}
-        if announced_maps.get(capability) == value:
+        if announced_capabilities.get(capability) == value:
             return
         path = lobby_cap_path(lobby_id, capability)
         manifest = {"mode":"PERSISTENT","key":"CONST","readOnly":True}
@@ -8013,7 +8036,7 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
             manifest["requires"] = [lobby_cap_path(lobby_id,"navigation/map")]
         capability_broker.emit_proof(path, {"manifest":manifest, "value":value},
                                      owner_conn=host_conn_id)
-        announced_maps[capability] = value
+        announced_capabilities[capability] = value
 
     used_walking = False
     camera_challenge = None
@@ -8024,7 +8047,28 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
         while True:
             message = await websocket.receive_json()
             msg_type = message.get("type")
+            if msg_type == "join_station":
+                offered = message.get("capabilities")
+                if (message.get("role") != "host" or not isinstance(offered, list) or not offered
+                        or not all(isinstance(cap, str) and cap in (
+                            language_tasks.CAPABILITY, "video/produce", "guidance/receive") for cap in offered)
+                        or ("guidance/receive" in offered and "video/produce" not in offered)):
+                    await websocket.send_json({"type": "studio_error", "detail": "Unsupported host role or capabilities."})
+                    continue
+                msg_type = "register_studio"
+                message["declared_host_capabilities"] = offered
+                message["presentation"] = "guide" if "video/produce" in offered else "tasks"
             registration = msg_type in ("register_studio", "register_virtual_host")
+            if host_only and not desktop_mode and (msg_type != "register_studio" or message.get("replace_host")):
+                await websocket.send_json({"type":"studio_error","detail":"This seat only grants hosting."})
+                continue
+            if desktop_mode == "tasks" and msg_type != language_tasks.CAPABILITY:
+                continue
+            if msg_type == language_tasks.CAPABILITY:
+                if desktop_mode and table_rooms.hosts.get(lobby_id) is websocket:
+                    async with AsyncSessionLocal() as session:
+                        await language_tasks.exchange(session, table_rooms, lobby_id, message, host=websocket)
+                continue
             if desktop_mode:
                 if desktop_mode != "editor" and table_rooms.hosts.get(lobby_id) is not websocket:
                     continue
@@ -8077,9 +8121,9 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                     continue
                 observation = {**floor_map.snapshot(), "minimap_requested":True, "waypoint_inputs":["camera","map"]}
                 if observation["position"] is not None:
-                    announce_room_map("navigation/map","floor_view")
-                    announce_room_map("ui/minimap","floor_view",requested=True)
-                    announce_room_map("navigation/waypoint","floor_view",inputs=["camera","map"])
+                    announce_host_capability("navigation/map","floor_view")
+                    announce_host_capability("ui/minimap","floor_view",requested=True)
+                    announce_host_capability("navigation/waypoint","floor_view",inputs=["camera","map"])
                 table_rooms.send(recipient, {"type":"floor_view", **observation})
                 await websocket.send_json({"type":"floor_cue", "peer":recipient.key,
                                            "request":message.get("request"), "cue":observation["cue"]})
@@ -8203,10 +8247,14 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                     async with AsyncSessionLocal() as session:
                         lobby = await session.get(Lobby, lobby_id)
                         published = await session.get(StationWorkflow, lobby_id)
-                    if presentation not in ("board", "screen", "guide") or not lobby or lobby.is_deleted or lobby.game_style != "remote":
+                        if account_id is not None and (not lobby or await lobby_role(session, lobby, account_id)
+                                not in ("owner", "editor", "host")):
+                            await websocket.close(code=1008)
+                            return
+                    if presentation not in ("board", "screen", "guide", "tasks") or not lobby or lobby.is_deleted or lobby.game_style != "remote":
                         error = {"detail": "Choose a remote lobby for desktop hosting."}
                     elif presentation == "guide" and (account_id is None or lobby_id in station_feeds):
-                        error = {"detail":"Guided camera needs a signed-in station editor and a free station feed."}
+                        error = {"detail":"Guided camera needs host permission and a free station feed."}
                     elif published and not workflow_compatible(published.publication, presentation, message.get("workflows")):
                         if message.get("request_workflow") is True:
                             await websocket.send_json({"type":"workflow_offer", "workflow":published.publication})
@@ -8219,9 +8267,20 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                 else:
                     desktop_mode = presentation
                     await mark_online()
-                    await websocket.send_json({"type": "studio_ready", "lobby_id": lobby_id,
+                    capabilities = {"guide":{"video/produce","guidance/receive"}, "board":{"dom/render"},
+                                    "screen":{"screen/share"}, "tasks":set()}[presentation]
+                    offered = message.get("capabilities")
+                    if (isinstance(offered, list) and language_tasks.CAPABILITY in offered) or presentation == "tasks":
+                        capabilities.add(language_tasks.CAPABILITY)
+                    if message.get("type") == "join_station":
+                        capabilities = set(message["declared_host_capabilities"])
+                    seat = await occupy_host_seat(presentation, capabilities)
+                    await websocket.send_json({"type": "studio_ready", "lobby_id": lobby_id, "seat":seat.describe(),
                                                "workflow": published.publication if published else None})
-                    table_rooms.activate(lobby_id, websocket, presentation, account_id)
+                    if language_tasks.CAPABILITY in capabilities:
+                        announce_host_capability(language_tasks.CAPABILITY, "table", evidence="host_assertion_and_unanimous_confirmation")
+                        async with AsyncSessionLocal() as session:
+                            await language_tasks.exchange(session, table_rooms, lobby_id, {"action":"sync"}, host=websocket)
                     for participant in list(table_rooms.peers.values()):
                         if participant.lid == lobby_id and participant.channel:
                             await table_rooms.host_event(participant, "sync")
@@ -8239,7 +8298,7 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                         continue
                     if frame["type"] == "ui/minimap" and type(frame.get("requested")) is not bool:
                         continue
-                    announce_room_map(frame["type"], "table")
+                    announce_host_capability(frame["type"], "table")
                 for recipient in list(table_rooms.peers.values()):
                     if recipient.lid != lobby_id or not recipient.attached:
                         continue
@@ -8322,7 +8381,7 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
                         await websocket.send_json({"type": "start_stream", "robot": vp.namespace})
                 await websocket.send_json({"type":"registered_virtual_host" if render_video else "registered_virtual_editor", "lobby_id":lobby_id})
                 if render_video:
-                    table_rooms.activate(lobby_id, websocket, "map", account_id)
+                    await occupy_host_seat("map", {"sim/host","video/produce"})
                     for participant in list(table_rooms.peers.values()):
                         if participant.lid == lobby_id and participant.channel:
                             await table_rooms.host_event(participant, "sync")
@@ -8330,6 +8389,9 @@ async def robot_command_bridge(websocket: WebSocket) -> None:
             elif msg_type == "attach_role":
                 # Generic role attachment (supports multi-agent obligation fulfillment, e.g. binaural_bot)
                 role_name = str(message.get("role") or "bot")
+                if role_name == "host":
+                    await websocket.send_json({"type": "studio_error", "detail": "Join the station to occupy its host seat."})
+                    continue
                 instance = str(message.get("instance") or host_conn_id)
                 fulfills = list(message.get("fulfills") or [])
                 capability_broker.attach_role(lobby_id, role_name, instance, host_conn_id, fulfills=fulfills)

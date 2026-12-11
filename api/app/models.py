@@ -580,3 +580,16 @@ class WalkingTask(Base):
     closed_links = Column(JSON, nullable=False, default=list)
     connection = Column(String(40), index=True)
     lease_until = Column(DateTime)
+
+
+class LanguageTask(Base):
+    __tablename__ = "station_language_tasks"
+    id = Column(String(36), primary_key=True)
+    station_id = Column(Integer, ForeignKey("lobbies.id"), nullable=False, index=True)
+    description = Column(Text, nullable=False)
+    creator = Column(String(64), nullable=False)
+    voters = Column(JSON, nullable=False)
+    approvals = Column(JSON, nullable=False)
+    phase = Column(String(16), nullable=False)
+    revision = Column(Integer, nullable=False)
+    created = Column(DateTime, nullable=False, default=datetime.utcnow)
