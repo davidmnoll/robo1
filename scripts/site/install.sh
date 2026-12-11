@@ -16,6 +16,9 @@ install -m 644 "$2/index.html" "$root/index.html.next"
 mv -f "$root/index.html.next" "$root/index.html"
 # Reuse the API site's ACME contact so Caddy can register with its fallback issuer.
 tls_contact=$(awk '$1 == "tls" && NF == 2 && $2 ~ /@/ { print "tls " $2; exit }' /etc/caddy/Caddyfile)
+if [[ "$domain" == dev.robo1.app && -s /var/lib/caddy/dev-public-ca.caddy ]]; then
+  tls_contact='import /data/dev-public-ca.caddy'
+fi
 cat >/var/lib/caddy/robo1-dashboard.caddy <<CADDY
 $domain {
     $tls_contact

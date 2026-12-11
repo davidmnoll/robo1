@@ -1,0 +1,6 @@
+# Boot the last healthy deployment; a new VM has no release marker yet.
+API_IMAGE=gcr.io/${project_id}/robot-gateway:dev-latest
+if [[ -s /etc/robot-gateway/active-image ]]; then
+  API_IMAGE=$(cat /etc/robot-gateway/active-image)
+fi
+/usr/local/bin/deploy_api.sh "$API_IMAGE"
