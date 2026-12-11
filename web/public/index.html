@@ -2074,9 +2074,10 @@
             if (!resp.ok) throw new Error(await resp.text());
             const data = await resp.json();
             if(data.car_access?.allowed===false){state.currentLobby=null;showView('lobbies');return;}
+            const keepTeleop = state.currentLobby?.id === data.id && state.activeRobot && state.lobbyTab === 'teleop';
             state.currentLobby = data;
             showView('detail');
-            setLobbyTab('lobby');
+            setLobbyTab(keepTeleop ? 'teleop' : 'lobby');
             renderLobbyDetail();
             // Subscribe to lobby-scoped capabilities (e.g. lobby:<id>/player/spawn)
             subscribeLobbyCaps(lobbyId);
