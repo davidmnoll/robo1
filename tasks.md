@@ -54,6 +54,7 @@
 - [x] Preserve and restore the dev Caddy certificate and ACME account across VM replacement. Verified a trusted HTTPS handshake from an isolated Caddy instance using the Secret Manager backup.
 - [x] Run the Drive preset through the shared workflow interpreter. Verified atomic motion and camera grants, immediate camera handoff, simulator REST velocity, input expiry and reconnect on the deployed dev image. Verified the controls in two Chrome sessions.
 - [x] Transfer desktop hosting only after the previous window releases the station. Verified a live Yahtzee handoff, Map Studio and screen host replacement, rejection of stale edits and takeover requests, concurrent hosting at another station, and the desktop confirmation UI against dev.
+- [x] Publish finite remote workflow bundles from the station editor, validate and pin their definitions, and negotiate a compatible host. Verified RelayPractice through the public dev editor, two authenticated seats, restart and cancellation.
 - [ ] Migrate and retire each remaining entry point using the [migration inventory](docs/capability-migration.md).
 
 ## Car layouts and station sessions
@@ -109,6 +110,8 @@
 - [x] Connect the release CLI to the deployed dev gateway over TLS and verify both the initial and next device reading reach a browser rider.
 
 ## Mobile store beta
+
+- [x] Brand the web, desktop, iOS and Android clients as Robo1. Verified macOS bundles, mobile and store beta builds, and the dev web rollout.
 
 - [x] Build the first ARM64 Android release bundle locally for `app.robo1.app`, sign it with the dedicated Robo1 upload key, validate the bundle and signature, and configure GitHub Actions with the same key.
 - [ ] Upload version code 1000 to the Robo1 internal testing track and verify Play Console accepts it.
