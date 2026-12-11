@@ -51,7 +51,7 @@
 - [x] Publish PlayTable@1 on dev, run its pinned PlayRound@1 child with two authenticated sessions, resume after host restart, reject a downgraded host and an unclaimed session, and restore cancellation.
 - [x] Derive table seats from the pinned publication for the station picker, car editor, gateway and host. Verify custom names and existing claims survive publication and two Chrome sessions can fill a new station without manual seat configuration.
 - [x] Deploy dev API images on the existing VM and check public readiness after dashboard installation. Verified Terraform planned no VM change, the running and boot images matched, and the Google certificate serial survived the release.
-- [ ] Preserve and restore Caddy certificate and ACME account storage across deliberate dev VM replacement.
+- [x] Preserve and restore the dev Caddy certificate and ACME account across VM replacement. Verified a trusted HTTPS handshake from an isolated Caddy instance using the Secret Manager backup.
 - [ ] Migrate and retire each remaining entry point using the [migration inventory](docs/capability-migration.md).
 
 ## Car layouts and station sessions
