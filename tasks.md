@@ -48,6 +48,7 @@
 - [x] Specify the dependent product and sum fragment, invocation lifecycle, session binding and migration gates. Exercise offline inspection and two-session table definitions against the same reference interpreter, including use of a composed provider as a child.
 - [x] Run inspection through the dev broker with a recording provider, durable checkpoints, provider deduplication, restart reconciliation and cancellation acknowledgement.
 - [x] Run the game composition on the desktop host and verify two live sessions, reconnect and saved-game compatibility.
+- [x] Publish PlayTable@1 on dev, run its pinned PlayRound@1 child with two authenticated sessions, resume after host restart, reject a downgraded host and an unclaimed session, and restore cancellation.
 - [ ] Migrate and retire each remaining entry point using the [migration inventory](docs/capability-migration.md).
 
 ## Car layouts and station sessions
@@ -148,6 +149,7 @@
 
 - [x] Stream the Webots ceiling camera through the station-level `video/feed` capability. Two Chrome sessions decoded 640×512 video on dev from one on-demand ROS subscription. Leaving one session kept the other playing, and leaving both released the subscription.
 - [x] Publish the fixed Webots ceiling camera on `/camera/image_raw`. Verify timestamped 640×512 images of the apartment and both TurtleBots from the dev ROS bridge.
+- [ ] Implement **Move to here** as a spatial navigation goal. Resolve the marked camera point to a waypoint in a stable map frame. Plan around obstructions and replan if the path changes. Stop within the configured arrival tolerance and report arrival only after stopping. Verify in simulation that the robot reaches a marked point behind an obstacle, retains the same target when the camera turns, and stops with a blocked outcome when no safe route exists.
 - [x] Verify capability-driven camera waypoints and Shift sprint on dev. In Webots Apartment, Chrome received 320×240 video, right-click drove at 0.14 m/s, W cruised at 0.143 m/s, Shift+W reached 0.22 m/s, and Space stopped the robot. Alt+W, emulated left-stick press and touch dispatched waypoint commands.
 - [x] Run Webots Apartment as a private dev station, verify browser camera and wheel control, and share its Linux GUI locally through authenticated macOS Screen Sharing.
 - [x] Document a repeatable camera-based cruise and turn calibration trial in `sim/README.md`.
