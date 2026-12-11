@@ -37,7 +37,7 @@ export async function acceptOffer(wire:Publication){
   if(wire.protocol!==1 || Object.keys(graph.steps).length!==1 ||
      step.call!==definition.implements || step.provider!=='table_host' ||
      inputs.some(f=>f.length!==2) || inputs.length!==3 || table.length!==1 || seats.length!==2 ||
-     step.args.table!==table[0][0] || step.args.red!==seats[0][0] || step.args.blue!==seats[1][0] ||
+     step.args.table!==table[0][0] || step.args.red===step.args.blue || !seats.every(([name])=>name===step.args.red || name===step.args.blue) ||
      !step.on.finished?.return || !step.on.finished.values ||
      canonical(wire.definitions[definition.implements])!==canonical(definition) ||
      canonical(wire.contracts[definition.implements])!==canonical(contracts['PlayRound@1']) ||
@@ -87,6 +87,10 @@ export type ParentRun = {id:string; digest:string; child:string; status:'waiting
 function parentStep(publication:Publication){
   const graph=publication.definitions[publication.entry] as typeof parent;
   return graph.steps[graph.entry as keyof typeof graph.steps];
+}
+export function roundSeatInputs(publication:Publication){
+  const {red,blue}=parentStep(publication).args;
+  return [red,blue];
 }
 export function invokeRound(publication:Publication, table:string, first:string, second:string, revision:number){
   const step=parentStep(publication);

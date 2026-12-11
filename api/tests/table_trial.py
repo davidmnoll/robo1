@@ -146,10 +146,23 @@ async def play(root, stack, base, credentials):
     custom = "--custom" in sys.argv
     artifact = (json.loads((Path(__file__).resolve().parents[2] / "shared/composition/examples/relay-practice.json").read_text())
                 if custom else {"entry":"PlayTable@1"})
+    # Put the second player first in the declaration and gateway roster. The
+    # child invocation still binds its first turn to the named starter input.
+    reversed_inputs = custom and "--reverse-inputs" in sys.argv
+    if reversed_inputs:
+        old = artifact["entry"]
+        name = artifact["entry"] = "RelayPractice@2"
+        graph = artifact["definitions"][name] = artifact["definitions"].pop(old)
+        graph["implements"] = name
+        artifact["contracts"][name] = artifact["contracts"].pop(old)
+        inputs = artifact["contracts"][artifact["entry"]]["inputs"]
+        inputs[1], inputs[2] = inputs[2], inputs[1]
     publication = await request("PUT", station_path+"/workflow", artifact)
     assert await request("PUT", station_path+"/workflow", publication) == publication
     assert await request("GET", station_path+"/workflow") == publication
     expected = [("Starter","starter"), ("Finisher","finisher")] if custom else [("Red","red"), ("Blue","blue")]
+    if reversed_inputs:
+        expected.reverse()
     seats = [label for label, _ in expected]
     def bindings(groups):
         return [(g["name"],g["workflow_input"]) for g in groups]
@@ -172,6 +185,9 @@ async def play(root, stack, base, credentials):
         await request("PUT", f"/car/seats/{sid}", {"device_id": device, "seat": name, "acknowledge": True})
         assert (await picker())["open_groups"] == (seats[1:] if name==seats[0] else [])
     assert (await picker())["allowed"]
+    if reversed_inputs:
+        devices.reverse()  # From here on, use turn order instead of declaration order.
+        seats.reverse()
     async def maintain_claims():
         while True:
             await asyncio.sleep(25)

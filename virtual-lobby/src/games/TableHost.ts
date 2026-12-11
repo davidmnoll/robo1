@@ -1,12 +1,36 @@
 import {act, categories, newGame, render, skipSeat, type Tile, type Game} from './Yahtzee.ts';
 
-import {beginRound, expectedSession, recordMove, invokeRound, finishParent, type Publication, type ParentRun, type Round} from './TableRound.ts';
+import {beginRound, roundSeatInputs, expectedSession, recordMove, invokeRound, finishParent, type Publication, type ParentRun, type Round} from './TableRound.ts';
 
-type Rider = {player:string; name:string; session?:string};
-type Car = {id:string; visit?:string; members:Rider[]};
+type Rider = {player:string; name:string; session?:string; workflow_input?:string};
+type Car = {id:string; visit?:string; members:Rider[]; workflow_sessions?:Record<string,string>};
 type View = {player:string; car:string; previous:Tile[]; revision:number};
 type Saved = {version:2; parent?:ParentRun; round?:Round; game:Game; order:string[]; results:Record<string,Game>};
 const reconnectMs=30_000;
+
+function publishedRiders(publication:Publication,car:Car){
+  const members=car.members;
+  if(!car.visit || members.length!==2 || !members.every(m=>m.session) ||
+     members[0].session===members[1].session || members[0].player===members[1].player)return;
+  const fields=publication.contracts[publication.entry].inputs.filter(([,type])=>type==='Session');
+  const ordered:Rider[]=[];
+  for(const input of roundSeatInputs(publication)){
+    let rider:Rider|undefined;
+    const bindings=car.workflow_sessions;
+    if(bindings){
+      rider=members.find(m=>m.session===bindings[input]);
+      if(rider?.workflow_input && rider.workflow_input!==input)return;
+    }else if(members.some(m=>m.workflow_input)){
+      rider=members.find(m=>m.workflow_input===input);
+    }else{
+      // Early gateways sent seats in the declaration order without their input names.
+      rider=members[fields.findIndex(([name])=>name===input)];
+    }
+    if(!rider || ordered.includes(rider))return;
+    ordered.push(rider);
+  }
+  return ordered;
+}
 
 export class TableHost {
   private game=newGame();
@@ -85,6 +109,16 @@ export class TableHost {
     const peer=String(msg.peer),player=String(msg.player);
     const attached=msg.car as Car ?? {id:player,members:[{player,name:String(msg.name)}]};
     const car={...attached,id:attached.visit || attached.id};
+    const view=this.views.get(peer);
+    if(msg.event==='leave'){
+      if(view){this.views.delete(peer);this.waitForReconnect(view.car);this.updateStatus();}
+      return;
+    }
+    if(this.publication){
+      const riders=publishedRiders(this.publication,car);
+      if(!riders || !riders.some(m=>m.player===player))return;
+      car.members=riders;
+    }
     // Adopt scorecards saved by earlier hosts under the original car identifier.
     if(msg.event==='sync' && attached.visit && this.order.includes(attached.id)){
       this.clearGrace(attached.id);
@@ -95,13 +129,6 @@ export class TableHost {
       this.results.delete(attached.id);
       this.clearGrace(attached.id);
     }
-    const view=this.views.get(peer);
-    if(msg.event==='leave'){
-      if(view){this.views.delete(peer);this.waitForReconnect(view.car);this.updateStatus();}
-      return;
-    }
-    if(this.publication && (!attached.visit || car.members.length!==2 || !car.members.every(m=>m.session)
-        || car.members[0].session===car.members[1].session || !car.members.some(m=>m.player===player)))return;
     if(msg.event==='sync'){
       this.clearGrace(car.id);
       this.views.set(peer,{player,car:car.id,previous:[],revision:-1});
@@ -142,7 +169,10 @@ export class TableHost {
         this.changed();
         return;
       }
-      if(round && !round.result && (!sessions.includes(round.env.red.id) || !sessions.includes(round.env.blue.id))){
+      const bindingsChanged=this.publication
+        ? round?.env.red.id!==car.members[0].session || round?.env.blue.id!==car.members[1].session
+        : round && (!sessions.includes(round.env.red.id) || !sessions.includes(round.env.blue.id));
+      if(round && !round.result && bindingsChanged){
         // A replacement may take over the seat but cannot supply evidence for its predecessor.
         if(this.publication && parent?.status==='waiting'){
           this.parent={...parent,status:'cancelled'};
@@ -155,6 +185,7 @@ export class TableHost {
       const other=sessions[1-current];
       if((!round || round.result) && bothPlaying && session && other){
         if(this.publication){
+          if(session!==car.members[0].session || other!==car.members[1].session)return;
           const invoked=invokeRound(this.publication,car.id,session,other,this.game.revision);
           round=invoked.round;parent=invoked.run;
         }else round=beginRound(car.id,session,other);

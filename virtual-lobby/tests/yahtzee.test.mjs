@@ -113,3 +113,33 @@ test('a version 2 scorecard resumes mid-turn with signed-in session bindings',as
   assert.deepEqual(round.result.second.indices,['visit','session-Blue']);
   assert.notEqual(round.result.first.id,round.result.second.id);
 });
+
+test('published table binds named seats and rejects contradictory or duplicate assignments',async t=>{
+  const {TableHost}=await import('../src/games/TableHost.ts');
+  const {readFileSync}=await import('node:fs');
+  const publication=JSON.parse(readFileSync(new URL('../../shared/composition/examples/relay-practice.json',import.meta.url)));
+  let saved;
+  const original=Object.getOwnPropertyDescriptor(globalThis,'localStorage');
+  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{
+    getItem:()=>null,setItem:(_,value)=>{saved=JSON.parse(value);}
+  }});
+  t.after(()=>{if(original)Object.defineProperty(globalThis,'localStorage',original);else delete globalThis.localStorage;});
+  const host=new TableHost('trial',()=>{},()=>{},publication);
+  t.after(()=>host.dispose());
+  const members=[
+    {player:'B',name:'Blue',session:'b',workflow_input:'finisher'},
+    {player:'A',name:'Red',session:'a',workflow_input:'starter'}];
+  const car={id:'car',visit:'visit',members};
+  function deliver(assignments,event='sync',action){
+    host.event({peer:'second',player:'B',name:'Blue',event,action,revision:saved?.game.revision,
+      car:{...car,workflow_sessions:assignments}});
+  }
+  for(const invalid of [{starter:'b',finisher:'a'},{starter:'a',finisher:'a'},{starter:'a'}]){
+    deliver(invalid);
+    assert.equal(saved,undefined);
+  }
+  const valid={starter:'a',finisher:'b'};
+  deliver(valid);
+  deliver(valid,'action','sit');
+  assert.deepEqual(saved.game.seats.map(s=>s.id),['A','B']);
+});
