@@ -53,6 +53,7 @@
 - [x] Deploy dev API images on the existing VM and check public readiness after dashboard installation. Verified Terraform planned no VM change, the running and boot images matched, and the Google certificate serial survived the release.
 - [x] Preserve and restore the dev Caddy certificate and ACME account across VM replacement. Verified a trusted HTTPS handshake from an isolated Caddy instance using the Secret Manager backup.
 - [x] Run the Drive preset through the shared workflow interpreter. Verified atomic motion and camera grants, immediate camera handoff, simulator REST velocity, input expiry and reconnect on the deployed dev image. Verified the controls in two Chrome sessions.
+- [x] Transfer desktop hosting only after the previous window releases the station. Verified a live Yahtzee handoff, Map Studio and screen host replacement, rejection of stale edits and takeover requests, concurrent hosting at another station, and the desktop confirmation UI against dev.
 - [ ] Migrate and retire each remaining entry point using the [migration inventory](docs/capability-migration.md).
 
 ## Car layouts and station sessions
