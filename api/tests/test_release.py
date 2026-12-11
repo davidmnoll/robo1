@@ -180,6 +180,37 @@ class ReleaseChecks(unittest.IsolatedAsyncioTestCase):
             self.assertFalse((await station_access(db,[uid],[self.lobby]))[sid]["allowed"])
             self.assertIsNone(await station_car(db,uid,sid))
 
+    async def test_publishing_preserves_existing_car_admission_and_seat_claims(self):
+        from app.models import CarSessionClaim
+        from app.routers.car_routes import car_router, DeviceInput, Requirements, SeatGroup, SessionChoice, station_access, live_sessions
+        from app.routers.table_routes import TableRooms
+        from app.table_workflow import publish, station_groups
+        routes = {r.path:r.endpoint for r in car_router(gw).routes}
+        sid, uid = self.lobby.id, self.owner.id
+        self.enterContext(patch.dict(live_sessions,{(uid,"pad"):True}))
+        async with self.sessions() as db:
+            station = await db.get(gw.Lobby,sid)
+            station.game_style = "remote"
+            original = [SeatGroup(name="Pilot", capabilities=["gamepad"], distinct_session=True),
+                        SeatGroup(name="Navigator", distinct_session=True), SeatGroup(name="Observer")]
+            edit = routes["/api/stations/{sid}/entry"]
+            await edit(sid,Requirements(requirements=[],groups=original),self.owner,db)
+            await routes["/api/car/prepare/{sid}"](sid,self.owner,db)
+            await routes["/api/car/devices"](DeviceInput(device_id="pad",capabilities=["gamepad"]),self.owner,db)
+            await routes["/api/car/seats/{sid}"](sid,SessionChoice(device_id="pad",seat="Pilot"),self.owner,db)
+            before = await station_access(db,[uid],[station])
+            await publish(db, station, TableRooms())
+            self.assertEqual(before,await station_access(db,[uid],[station]))
+            self.assertEqual(before[sid]["open_groups"],["Navigator"])
+            effective = await station_groups(db,sid)
+            self.assertEqual([g.get("workflow_input") for g in effective],["red","blue",None])
+            self.assertEqual(effective[0]["capabilities"],["gamepad"])
+            await edit(sid, Requirements(requirements=[],groups=original+[SeatGroup(name="Camera")]),self.owner,db)
+            with self.assertRaises(HTTPException) as denied:
+                await edit(sid,Requirements(requirements=[],groups=[]),self.owner,db)
+            self.assertEqual(denied.exception.status_code,422)
+            self.assertIsNotNone(await db.get(CarSessionClaim,(uid,sid,"Pilot")))
+
     async def test_car_votes_replace_and_require_every_rider(self):
         from app.models import CarPassenger, CarNavigation, CarProposal
         from app.routers.car_routes import car_router, Navigation

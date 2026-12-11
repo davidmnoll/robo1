@@ -150,6 +150,7 @@ export function installCars({request,token,go,search,refreshStations,editing,wsB
   el('car-leave').onclick=()=>act('/car/leave');
   el('friend-form').onsubmit=async e=>{e.preventDefault();const input=el('friend-name');await act('/friends','POST',{username:input.value.trim()});if(!info.textContent)input.value='';};
   const rules=el('station-rules');
+  let workflowSeats=false;
   const choices=ruleNames.map(key=>{
     const label=document.createElement('label'),box=document.createElement('input');
     box.type='checkbox';box.value=key;label.append(box,document.createTextNode(' '+key));rules.querySelector('fieldset').append(label);return box;
@@ -159,11 +160,13 @@ export function installCars({request,token,go,search,refreshStations,editing,wsB
     const name=document.createElement('input');name.placeholder='Seat name';name.setAttribute('aria-label','Seat name');name.maxLength=48;name.value=group.name;name.required=true;row.append(name);
     const check=(key,label,checked)=>{
       const box=document.createElement('input');box.type='checkbox';box.value=key;box.checked=checked;
+      if(key==='distinct' && workflowSeats)box.disabled=true;
       const wrapper=document.createElement('label');wrapper.append(box,document.createTextNode(' '+label));row.append(wrapper);
     };
     Object.entries(capNames).forEach(([key,label])=>check(key,label,group.capabilities.includes(key)));
     check('distinct','Requires a separate session',group.distinct_session);
-    row.append(button('Remove seat',()=>row.remove()));el('seat-group-list').append(row);
+    if(!group.workflow_input)row.append(button('Remove seat',()=>row.remove()));
+    el('seat-group-list').append(row);
   }
   el('add-seat-group').onclick=()=>groupRow();
   function readGroups(){
@@ -175,7 +178,8 @@ export function installCars({request,token,go,search,refreshStations,editing,wsB
     rules.hidden=true;rules.dataset.sid='';if(!station?.id)return;
     const data=await api('/stations/'+station.id+'/entry');
     if(editing()?.id!==station.id)return;
-    el('seat-group-list').replaceChildren();(data.groups||[]).forEach(groupRow);
+    workflowSeats=data.groups.some(group=>group.workflow_input);
+    el('seat-group-list').replaceChildren();data.groups.forEach(groupRow);
     choices.forEach(box=>box.checked=data.requirements.includes(box.value));
     el('station-play-roles').value=(data.roles||[]).join('\n');
     rules.dataset.sid=station.id;rules.hidden=false;el('rule-status').textContent='';

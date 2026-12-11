@@ -15,7 +15,8 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import select, text
 
-from app.models import BillingSession, Lobby, LobbyBillingConfig, StationBookingPage, StationEntryRule, StationOptions, StationSeatPlan
+from app.models import BillingSession, Lobby, LobbyBillingConfig, StationBookingPage, StationEntryRule, StationOptions
+from app.table_workflow import station_groups
 from app.station_options import web_url
 
 
@@ -108,8 +109,8 @@ def booking_router(gw):
     async def check_guest_entry(db, lid):
         rule = await db.get(StationEntryRule, lid)
         options = await db.get(StationOptions, lid)
-        plan = await db.get(StationSeatPlan,lid)
-        if (rule and rule.requirements) or (options and options.roles) or (plan and plan.groups):
+        groups = await station_groups(db,lid)
+        if (rule and rule.requirements) or (options and options.roles) or groups:
             raise HTTPException(409, "This station requires an eligible car.")
 
 

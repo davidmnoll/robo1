@@ -8479,13 +8479,13 @@ async def notify_streaming_stopped(robot_namespace: str, user_email: str) -> Non
 
 
 async def station_control_roles(db, station, user, device):
-    from app.models import StationSeatPlan
+    from app.table_workflow import station_groups
     from app.routers.car_routes import group_state
-    plan = await db.get(StationSeatPlan,station)
-    if not plan or not any(g["distinct_session"] for g in plan.groups):
+    required = await station_groups(db,station)
+    if not any(g["distinct_session"] for g in required):
         return {"driver","camera"}
     driver, ids = await occupants(db,user)
-    groups = await group_state(db,driver,ids,station,plan.groups,device)
+    groups = await group_state(db,driver,ids,station,required,device)
     allowed = set()
     for role,cap in (("driver","driver"),("camera","camera_control")):
         matches = [g for g in groups if g["distinct_session"] and cap in g["capabilities"]]

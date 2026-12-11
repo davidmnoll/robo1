@@ -1,5 +1,6 @@
 """Social cars coordinate station selection without delegating account permissions."""
-from app.models import StationSeatPlan, CarSessionClaim, CarLayout, StationOptions, StationVisit
+from app.models import StationWorkflow, StationSeatPlan, CarSessionClaim, CarLayout, StationOptions, StationVisit
+from app.table_workflow import excess_session_seats, resolve_groups, station_groups, station_group_map
 from app.station_options import new_visit, role_state
 import asyncio
 from hashlib import sha256
@@ -127,7 +128,7 @@ async def station_access(db, ids, stations):
                                   .where(StationEntryRule.station_id.in_(station_ids)))).all())
     seats = dict((await db.execute(select(StationOptions.station_id,StationOptions.roles)
                       .where(StationOptions.station_id.in_(station_ids)))).all())
-    plans = dict((await db.execute(select(StationSeatPlan.station_id, StationSeatPlan.groups).where(StationSeatPlan.station_id.in_(station_ids)))).all())
+    plans = await station_group_map(db, station_ids)
     devices = set()
     if any(rules.values()) or plans:
         reports = await db.scalars(select(DeviceReport.capabilities).where(DeviceReport.user_id.in_(ids),
@@ -142,7 +143,12 @@ async def station_access(db, ids, stations):
         private = not station.is_public and not sponsored and "joiner" in member_roles
         missing = sorted(set(rules.get(station.id, [])) - member_roles - devices)
         short = len(seats.get(station.id,[]) or [])-len(ids)
-        groups = await group_state(db, ids[0], ids, station.id, plans[station.id]) if plans.get(station.id) and not private else []
+        plan = plans.get(station.id, [])
+        if not private and excess_session_seats(plan):
+            result[station.id] = {"allowed":False, "open_groups":[], "missing_devices":[],
+                                  "reason":"An editor needs to update this station’s session seats."}
+            continue
+        groups = await group_state(db, ids[0], ids, station.id, plan) if plan and not private else []
         unmet = [g["name"] for g in groups if (not g["occupant"] if g["distinct_session"] else not g["available"])]
         result[station.id] = {"allowed": not (private or missing or unmet or short>0 or station.is_deleted),
                               "open_groups":unmet,
@@ -200,9 +206,9 @@ async def describe_layout(db, driver, ids, station_id, device_id=None):
         rule = await db.get(StationEntryRule, target)
         required = set(rule.requirements if rule else []) & DEVICE
         if access["allowed"] or access["missing_devices"] or access["open_groups"]:
-            plan = await db.get(StationSeatPlan, target)
-            if plan:
-                groups = await group_state(db, driver, ids, target, plan.groups, device_id)
+            required_groups = await station_groups(db, target)
+            if required_groups:
+                groups = await group_state(db, driver, ids, target, required_groups, device_id)
             needed = set(access["missing_devices"])
             if layout and layout.preparing_station == target:
                 needed.update(set(layout.device_seats or []) & required)
@@ -285,8 +291,7 @@ def car_router(gw):
         visit = await db.get(StationVisit,driver)
         if not (layout and layout.preparing_station==sid or visit and visit.station_id==sid):
             raise HTTPException(409,"Choose the station first")
-        plan = await db.get(StationSeatPlan,sid)
-        groups = plan.groups if plan else []
+        groups = await station_groups(db,sid)
         group = next((g for g in groups if g["name"]==body.seat and g["distinct_session"]),None)
         if not group:
             raise HTTPException(422,"Unknown session seat")
@@ -503,8 +508,7 @@ def car_router(gw):
         await gw.settings_lobby(db,sid,user.id)
         row=await db.get(StationEntryRule,sid)
         options=await db.get(StationOptions,sid)
-        plan=await db.get(StationSeatPlan,sid)
-        return {"groups":plan.groups if plan else [],"requirements":row.requirements if row else [],"roles":options.roles if options else []}
+        return {"groups":await station_groups(db,sid),"requirements":row.requirements if row else [],"roles":options.roles if options else []}
 
     @router.put("/stations/{sid}/entry")
     async def set_rule(sid:int,body:Requirements,user=Depends(gw.get_current_user),db=Depends(gw.get_session)):
@@ -531,10 +535,20 @@ def car_router(gw):
             groups = [{**g.model_dump(),"name":g.name.strip()} for g in body.groups]
             if any(not g["name"] for g in groups) or len({g["name"].casefold() for g in groups}) != len(groups):
                 raise HTTPException(422,"Use a unique name for each suggested seat")
-            plan = await db.get(StationSeatPlan,sid)
-            if not plan or plan.groups != groups:
+            current = await station_groups(db, sid)
+            required = sum("workflow_input" in group for group in current)
+            if required and sum(group["distinct_session"] for group in groups) != required:
+                raise HTTPException(422, f"The published workflow requires {required} separate session seats.")
+            effective = [{k:v for k,v in group.items() if k != "workflow_input"} for group in current]
+            if effective != groups:
                 await db.merge(StationSeatPlan(station_id=sid,groups=groups))
-                await db.execute(delete(CarSessionClaim).where(CarSessionClaim.station_id==sid))
+                workflow = await db.get(StationWorkflow, sid)
+                revised = resolve_groups(groups, workflow.publication if workflow else None)
+                valid = {g["name"]:g for g in revised if g["distinct_session"]}
+                changed = [g["name"] for g in current if g["distinct_session"] and valid.get(g["name"]) != g]
+                if changed:
+                    await db.execute(delete(CarSessionClaim).where(CarSessionClaim.station_id==sid,
+                                                                  CarSessionClaim.seat.in_(changed)))
         row.requirements=sorted(set(body.requirements))
         await db.commit()
         return {"requirements":row.requirements}

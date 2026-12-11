@@ -18,8 +18,8 @@ from starlette.concurrency import run_in_threadpool
 
 from app.models import Lobby, LobbyInvite, User, ChatMessage, CarNavigation
 from app.station_options import role_state
-from app.table_workflow import PublishTable, publish
-from app.models import StationWorkflow, StationOptions, StationVisit, StationSeatPlan
+from app.table_workflow import PublishTable, excess_session_seats, publish, station_groups
+from app.models import StationWorkflow, StationOptions, StationVisit
 from app.routers.car_routes import occupants, desktop_host_users, group_state
 
 
@@ -48,12 +48,14 @@ async def station_car(db, uid, lid):
     assigned={uid:role for role,uid in state["claims"].items()}
     names = dict((await db.execute(select(User.id, User.email).where(User.id.in_(ids)))).all())
     visit = await db.get(StationVisit, driver)
-    plan = await db.get(StationSeatPlan,lid)
-    groups = await group_state(db,driver,ids,lid,plan.groups,host_sessions=True) if plan else []
+    required = await station_groups(db,lid)
+    groups = await group_state(db,driver,ids,lid,required,host_sessions=True) if required else []
     players = [g for g in groups if g["distinct_session"]]
     if any(not g["occupant"] for g in players) or any(not g["available"] for g in groups):
         return None
-    if await db.get(StationWorkflow,lid) and (len(players) != 2 or not visit or visit.station_id != lid):
+    if excess_session_seats(required):
+        return None
+    if any("workflow_input" in g for g in players) and (not visit or visit.station_id != lid):
         return None
     if players:
         members = [{"player":"seat-"+g["name"], "name":names[g["occupant"]]+" · "+g["name"], "role":g["name"], "session":g["session"]} for g in players]
@@ -66,8 +68,8 @@ async def table_player(db, car, uid, lid, device_id):
     if not any(m["player"].startswith("seat-") for m in car["members"]):
         return f"user-{uid}"
     driver, ids = await occupants(db,uid)
-    plan = await db.get(StationSeatPlan,lid)
-    for g in await group_state(db,driver,ids,lid,plan.groups if plan else [],device_id):
+    required = await station_groups(db,lid)
+    for g in await group_state(db,driver,ids,lid,required,device_id):
         if g["distinct_session"] and g["mine"] and g["occupant"]==uid:
             return "seat-"+g["name"]
     return None
@@ -223,8 +225,8 @@ def create_table_router(gw, rooms):
         invite, lobby = await find_invite(db, code)
         rule = await db.get(gw.StationEntryRule, lobby.id)
         options=await db.get(StationOptions,lobby.id)
-        plan = await db.get(StationSeatPlan,lobby.id)
-        if await db.get(StationWorkflow,lobby.id) or (rule and rule.requirements) or (options and options.roles) or (plan and plan.groups):
+        required = await station_groups(db,lobby.id)
+        if required or (rule and rule.requirements) or (options and options.roles):
             raise HTTPException(403, "Sign in with an eligible car to enter this station.")
         name = body.name.strip()
         if not name:
@@ -266,8 +268,8 @@ def create_table_router(gw, rooms):
                 raise HTTPException(403, "Invitation expired")
             rule = await db.get(gw.StationEntryRule,lid)
             options=await db.get(StationOptions,lid)
-            plan = await db.get(StationSeatPlan,lid)
-            if await db.get(StationWorkflow,lobby.id) or (rule and rule.requirements) or (options and options.roles) or (plan and plan.groups):
+            required = await station_groups(db,lid)
+            if required or (rule and rule.requirements) or (options and options.roles):
                 raise HTTPException(403,"This station requires an eligible car.")
             player, name = claims["player"], claims["name"]
             car = {"id":player, "members":[{"player":player,"name":name}]}
@@ -392,7 +394,7 @@ def create_table_router(gw, rooms):
                             rule = await session.get(gw.StationEntryRule, lid)
                             current_invite = await session.get(LobbyInvite, lid)
                             options=await session.get(StationOptions,lid)
-                            allowed = not (options and options.roles) and current_invite and current_invite.code == claims["invite"] and not (rule and rule.requirements)
+                            allowed = not await station_groups(session,lid) and not (options and options.roles) and current_invite and current_invite.code == claims["invite"] and not (rule and rule.requirements)
                     else:
                         allowed = await refresh_car() and await gw.visible_lobby(lid, account)
                     if not allowed:

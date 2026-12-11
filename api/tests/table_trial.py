@@ -81,11 +81,18 @@ async def play(root, stack, base, credentials):
     sid = (await request("POST", "/lobbies", {"name":"Published table trial","game_style":"remote"}))["id"]
     stack.push_async_callback(request, "DELETE", f"/lobbies/{sid}")
     station_path = f"/stations/{sid}"
-    await request("PUT", station_path+"/entry", {"groups": [{"name": name, "distinct_session": True}
-                                                          for name in ("Red", "Blue")], "requirements": []})
     publication = await request("PUT", station_path+"/workflow", {"entry":"PlayTable@1"})
     assert await request("GET", station_path+"/workflow") == publication
+    expected = [("Red","red"), ("Blue","blue")]
+    def bindings(groups):
+        return [(g["name"],g["workflow_input"]) for g in groups]
+    assert bindings((await request("GET", station_path+"/entry"))["groups"]) == expected
+    async def picker():
+        stations = (await request("GET", "/lobbies"))["items"]
+        return next(s["car_access"] for s in stations if s["id"] == sid)
+    assert (await picker())["open_groups"] == ["Red","Blue"]
     await request("POST", f"/car/prepare/{sid}", {})
+    assert bindings((await request("GET", "/car"))["layout"]["groups"]) == expected
     devices = []
     connections = []
     for name in ("Red", "Blue"):
@@ -96,6 +103,8 @@ async def play(root, stack, base, credentials):
         connections.append((session,device))
         await request("PUT", "/car/devices", {"device_id": device, "capabilities": []})
         await request("PUT", f"/car/seats/{sid}", {"device_id": device, "seat": name, "acknowledge": True})
+        assert (await picker())["open_groups"] == (["Blue"] if name=="Red" else [])
+    assert (await picker())["allowed"]
     async def maintain_claims():
         while True:
             await asyncio.sleep(25)
@@ -160,7 +169,9 @@ async def play(root, stack, base, credentials):
     revision = (await red_frame("snapshot"))["revision"]
     blue_pc, blue_frame, blue = await client(devices[1])
     await blue_frame("snapshot")
-    for action in ("sit", "start", "roll", "score-12"):
+    blue("sit",revision)
+    revision = (await red_frame("patch",revision))["revision"]
+    for action in ("start", "roll", "score-12"):
         red(action, revision)
         revision = (await red_frame("patch", revision))["revision"]
     await blue_pc.close()

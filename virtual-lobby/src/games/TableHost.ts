@@ -166,7 +166,9 @@ export class TableHost {
       if(this.publication && (!round || round.result || parent?.status!=='waiting'))return;
       if(round && !round.result && expectedSession(round,this.publication)!==session)return;
     }
-    if(!act(this.game,player,String(msg.name),action))return;
+    // The published input order determines the first turn, even when the second rider seats the car.
+    const firstRider=this.publication && action==='sit' && !this.game.seats.length ? car.members[0] : undefined;
+    if(!act(this.game,firstRider?.player ?? player,firstRider?.name ?? String(msg.name),action))return;
     if(round && !round.result && session && action.startsWith('score-')){
       round=recordMove(round,session,car.id+'/'+this.game.revision,this.publication);
       if(parent && this.publication && round.result)parent=finishParent(this.publication,parent,round);
