@@ -1,47 +1,78 @@
 export const languageTask = 'task/human_language';
 
 export function taskFeed(container, send, host = false) {
-  const list = document.createElement('div');
+  container.classList.add('task-feed');
+  const list = document.createElement('ul');
+  const history = document.createElement('details');
+  const summary = document.createElement('summary');
+  const closed = document.createElement('ul');
+  history.append(summary, closed);
+  history.hidden = true;
   const status = document.createElement('p');
-  status.setAttribute('role','status');
+  status.setAttribute('role', 'status');
   const form = document.createElement('form');
   if (!host) {
     const input = document.createElement('input');
-    input.placeholder = 'Describe a task'; input.setAttribute('aria-label',input.placeholder);
+    input.placeholder = 'Add a task'; input.setAttribute('aria-label', input.placeholder);
     input.maxLength = 500; input.required = true;
-    const submit = document.createElement('button'); submit.textContent = 'Propose task';
-    form.append(input,submit);
+    const submit = document.createElement('button'); submit.textContent = 'Add';
+    form.append(input, submit);
     form.onsubmit = event => {
       event.preventDefault();
       if (!input.value.trim()) return;
-      send({type:languageTask,action:'propose',id:crypto.randomUUID(),description:input.value.trim()});
+      send({type:languageTask, action:'propose', id:crypto.randomUUID(), description:input.value.trim()});
       input.value = '';
     };
   }
-  container.replaceChildren(...(host ? [] : [form]), list, status);
+  container.replaceChildren(...(host ? [] : [form]), list, history, status);
   return function render(frame) {
     list.replaceChildren();
-    status.textContent = frame.error || '';
+    closed.replaceChildren();
     for (const task of frame.tasks) {
-      const row = document.createElement('article'), text = document.createElement('strong'), state = document.createElement('p');
+      const row = document.createElement('li');
+      const text = document.createElement('span');
       text.textContent = task.description;
-      state.textContent = ({proposed:'Assignment votes',assigned:'Assigned',confirming:'Completion votes',
-                            completed:'Completed',declined:'Declined',withdrawn:'Withdrawn'})[task.phase];
-      const voting = ['proposed','confirming'].includes(task.phase);
-      if (voting) state.textContent += ' · '+task.approved+'/'+task.required;
-      row.append(text,state);
-      function button(label,action) {
-        const b=document.createElement('button'); b.type='button'; b.textContent=label;
-        b.onclick=()=>send({type:languageTask,action,id:task.id,revision:task.revision}); row.append(b);
+      const check = document.createElement('input');
+      check.type = 'checkbox';
+      check.checked = task.phase === 'completed';
+      check.indeterminate = task.phase === 'confirming';
+      const report = host && task.phase === 'assigned';
+      const confirm = !host && task.phase === 'confirming' && !task.my_vote;
+      check.disabled = !(report || confirm);
+      function act(action) {
+        send({type:languageTask, action, id:task.id, revision:task.revision});
       }
-      if (host && task.phase==='assigned') button('Report complete','assert');
+      const label = document.createElement('label');
+      const verb = report ? 'Report complete' : confirm ? 'Confirm completion' : 'Completion';
+      check.setAttribute('aria-label', verb + ' — ' + task.description);
+      if (!check.disabled) {
+        label.title = verb;
+        check.onclick = event => {event.preventDefault(); act(report ? 'assert' : 'approve');};
+      }
+      label.append(check, text); row.append(label);
+      const voting = task.phase === 'proposed' || task.phase === 'confirming';
+      const terminal = ['completed','withdrawn','declined'].includes(task.phase);
+      if (voting || terminal) {
+        const note = document.createElement('small');
+        note.textContent = voting
+          ? (task.phase === 'proposed' ? 'Assignment' : 'Completion') + ' · ' + task.approved + '/' + task.required
+          : {completed:'Completed', withdrawn:'Withdrawn', declined:'Declined'}[task.phase];
+        row.append(note);
+      }
+      function button(label, action) {
+        const b = document.createElement('button');
+        b.type = 'button'; b.className = 'ghost'; b.textContent = label;
+        b.onclick = () => act(action); row.append(b);
+      }
       if (!host && voting && !task.my_vote) {
-        button(task.phase==='confirming'?'Confirm completion':'Approve task','approve');
-        button(task.phase==='confirming'?'Still open':'Decline','reject');
+        if (task.phase === 'proposed') button('Approve', 'approve');
+        button(task.phase === 'confirming' ? 'Still open' : 'Decline', 'reject');
       }
-      if ((host || task.mine) && (voting || task.phase==='assigned')) button('Withdraw','withdraw');
-      list.append(row);
+      if (!terminal && (host || task.mine)) button('Withdraw', 'withdraw');
+      (terminal ? closed : list).append(row);
     }
-    if (host && !frame.tasks.length) status.textContent = frame.error || 'Waiting for tasks.';
+    history.hidden = !closed.childElementCount;
+    summary.textContent = 'Closed (' + closed.childElementCount + ')';
+    status.textContent = frame.error || (list.childElementCount ? '' : 'No open tasks.');
   };
 }

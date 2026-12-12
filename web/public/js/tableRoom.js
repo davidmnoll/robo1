@@ -105,10 +105,10 @@ export function installTableRoom({api, token, editing, copy, ice, device, watchG
     const taskPanel=by('rider-task-panel');
     taskPanel.hidden=true;
     const renderTasks=taskFeed(by('rider-task-feed'),send);
-    function present(view){
+    function present(view,capabilities){
       if(active.guide){active.guide.close();active.guide=null;watchGuide(null);}
       surface.replaceChildren();board=null;screen=null;surface.hidden=false;
-      if(view==='guide' && !invitation){active.guide=guideControls(surface,send,by('station-feed'),waypointClient(api(),credential,room.id));watchGuide(room.id);status.textContent='';}
+      if(view==='guide' && !invitation){active.guide=guideControls(surface,send,by('station-feed'),waypointClient(api(),credential,room.id),capabilities?.includes('guidance/receive') ?? true);watchGuide(room.id);status.textContent='';}
       else if(view==='board')board=new Board(surface,send);
       else if(view==='screen')screen=sharedScreen(surface,send);
       else surface.hidden=true;
@@ -118,11 +118,11 @@ export function installTableRoom({api, token, editing, copy, ice, device, watchG
     dc.onopen=()=>{status.textContent=room.style==='dom'?'Waiting for the desktop host…':'';send({type:'sync'});};
     dc.onmessage=e=>{if(gen!==generation)return;const msg=JSON.parse(e.data);
       if(msg.type==='navigation/map'||msg.type==='ui/minimap'||msg.type==='navigation/waypoint')board?.spatial(msg);
-      if(msg.type==='floor_view'||msg.type==='floor_unavailable')active.guide?.floor(msg);
-      if(msg.type==='guide_tick')active.guide?.tick(msg);
+      if(msg.type==='floor_view'||msg.type==='floor_unavailable')active.guide?.floor?.(msg);
+      if(msg.type==='guide_tick')active.guide?.tick?.(msg);
       if(msg.type===languageTask)renderTasks(msg);
       if(msg.type==='presentation'){
-        present(msg.view);
+        present(msg.view,msg.capabilities);
         taskPanel.hidden=!msg.capabilities?.includes(languageTask);
         if(!taskPanel.hidden){
           if(msg.view==='tasks')taskPanel.open=true;

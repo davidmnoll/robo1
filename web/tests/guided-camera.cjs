@@ -48,6 +48,7 @@ if(waypoints)await host.evaluate(spatial=>{
   };
 },spatial);
 await host.locator('#start-phone-guide').click();
+await host.locator('#host-start').click();
 await host.getByText('Camera shared with station viewers.').waitFor();
 console.log('Phone host registered');
 const rider=await page(false);

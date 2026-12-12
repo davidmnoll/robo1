@@ -104,11 +104,23 @@ export function installPhoneGuide({api,request,editing,token,wsBase,ice}){
   window.addEventListener('pagehide',()=>stop());
   document.addEventListener('visibilitychange',()=>{if(document.hidden && active?.camera)stop();});
   const picker=by('host-picker'), choice=by('host-station-choice');
+  const cameraChoice=by('host-camera'), guidanceChoice=by('host-guidance'), taskChoice=by('host-tasks');
   let stations=[], generation=0;
+  function refreshChoice(){
+    guidanceChoice.disabled=!cameraChoice.checked;
+    by('host-start').disabled=!stations.length || !(cameraChoice.checked || taskChoice.checked);
+  }
+  let preferredGuidance=true;
+  guidanceChoice.onchange=()=>{preferredGuidance=guidanceChoice.checked;};
+  cameraChoice.onchange=()=>{
+    guidanceChoice.checked=cameraChoice.checked && preferredGuidance;
+    refreshChoice();
+  };
+  taskChoice.onchange=refreshChoice;
   async function choose(station) {
     const version=++generation;
     picker.showModal();choice.replaceChildren();stations=[];
-    by('host-picker-status').textContent='';by('host-with-camera').disabled=by('host-with-tasks').disabled=true;
+    by('host-picker-status').textContent='';preferredGuidance=cameraChoice.checked=guidanceChoice.checked=taskChoice.checked=true;refreshChoice();
     try {
       if(station) stations=[station];
       else {
@@ -120,22 +132,23 @@ export function installPhoneGuide({api,request,editing,token,wsBase,ice}){
       }
       choice.replaceChildren(...stations.map(s=>new Option(s.name,s.id)));
       if(!stations.length) by('host-picker-status').textContent='Create a remote station or ask its owner for the Host role.';
-      by('host-with-camera').disabled=by('host-with-tasks').disabled=!stations.length;
+      refreshChoice();
     } catch(error){by('host-picker-status').textContent=error.message;}
   }
   by('home-host-station').onclick=()=>choose();
   by('host-picker-close').onclick=()=>picker.close();
-  for(const [id,camera] of [['host-with-camera',true],['host-with-tasks',false]])by(id).onclick=()=>{
-    const station=stations.find(s=>s.id===Number(choice.value));picker.close();start(station,camera);
+  by('host-start').onclick=()=>{
+    const station=stations.find(s=>s.id===Number(choice.value));
+    picker.close();start(station,cameraChoice.checked,cameraChoice.checked && guidanceChoice.checked,taskChoice.checked);
   };
-  by('start-phone-guide').onclick=()=>start(editing(),true);
-  async function start(station,camera){
+  by('start-phone-guide').onclick=()=>choose(editing());
+  async function start(station,camera,guided,receiveTasks){
     const auth=token();
     if(active || !station || !auth)return;
     const room=active={camera,ticks:new Map(), serial:0,client:waypointClient(api(),auth,station.id)};
     room.sensors=new AbortController();
     const orientation=window.DeviceOrientationEvent;
-    if(camera && orientation){
+    if(guided && orientation){
       const listen=()=>window.addEventListener('deviceorientation',event=>{
         if(!Number.isFinite(event.beta)||!Number.isFinite(event.gamma))return;
         room.floorFacing=Math.cos(event.beta*Math.PI/180)*Math.cos(event.gamma*Math.PI/180)>.96;
@@ -145,7 +158,9 @@ export function installPhoneGuide({api,request,editing,token,wsBase,ice}){
       else listen();
     }
     by('guide-walk').open=false;by('guide-localize').hidden=true;tasks.replaceChildren();progress.textContent='';
-    for(const el of [preview,cue,pilot.closest('label'),by('guide-walk')])el.hidden=!camera;
+    preview.hidden=!camera;
+    for(const el of [cue,pilot.closest('label'),by('guide-walk')])el.hidden=!guided;
+    by('host-task-feed').hidden=!receiveTasks;
     by('host-station-title').textContent=station.name;
     const renderTasks=taskFeed(by('host-task-feed'),msg=>send(room,msg),true);
     modal.showModal();by('guide-end').textContent='Stop hosting';
@@ -161,7 +176,7 @@ export function installPhoneGuide({api,request,editing,token,wsBase,ice}){
       const ws=room.ws=new WebSocket(wsBase()+'/internal/ws/lobbies?desktop=1');
       ws.onopen=()=>{
         send(room,{lobby:station.id,token:auth});
-        send(room,{type:'join_station',role:'host',capabilities:camera?[languageTask,'video/produce','guidance/receive']:[languageTask],host_protocol:1});
+        send(room,{type:'join_station',role:'host',capabilities:[...(camera?['video/produce']:[]),...(guided?['guidance/receive']:[]),...(receiveTasks?[languageTask]:[])],host_protocol:1});
       };
       ws.onclose=()=>fail(room,Error('Disconnected from the station.'));
       ws.onmessage=async({data})=>{
@@ -174,6 +189,7 @@ export function installPhoneGuide({api,request,editing,token,wsBase,ice}){
             if(!camera){status.textContent='Hosting tasks.';return;}
             status.textContent='Camera shared with station viewers.';
             send(room,{type:'station_feed',available:true});
+            if(!guided)return;
             room.timer=setInterval(()=>{
               const canScan=pilot.value && !room.task && room.floorFacing && performance.now()-room.orientationAt<2500;
               if(canScan && room.stream?.getVideoTracks()[0]?.getSettings().facingMode!=='user' && performance.now()-(room.sampleAt||0)>430 && ws.bufferedAmount<32000){

@@ -1290,6 +1290,13 @@ input, textarea, select {
 .hud-minimap[hidden] { display: none; }
 
 #phone-guide [hidden], #rider-task-panel[hidden] { display: none; }
-#host-task-feed article, #rider-task-feed article { margin-block: .75rem; overflow-wrap: anywhere; }
-#rider-task-feed form { display: flex; flex-wrap: wrap; gap: .5rem; }
-#rider-task-feed input { flex: 1; min-width: 0; }
+
+#my-stations { margin-top: 2rem; }
+#my-station-list > div { display: flex; gap: .5rem; align-items: center; padding: .65rem 0; border-bottom: 1px solid var(--edge); }
+#my-station-list .station-name { flex: 1; min-width: 0; text-align: left; overflow-wrap: anywhere; color: var(--accent); background: transparent; }
+#host-picker { width: min(92vw, 24rem); }
+#host-picker fieldset { display: grid; gap: .5rem; margin: 1rem 0; border: 0; padding: 0; }
+#host-picker legend { margin-bottom: .5rem; }
+#host-picker fieldset label { display: flex; align-items: center; gap: .65rem; padding: .4rem 0; margin: 0; }
+#host-picker input[type=checkbox] { width: 1.2rem; height: 1.2rem; margin: 0; accent-color: var(--accent); }
+#host-picker-status:empty { display: none; }

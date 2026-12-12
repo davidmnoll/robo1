@@ -24,6 +24,8 @@
 
 ## Lobby permissions
 
+- [x] Show My stations on the home screen, select host capabilities individually, and present station tasks as a checklist.
+
 - [x] Allow owners to grant a Host role for a remote station. Let a browser host receive text goals with optional camera sharing and collect rider agreement on assignment and completion.
 
 - [x] Move capability configuration and billing settings into Edit Lobby and require owner or assigned editor permission on the API. Keep role assignment and Stripe payout access owner-only.

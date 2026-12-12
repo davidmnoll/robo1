@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
   <head>
+    <link rel="stylesheet" href="./css/tasks.css">
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="robot-gateway-api-base" content="%VITE_API_BASE_URL%">
@@ -120,6 +121,10 @@
             <button id="home-new-lobby-btn" class="secondary" type="button">+ New Station</button>
             <a href="#search" id="home-browse-all-link" class="hint">Browse all stations</a>
           </div>
+          <section id="my-stations" aria-labelledby="my-stations-heading">
+            <h2 id="my-stations-heading">My stations</h2>
+            <div id="my-station-list"></div>
+          </section>
         </div>
 
         <!-- search results & topic view -->
@@ -425,7 +430,7 @@
             <select id="host-activity" aria-label="Host activity"><option value="raycast">Map Studio</option><option value="dom">Yahtzee</option><option value="ros">ROS 2</option><option value="screen">Screen or window sharing</option></select>
             <button id="host-toggle" type="button">Start hosting</button> <span id="host-status" role="status"></span>
           </section>
-          <button id="start-phone-guide" type="button" hidden>Host guided camera</button>
+          <button id="start-phone-guide" type="button" hidden>Host station</button>
           <details id="workflow-editor" hidden>
             <summary>Capability workflow</summary>
             <form id="workflow-publish">
@@ -747,12 +752,16 @@
       </section>
     </main>
 
-    <dialog id="host-picker">
-      <h2>Host a station</h2>
+    <dialog id="host-picker" class="arena-dialog" aria-labelledby="host-picker-heading">
+      <h2 id="host-picker-heading">Host a station</h2>
       <label>Station <select id="host-station-choice"></select></label>
       <p id="host-picker-status" role="status"></p>
-      <button id="host-with-camera" type="button">Share camera &amp; receive tasks</button>
-      <button id="host-with-tasks" type="button">Receive tasks only</button>
+      <fieldset><legend>Share from this device</legend>
+        <label><input id="host-camera" type="checkbox" checked> Camera feed</label>
+        <label><input id="host-guidance" type="checkbox" checked> Receive movement cues</label>
+        <label><input id="host-tasks" type="checkbox" checked> Receive tasks</label>
+      </fieldset>
+      <button id="host-start" type="button">Start hosting</button>
       <button id="host-picker-close" class="ghost" type="button">Cancel</button>
     </dialog>
     <dialog id="phone-guide">
@@ -1786,6 +1795,7 @@
 
         function showView(view) {
           state.view = view;
+          if (view === 'home') refreshMyStations();
           if (view !== 'manage') previewStation = null;
           syncStationFeed();
           if (view === 'home' || view === 'lobbies') {
@@ -1951,6 +1961,44 @@
           if (lobbyFilters.bookingMode) parts.push(`mode: ${lobbyFilters.bookingMode}`);
           if (lobbyFilters.availableNow) parts.push('available now');
           txt.textContent = `Showing ${total} matching station${total === 1 ? '' : 's'} (${parts.join(' • ')})`;
+        }
+
+        async function refreshMyStations() {
+          const list = document.getElementById('my-station-list');
+          const token = state.authToken;
+          const revision = list.dataset.revision = String(Number(list.dataset.revision || 0) + 1);
+          list.replaceChildren();
+          if (!token) return;
+          const current = () => token === state.authToken && revision === list.dataset.revision;
+          try {
+            const response = await authFetch(apiBase() + '/lobbies');
+            if (!response.ok) throw Error();
+            const {items} = await response.json();
+            if (!current()) return;
+            const stations = items.filter(s => s.is_owner || s.can_host || s.car_access?.can_manage);
+            stations.sort((a,b) => a.name.localeCompare(b.name));
+            for (const station of stations) {
+              const row = document.createElement('div');
+              const name = document.createElement('button');
+              name.type = 'button'; name.className = 'station-name'; name.textContent = station.name;
+              name.onclick = () => openLobbyDetail(station.id);
+              row.append(name);
+              if (station.can_host) {
+                const host = document.createElement('button');
+                host.type = 'button'; host.className = 'secondary'; host.textContent = 'Host';
+                host.onclick = () => browserHost.choose(station); row.append(host);
+              }
+              if (station.car_access?.can_manage) {
+                const edit = document.createElement('button');
+                edit.type = 'button'; edit.className = 'ghost'; edit.textContent = 'Edit';
+                edit.onclick = () => openManageLobby(station.id); row.append(edit);
+              }
+              list.append(row);
+            }
+            if (!stations.length) list.textContent = 'No stations yet.';
+          } catch {
+            if (current()) list.textContent = 'Could not load your stations.';
+          }
         }
 
         async function fetchLobbies() {
@@ -2243,6 +2291,7 @@
         }
 
         async function refreshLobbyAccess(id, roleChanged) {
+          if (state.view === 'home' && roleChanged) { refreshMyStations(); return; }
           if (state.view === 'lobbies') { fetchLobbies(); return; }
           const view = state.view;
           const lobby = view === 'manage' ? editingLobby() : view === 'detail' ? state.currentLobby : null;

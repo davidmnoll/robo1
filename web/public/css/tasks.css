@@ -1,0 +1,13 @@
+.task-feed { margin-block: 1rem; }
+.task-feed ul { padding: 0; margin: 0; list-style: none; }
+.task-feed li { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding: .65rem 0; border-bottom: 1px solid #56646a80; }
+.task-feed li label { display: flex; flex: 1 1 12rem; align-items: center; gap: .7rem; margin: 0; overflow-wrap: anywhere; min-width: 0; }
+.task-feed li input[type=checkbox] { accent-color: #9ce8cc; width: 1.15rem; height: 1.15rem; flex: none; margin: 0; }
+.task-feed input:checked + span { text-decoration: line-through; }
+.task-feed li button { padding: .35rem .55rem; font-size: .85rem; }
+.task-feed small, .task-feed details summary { color: #c1cdd0; }
+.task-feed details { margin-top: .6rem; }
+.task-feed details summary { cursor: pointer; }
+.task-feed form { display: flex; gap: .5rem; }
+.task-feed form input { flex: 1; min-width: 0; margin: 0; }
+.task-feed p:empty { display: none; }

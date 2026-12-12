@@ -1,7 +1,11 @@
 import {drawFloorView,floorPixel,floorSample} from './floorView.js';
 import {destinationPicker} from './waypoints.js';
-export function guideControls(surface,send,video,client){
+export function guideControls(surface,send,video,client,guided=true){
   const origin=video.parentNode, anchor=video.nextSibling, keys=new Set(), held=new Map();
+  if(!guided){
+    surface.append(video);
+    return {close(){origin.insertBefore(video,anchor);}};
+  }
   const hint=document.createElement('p');hint.textContent='Waiting for the phone holder to enable guidance.';
   const controls=document.createElement('div');controls.className='guide-pad';
   const bindings=[['w','Forward'],['s','Back'],['a','Turn left'],['d','Turn right'],
