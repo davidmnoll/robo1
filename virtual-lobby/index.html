@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
   <head>
+    <link rel="stylesheet" href="../web/public/css/tasks.css">
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/vite.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -248,6 +249,7 @@
       </div>
       <div class="main-content">
         <section id="studio-panel" hidden>
+          <details id="studio-tasks" hidden><summary>Station tasks</summary><div id="studio-task-feed"></div></details>
           <section id="table-host" hidden><button id="publish-round">Publish two-seat workflow</button><p id="table-status">Connect a Yahtzee station to host a game.</p><button id="table-skip" hidden></button><button id="table-reset" hidden>New game</button><div id="table-preview"></div></section>
           <section id="ros-panel" hidden>
             <label>rosbridge URL <input id="ros-url" value="ws://127.0.0.1:9090"></label> <button id="ros-connect">Connect to ROS</button>

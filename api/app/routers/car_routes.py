@@ -97,7 +97,7 @@ async def host_rides_here(db, station, ids):
     if host not in ids:
         return False
     member = await db.get(LobbyMembership,(station.id,host))
-    return bool(member and member.role=="editor")
+    return bool(member and member.role in ("host","editor"))
 
 
 def car_groups(plan, station, layout):
@@ -194,7 +194,7 @@ async def station_access(db, ids, stations):
     for station in stations:
         member_roles = {"owner" if uid == station.owner_id else roles.get((station.id, uid), "joiner") for uid in ids}
         host = desktop_host_users.get(station.id)
-        sponsored = station.owner_id in ids or roles.get((station.id,host)) == "editor"
+        sponsored = station.owner_id in ids or roles.get((station.id,host)) in ("editor","host")
         private = not station.is_public and not sponsored and "joiner" in member_roles
         missing = sorted(set(rules.get(station.id, [])) - member_roles - devices)
         short = len(seats.get(station.id,[]) or [])-len(ids)

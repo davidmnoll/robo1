@@ -887,6 +887,7 @@ class RoleAttachment:
 
 
 DEFAULT_ROLES: Dict[str, RoleDef] = {
+    "host": RoleDef(name="host"),
     "pilot": RoleDef(
         name="pilot",
         obligations=[],

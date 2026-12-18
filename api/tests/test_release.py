@@ -126,6 +126,11 @@ class ReleaseChecks(unittest.IsolatedAsyncioTestCase):
             db.add(member)
             await db.flush()
             self.assertEqual(await gw.desktop_lobbies(self.other, db), expected)
+            member.role = "host"
+            await db.flush()
+            self.assertEqual(await gw.desktop_lobbies(self.other, db), expected)
+            with self.assertRaises(HTTPException):
+                await gw.require_settings_editor(db, lobby, self.other.id)
             member.role = "pilot"
             await db.flush()
             self.assertEqual(await gw.desktop_lobbies(self.other, db), [])
